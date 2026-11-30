@@ -10,7 +10,7 @@ pending!」——印在哪一則和誰造成的無關，而且綠燈時看不到
 ## 登記與收尾
 
 扣住請求的輔助工具一律呼叫 `hold_back(route)`，由它登記；規格本體原本會回應或放行的照舊。
-規格結束之後（失敗也一樣）由 `HeldRoutes.ending` 統一收尾，步驟與順序固定：
+規格結束之後（失敗也一樣）由 `HeldRoutes.finish` 統一收尾，步驟與順序固定：
 
 1. 規格本體結束。
 2. 取 web 覆蓋率。在處理任何扣住的請求**之前**：中止會讓頁面跑錯誤處理，那不是被測到的執行。
@@ -19,7 +19,7 @@ pending!」——印在哪一則和誰造成的無關，而且綠燈時看不到
 5. 等這一則所有頁面的 route 處理工作結束，不只登記過的。
 6. 關閉 context。
 
-每一步各有上限；任何一步失敗或逾時，後面的照樣執行，錯誤都留著。
+每一步各有上限；任何一步失敗或逾時，後面的照樣執行，錯誤都留著（見 `in_order`）。
 
 ## 用到 Playwright 的內部
 
@@ -32,8 +32,8 @@ Playwright 的呼叫被取消時會等伺服器回覆，那就不是上限了。
 """
 
 import asyncio
-import contextlib
 import dataclasses
+import functools
 import time
 
 from playwright.sync_api import Error as BrowserError
@@ -60,13 +60,25 @@ class _Held:
     """一個扣住的請求，和等它被處理的那個工作。"""
 
     route: object
+    request: object
     work: asyncio.Task
-    method: str
-    url: str
 
 
 # 這個 context 的請求登記在哪一本。由 `HeldRoutes.watch` 登記、收尾的最後移除。
 _BOOKS: dict = {}
+
+
+def in_order(*steps) -> None:
+    """依序跑完每一步；前一步丟例外，後面照樣執行。
+
+    用真的 `finally`，不用 `contextlib.ExitStack`：後一步又丟例外時，先前的例外要接在它的
+    `__context__` 上、一起印出來，而 `ExitStack` 在進去時沒有例外的情況下不會接，先前的就不見了。
+    """
+    if steps:
+        try:
+            steps[0]()
+        finally:
+            in_order(*steps[1:])
 
 
 def hold_back(route) -> bool:
@@ -86,7 +98,10 @@ class HeldRoutes:
         self._contexts: list = []
         self._held: list[_Held] = []
         self._ending = False
-        self._refused: list[str] = []
+        self._entered = 0.0  # 進入收尾模式、開始關 context 的時刻
+        self._closing = 0.0
+        self._refused: list = []
+        self._sent: list[tuple[float, object]] = []
 
     def watch(self, context) -> None:
         self._contexts.append(context)
@@ -96,24 +111,19 @@ class HeldRoutes:
         if self._ending:
             self._refuse(route)
             return False
-        request = route.request
-        self._held.append(_Held(route, asyncio.current_task(), request.method, request.url))
+        self._held.append(_Held(route, route.request, asyncio.current_task()))
         return True
 
-    def ending(self, take_coverage) -> contextlib.ExitStack:
-        """收尾的步驟；`take_coverage(timed)` 取覆蓋率，`timed(cdp)` 是有期限的 CDP。
-
-        `ExitStack` 後進先出，所以登記的順序和執行的順序相反；前一步丟例外，後面照樣執行，先前的
-        例外以 `__context__` 接在後面的例外上，兩者都看得到。
-        """
-        steps = contextlib.ExitStack()
-        steps.callback(self._forget)
-        steps.callback(self._close_contexts)
-        steps.callback(self._wait_for_work)
-        steps.callback(self._abort_held)
-        steps.callback(self._enter_ending)
-        steps.callback(self._take_coverage, take_coverage)
-        return steps
+    def finish(self, take_coverage) -> None:
+        """收尾的步驟；`take_coverage(timed)` 取覆蓋率，`timed(cdp)` 是有期限的 CDP。"""
+        in_order(
+            functools.partial(self._take_coverage, take_coverage),
+            self._enter_ending,
+            self._abort_held,
+            self._wait_for_work,
+            self._close_contexts,
+            self._forget,
+        )
 
     # ── 各步 ────────────────────────────────────────────────────────────────
 
@@ -126,8 +136,10 @@ class HeldRoutes:
         各掛一個，蓋過規格自己掛的；context 層那一個管收尾期間才開的頁面。
         """
         self._ending = True
+        self._entered = time.monotonic()
         jobs = []
         for context in self._contexts:
+            context.on("request", self._note)
             jobs += [("context", self._route_everything(context))]
             jobs += [(f"頁面 {page.url}", self._route_everything(page)) for page in context.pages]
         _raise_all("進入收尾模式", self._run_all("進入收尾模式", _ENTER_LIMIT, jobs))
@@ -140,7 +152,7 @@ class HeldRoutes:
         unseen = self._unseen(waiting)
         failed = self._run_all(
             "中止扣住的請求", _ABORT_LIMIT,
-            [(_named(held.method, held.url), held.route._impl_obj.abort()) for held in waiting],
+            [(_named(held.request), held.route._impl_obj.abort()) for held in waiting],
         )
         failed = [error for error in failed if not _already_handled(error)]
         _raise_all("中止扣住的請求", unseen + failed)
@@ -149,23 +161,38 @@ class HeldRoutes:
         self._settle("收尾時", _WORK_LIMIT)
 
     def _close_contexts(self) -> None:
+        self._closing = time.monotonic()
         jobs = [("context", context._impl_obj.close()) for context in self._contexts]
-        with contextlib.ExitStack() as after:
-            after.callback(self._settle, "關閉 context 之後", _AFTER_CLOSE_LIMIT)
+        try:
             _raise_all("關閉 context", self._run_all("關閉 context", _CLOSE_LIMIT, jobs))
+        finally:
+            self._settle("關閉 context 之後", _AFTER_CLOSE_LIMIT)
 
     def _forget(self) -> None:
         for context in self._contexts:
             _BOOKS.pop(context, None)
-        if self._refused:
-            self._node.add_report_section(
-                "teardown", "收尾模式中止的請求", "\n".join(self._refused)
-            )
+        if self._sent:
+            lines = [self._node.nodeid]
+            lines += [f"+{at - self._entered:.3f} 秒 {self._fate(at, request)}：{_named(request)}"
+                      for at, request in self._sent]
+            self._node.add_report_section("teardown", "進入收尾模式之後的請求", "\n".join(lines))
 
     # ── 內部 ────────────────────────────────────────────────────────────────
 
+    def _note(self, request) -> None:
+        """記下進入收尾模式之後看到的每一個請求與時刻（事件分派的時刻，可能晚於送出）。"""
+        self._sent.append((time.monotonic(), request))
+
+    def _fate(self, at: float, request) -> str:
+        """context 開始關閉之後才到的請求，Playwright 直接停住、不交給 handler：不到後端，也不留下
+        處理工作，由關閉 context 終止。
+        """
+        if request in self._refused:
+            return "收尾模式中止"
+        return "關閉時停住" if self._closing and at >= self._closing else "沒有攔到"
+
     def _refuse(self, route) -> None:
-        self._refused.append(_named(route.request.method, route.request.url))
+        self._refused.append(route.request)
         route.abort()
 
     def _route_everything(self, owner):
@@ -197,7 +224,7 @@ class HeldRoutes:
         seen = self._running()
         return [
             EndingFailed(
-                f"扣住的 {_named(held.method, held.url)} 看不到它的處理工作：{held.work}。"
+                f"扣住的 {_named(held.request)} 看不到它的處理工作：{held.work}。"
                 "下一步：核對 Playwright 的版本與 held_routes.py 用到的內部"
             )
             for held in waiting if held.work not in seen
@@ -225,12 +252,11 @@ class HeldRoutes:
     def _described(self, task: asyncio.Task) -> str:
         for held in self._held:
             if held.work is task:
-                return _named(held.method, held.url) + "（已登記）"
+                return _named(held.request) + "（已登記）"
         frame = task.get_coro().cr_frame
         if frame is None:
             return repr(task)
-        request = frame.f_locals["route"].request
-        return _named(request.method, request.url) + "（沒有登記）"
+        return _named(frame.f_locals["route"].request) + "（沒有登記）"
 
     def _run_all(self, what: str, limit: float, jobs: list) -> list[Exception]:
         """同時跑這幾個（標籤、coroutine），最多等 `limit` 秒；每一個都會嘗試，回它們的錯誤。"""
@@ -276,8 +302,8 @@ class _TimedCdp:
         return task.result()
 
 
-def _named(method: str, url: str) -> str:
-    return f"{method} {url}"
+def _named(request) -> str:
+    return f"{request.method} {request.url}"
 
 
 def _already_handled(error: Exception) -> bool:

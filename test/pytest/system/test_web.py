@@ -50,7 +50,7 @@ import pytest
 import uvicorn
 from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import sync_playwright
-from held_routes import HeldRoutes, hold_back
+from held_routes import HeldRoutes, hold_back, in_order
 from v8_coverage import line_coverage
 
 from config_manager.api.lock import LockBox
@@ -341,17 +341,17 @@ def open_page(request, browser, site, api, web_coverage):
         return page
 
     def _take_coverage(timed) -> None:
-        with contextlib.ExitStack() as each:  # 一頁取不到，其餘照樣取
-            for page, cdp, url in opened:
-                if page.is_closed():
-                    # 規格自己真的關掉的分頁（v0.6.0 檢查點 2 的「持有者關閉分頁」，#353）：CDP 跟著
-                    # 分頁一起沒了，讀不到它的覆蓋率；它跑過的行由同一則規格的其他頁面與其餘規格
-                    # 補上。
-                    continue
-                each.callback(web_coverage.absorb, timed(cdp), url)
+        # 規格自己真的關掉的分頁（v0.6.0 檢查點 2 的「持有者關閉分頁」，#353）跳過：CDP 跟著分頁一起
+        # 沒了，讀不到它的覆蓋率；它跑過的行由同一則規格的其他頁面與其餘規格補上。
+        in_order(*(  # 一頁取不到，其餘照樣取
+            functools.partial(web_coverage.absorb, timed(cdp), url)
+            for page, cdp, url in opened if not page.is_closed()
+        ))
 
-    with held.ending(_take_coverage):
+    try:
         yield _open
+    finally:
+        held.finish(_take_coverage)
 
 
 # ── T11 規格 ────────────────────────────────────────────────────────────────
