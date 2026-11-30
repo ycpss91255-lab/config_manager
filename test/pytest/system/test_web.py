@@ -50,7 +50,7 @@ import pytest
 import uvicorn
 from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import sync_playwright
-from held_routes import HeldRoutes, hold_back, in_order
+from held_routes import HeldRoutes, hold_back, in_order, take_held, wait_until_held
 from v8_coverage import line_coverage
 
 from config_manager.api.lock import LockBox
@@ -1784,7 +1784,10 @@ def test_removing_a_root_lists_the_affected_configs_in_the_same_dialog(open_page
 
 
 def _hold(page, pattern, method="POST"):
-    """把符合的請求扣住不回；回 (被扣住的清單, 放行函式)。其他方法照常放行。"""
+    """把符合的請求扣住不回；回 (被扣住的清單, 放行函式)。其他方法照常放行。
+
+    放行之前先等到真的扣住（`take_held`）。
+    """
     held = []
 
     def handler(route):
@@ -1796,8 +1799,7 @@ def _hold(page, pattern, method="POST"):
     page.route(pattern, handler)
 
     def release():
-        waiting, held[:] = list(held), []
-        for route in waiting:
+        for route in take_held(page, held):
             route.continue_()
         page.unroute(pattern)
 
@@ -1863,6 +1865,7 @@ def test_a_confirmed_action_is_busy_only_after_the_confirmation(open_page, repo)
 
     page.wait_for_selector(f"{button}[aria-busy='true']")
     assert page.inner_text(button) == "捨棄中…"
+    wait_until_held(page, held)
     assert len(held) == 1
     release()
     page.wait_for_function("document.querySelector(\"[data-testid='discard-all']\").disabled")
@@ -6179,8 +6182,11 @@ _WHY_PATTERNS = ("**/api/session", "**/api/session/idle", "**/api/session/lock")
 
 
 def _hold_why(page):
-    """把「問原因」的三個 GET 握住不回；回 (握住的清單, 放行函式)。放行後之後的查詢照常通過，
-    但握住的那幾個留給規格自己決定何時、回什麼。"""
+    """把「問原因」的三個 GET 握住不回；回 (握住的清單, 放行函式)。放行之前先等到真的握住
+    （`take_held`）；放行後之後的查詢照常通過。
+
+    `release(answer_later=True)`：握住的那幾個不放行，交回給規格自己決定何時、回什麼。
+    """
     held, holding = [], {"now": True}
 
     def handler(route):
@@ -6192,11 +6198,13 @@ def _hold_why(page):
     for pattern in _WHY_PATTERNS:
         page.route(pattern, handler)
 
-    def release():
+    def release(answer_later: bool = False):
+        waiting = take_held(page, held)
         holding["now"] = False
-        waiting, held[:] = list(held), []
-        for route in waiting:
-            route.continue_()
+        if not answer_later:
+            for route in waiting:
+                route.continue_()
+        return waiting
 
     return held, release
 
@@ -6358,8 +6366,7 @@ def test_a_late_answer_about_an_old_session_does_not_overwrite_a_new_one(open_pa
 
     page.click(_EXIT)
     page.wait_for_selector("[data-testid='identity-form']", state="visible")
-    late, held[:] = list(held), []
-    release()  # 之後的查詢照常；剛才握住的那幾個現在才回
+    late = release(answer_later=True)  # 之後的查詢照常；握住的那幾個，下面重新進入之後才回
     _enter_identity(page)
     page.wait_for_function("() => Boolean(sessionToken)")
     for route in late:
