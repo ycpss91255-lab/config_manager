@@ -36,7 +36,7 @@ class _Unfinished:
 
     def __init__(self) -> None:
         self.before: set[asyncio.Task] = set()
-        self.after: set[asyncio.Task] | None = None
+        self.after: list[str] | None = None  # 量測當下的樣子；之後瀏覽器關掉，狀態會變
 
     @pytest.fixture
     def unfinished(self, browser):
@@ -52,7 +52,7 @@ class _Unfinished:
             self.before = look()
 
         yield before
-        self.after = {task for task in self.before | look() if not task.done()}
+        self.after = [repr(task) for task in self.before | look() if not task.done()]
 
 
 @pytest.fixture(scope="session")
@@ -96,7 +96,7 @@ def main() -> int:
     else:
         code = 0
     for task in count.after or ():
-        print(f"探針：收尾後未完成：{task}")
+        print(f"探針：收尾後未完成（量測當下）：{task}")
     left = "沒有量到" if count.after is None else f"{len(count.after)} 個"
     print(
         f"探針：收尾前未完成的 route 處理工作 {len(count.before)} 個、收尾後 {left}、"
