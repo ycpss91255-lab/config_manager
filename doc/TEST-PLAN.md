@@ -2473,6 +2473,9 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 **`open_page` 的收尾**（#371）：系統測試刻意扣住請求、模擬「後端沒回應」，規格結束時那個請求的處理工作要跟著結束，不留到之後
 別的規格才被回收（那時 asyncio 印出「Task was destroyed but it is pending!」，而且綠燈時看不到）。
 
+登記與收尾寫在 `test/pytest/system/held_routes.py`（只有 `test_web.py` 匯入）：扣住請求的輔助工具經 `hold_back` 登記，`open_page`
+收尾時依固定的六步處理。升級 Playwright 時，那個檔開頭列的內部要重新核對。
+
 放在 T19 而不是 T11：T11 觀察的是頁面的行為，這裡觀察的是 repo 自己的測試工具會不會留下沒結束的工作。觀察位置是 T19 的那一個
 ——一個命令列，看**結束碼與訊息**：`test/bats/integration/held_routes_probe.py` 以 pytest 跑一則扣住請求、不放行就結束的規格，
 用的是 `test_web.py` 真的那一份 `open_page`。它不是 pytest 規格：不在 `test/pytest` 底下，`pytest --collect-only` 收不到。放在
