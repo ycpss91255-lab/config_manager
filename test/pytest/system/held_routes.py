@@ -247,6 +247,8 @@ class HeldRoutes:
                 errors.append(EndingFailed(
                     f"{self._node.nodeid}：{what}超過 {limit:g} 秒沒有完成：{label}"
                 ))
+            elif task.cancelled():  # 對它問 exception() 會丟 CancelledError，其餘的錯誤就收不到
+                errors.append(EndingFailed(f"{self._node.nodeid}：{what}被取消：{label}"))
             elif task.exception() is not None:
                 errors.append(task.exception())
         return errors
