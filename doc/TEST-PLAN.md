@@ -1410,6 +1410,7 @@ schema、後端在 #40（欄位表套用 schema）之前不會送 `options`—�
 | `script/lint_merge_gate.sh`、`ci.yaml` 的 `merge-gate` job 在 `ci-rollup` 的分組（#407） | `test/bats/unit/lint_merge_gate.bats` |
 | `script/lint_repo_rules.sh`、`AGENTS.md` 的「repo 保護設定」表、`ci.yaml` 的 `repo-rules` job（#407） | `test/bats/unit/lint_repo_rules.bats` |
 | `script/ci_merge.sh`、`script/gh_snapshot.sh`、`ci.yaml` 的 `merge` job（#407：merge job 的腳本與它重判用的同一份資料） | `test/bats/unit/ci_merge.bats` |
+| `test/pytest/system/test_web.py` 的 `open_page` 收尾（#371：repo 自己的測試工具，不是映像裡的產品程式） | `test/bats/integration/held_routes.bats` |
 
 **`script/lint_messages.sh` 的管轄範圍從 Python 擴到 shell**（#133）。先前它的預設
 標的只有 `src/config_manager`，單檔模式還明寫「不是 `.py` 就什麼都不檢查」，所以
@@ -2468,6 +2469,24 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 - 審得好不好；網頁上開或改的 issue、cloud 工作階段、`disableAllHooks`、在終端機直接執行；開了之後的留言（只提醒）。
 - 勾帳本：主旨是真的 commit 主旨，但 commit 可以是為了勾帳本另做的；勾得對不對要人看。`edit` 與 `issue_tick.sh` 最後一次讀取和送出
   之間都有很短的空檔。
+
+**`open_page` 的收尾**（#371）：系統測試刻意扣住請求、模擬「後端沒回應」，規格結束時那個請求的處理工作要跟著結束，不留到之後
+別的規格才被回收（那時 asyncio 印出「Task was destroyed but it is pending!」，而且綠燈時看不到）。
+
+登記與收尾寫在 `test/pytest/system/held_routes.py`（只有 `test_web.py` 匯入）：扣住請求的輔助工具經 `hold_back` 登記，`open_page`
+收尾時依固定的六步處理。升級 Playwright 時，那個檔開頭列的內部要重新核對。
+
+放在 T19 而不是 T11：T11 觀察的是頁面的行為，這裡觀察的是 repo 自己的測試工具會不會留下沒結束的工作。觀察位置是 T19 的那一個
+——一個命令列，看**結束碼與訊息**：`test/bats/integration/held_routes_probe.py` 以 pytest 跑一則扣住請求、不放行就結束的規格，
+用的是 `test_web.py` 真的那一份 `open_page`。它不是 pytest 規格：不在 `test/pytest` 底下，`pytest --collect-only` 收不到。放在
+`test/bats/integration/`，因為它真的開一個 Chromium 與一個服務。
+
+| 行為 | 通過條件 |
+|---|---|
+| 扣住一個請求、不放行，規格結束 | `open_page` 收尾完成之後，未完成的 route 處理工作是 0（結束碼 0）；還有就以 12 結束並印出數字 |
+| 量測沒有失明（正對照） | 收尾之前看得到那一個；看不到就以 11 結束，不當作「0 個」 |
+| 探針自己沒跑成（瀏覽器起不來、匯入失敗、規格或收尾丟例外） | 以 10 結束，和上面兩種分開 |
+| 探針不是覆蓋率的來源 | 跑完之後 repo 根目錄的 `.coverage*` 和跑之前相同 |
 
 ### 已知未涵蓋：§0.4「例外處理的具體要求」
 
