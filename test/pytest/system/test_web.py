@@ -50,6 +50,7 @@ import pytest
 import uvicorn
 from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import sync_playwright
+from held_routes import HeldRoutes, hold_back
 from v8_coverage import line_coverage
 
 from config_manager.api.lock import LockBox
@@ -283,10 +284,10 @@ def browser():
 
 
 @pytest.fixture
-def open_page(browser, site, api, web_coverage):
-    """開一個頁面，離開時把它執行到的行併進 web 的覆蓋率。"""
+def open_page(request, browser, site, api, web_coverage):
+    """開一個頁面，離開時把它執行到的行併進 web 的覆蓋率，並收掉規格扣住的請求（`held_routes`）。"""
     opened = []
-    contexts = []
+    held = HeldRoutes(request.node, browser)
 
     def _open(
         unreachable: str | None = None,
@@ -311,7 +312,7 @@ def open_page(browser, site, api, web_coverage):
             context = same_browser_as.context
         else:
             context = browser.new_context()
-            contexts.append(context)
+            held.watch(context)
         if identity is not None:
             # context.request 與頁面共用 cookie 罐：這裡設的身分就是這個瀏覽器的。
             context.request.post(f"{api}/api/session", data=identity)
@@ -339,16 +340,18 @@ def open_page(browser, site, api, web_coverage):
         page.goto(url)
         return page
 
-    yield _open
+    def _take_coverage(timed) -> None:
+        with contextlib.ExitStack() as each:  # 一頁取不到，其餘照樣取
+            for page, cdp, url in opened:
+                if page.is_closed():
+                    # 規格自己真的關掉的分頁（v0.6.0 檢查點 2 的「持有者關閉分頁」，#353）：CDP 跟著
+                    # 分頁一起沒了，讀不到它的覆蓋率；它跑過的行由同一則規格的其他頁面與其餘規格
+                    # 補上。
+                    continue
+                each.callback(web_coverage.absorb, timed(cdp), url)
 
-    for page, cdp, url in opened:
-        if page.is_closed():
-            # 規格自己真的關掉的分頁（v0.6.0 檢查點 2 的「持有者關閉分頁」，#353）：CDP 跟著分頁
-            # 一起沒了，讀不到它的覆蓋率；它跑過的行由同一則規格的其他頁面與其餘規格補上。
-            continue
-        web_coverage.absorb(cdp, url)
-    for context in contexts:
-        context.close()
+    with held.ending(_take_coverage):
+        yield _open
 
 
 # ── T11 規格 ────────────────────────────────────────────────────────────────
@@ -1055,10 +1058,10 @@ def _hold_search(held: list, holding: dict):
     # holding["now"] 為真時先不回（之後由規格自己決定何時、回什麼，模擬晚到的回應）；否則放行。
     # 不用 unroute 切換：unroute 會把還握著的 route 收掉，之後就不能再 fulfill。
     def _keep(route):
-        if holding["now"]:
-            held.append(route)
-        else:
+        if not holding["now"]:
             route.continue_()
+        elif hold_back(route):
+            held.append(route)
     return _keep
 
 
@@ -1785,10 +1788,10 @@ def _hold(page, pattern, method="POST"):
     held = []
 
     def handler(route):
-        if route.request.method == method:
-            held.append(route)
-        else:
+        if route.request.method != method:
             route.continue_()
+        elif hold_back(route):
+            held.append(route)
 
     page.route(pattern, handler)
 
@@ -6181,10 +6184,10 @@ def _hold_why(page):
     held, holding = [], {"now": True}
 
     def handler(route):
-        if route.request.method == "GET" and holding["now"]:
-            held.append(route)
-        else:
+        if route.request.method != "GET" or not holding["now"]:
             route.continue_()
+        elif hold_back(route):
+            held.append(route)
 
     for pattern in _WHY_PATTERNS:
         page.route(pattern, handler)
@@ -8249,10 +8252,10 @@ class _Held:
         page.route(pattern, self._handle)
 
     def _handle(self, route) -> None:
-        if route.request.method == "GET" and self.holding:
-            self.routes.append(route)
-        else:
+        if route.request.method != "GET" or not self.holding:
             route.continue_()
+        elif hold_back(route):
+            self.routes.append(route)
 
     def wait_for(self, page, count: int) -> None:
         """等到扣住第 `count` 個請求：確認測試真的走到「請求送出、沒有回應」那一步。"""
@@ -8779,15 +8782,7 @@ def test_the_previous_result_goes_as_soon_as_the_write_is_sent_before_the_answer
     # 扣到 0 次（原因未定），這裡改用「**/resolve」並把實際送出的處置請求放進斷言訊息。
     page = _promoted_then_drifted(open_page, repo)
     seen = _resolve_requests(page)
-    held = []
-
-    def _keep(route):
-        if route.request.method == "POST":
-            held.append(route)
-        else:
-            route.continue_()
-
-    page.route("**/resolve", _keep)
+    held, _release = _hold(page, "**/resolve")
 
     _overwrite_confirmed(page)
     for _ in range(50):
