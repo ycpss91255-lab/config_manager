@@ -1,4 +1,4 @@
-"""刻意扣住的請求：登記，以及 `open_page` 的收尾（#371）。
+"""刻意扣住的請求：登記、等到真的扣住（#443），以及 `open_page` 的收尾（#371）。
 
 **不是 spec，是 `test_web.py` 用的輔助模組**（與 `v8_coverage.py` 相同）。
 
@@ -22,6 +22,11 @@ pending!」——印在哪一則和誰造成的無關，而且綠燈時看不到
 
 每一步各有上限；任何一步失敗或逾時，後面的照樣執行，錯誤都留著（見 `in_order`）。
 
+## 等到真的扣住
+
+頁面是先標進行中、再送請求：看到「…中」不表示請求已經到攔截器手上。放行、取走或數扣住的請求之前，
+一律經 `wait_until_held` 等到至少 1 個；取走（放行也是先取走）用 `take_held`，它自己會等。
+
 ## 用到 Playwright 的內部
 
 `_impl_obj`、`_sync`、`_loop`、`_on_route` 的名稱與它的區域變數都不是公開 API，讀的是 1.63.0 的
@@ -38,6 +43,9 @@ import functools
 import time
 
 from playwright.sync_api import Error as BrowserError
+
+_HOLD_LIMIT = 5.0
+_LOOK_EVERY_MS = 20
 
 _COVERAGE_LIMIT = 30.0
 _ENTER_LIMIT = 10.0
@@ -88,6 +96,25 @@ def hold_back(route) -> bool:
     只在 route 的 handler 裡呼叫：登記的是當下這個 handler 所在的處理工作。
     """
     return _BOOKS[route.request.frame.page.context].take(route)
+
+
+def wait_until_held(page, held: list) -> None:
+    """等到至少扣住 1 個請求；`_HOLD_LIMIT` 秒內沒有就失敗，不讓規格拿著空的清單走下去。"""
+    deadline = time.monotonic() + _HOLD_LIMIT
+    while not held:
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                f"等了 {_HOLD_LIMIT:g} 秒，沒有扣到任何請求：測試沒有走到要驗的情境。"
+                "下一步：核對攔截的樣式與方法，和觸發請求的那個動作"
+            )
+        page.wait_for_timeout(_LOOK_EVERY_MS)  # 讓 Playwright 有機會呼叫攔截的 handler
+
+
+def take_held(page, held: list) -> list:
+    """等到至少扣住 1 個請求，把扣住的全部取走（`held` 清空）。"""
+    wait_until_held(page, held)
+    taken, held[:] = list(held), []
+    return taken
 
 
 class HeldRoutes:
