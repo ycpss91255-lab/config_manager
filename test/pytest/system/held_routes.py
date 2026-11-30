@@ -14,7 +14,8 @@ pending!」——印在哪一則和誰造成的無關，而且綠燈時看不到
 
 1. 規格本體結束。
 2. 取 web 覆蓋率。在處理任何扣住的請求**之前**：中止會讓頁面跑錯誤處理，那不是被測到的執行。
-3. 進入收尾模式：之後的新請求一律立即中止並記下，不到後端，也不再被扣住。
+3. 進入收尾模式：之後的新請求一律立即中止並記下，不到後端，也不再被扣住。這一步**結束**時才
+   生效：步驟進行中送出的仍可能到後端。context 開始關閉之後才到的由關閉終止（見 `_fate`）。
 4. 中止還沒處理的扣住請求，不放行到後端。
 5. 等這一則所有頁面的 route 處理工作結束，不只登記過的。
 6. 關閉 context。
@@ -185,11 +186,12 @@ class HeldRoutes:
 
     def _fate(self, at: float, request) -> str:
         """context 開始關閉之後才到的請求，Playwright 直接停住、不交給 handler：不到後端，也不留下
-        處理工作，由關閉 context 終止。
+        處理工作，由關閉 context 終止。看的是事件分派的時刻，而收尾模式在第 3 步結束時才生效，
+        所以更早送出、晚分派的，和第 3 步進行中送出的，分不出來，都歸在最後一類。
         """
         if request in self._refused:
             return "收尾模式中止"
-        return "關閉時停住" if self._closing and at >= self._closing else "沒有攔到"
+        return "關閉時停住" if self._closing and at >= self._closing else "更早送出，或沒有攔到"
 
     def _refuse(self, route) -> None:
         self._refused.append(route.request)
