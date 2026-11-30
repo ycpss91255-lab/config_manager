@@ -1411,6 +1411,7 @@ schema、後端在 #40（欄位表套用 schema）之前不會送 `options`—�
 | `script/lint_repo_rules.sh`、`AGENTS.md` 的「repo 保護設定」表、`ci.yaml` 的 `repo-rules` job（#407） | `test/bats/unit/lint_repo_rules.bats` |
 | `script/ci_merge.sh`、`script/gh_snapshot.sh`、`ci.yaml` 的 `merge` job（#407：merge job 的腳本與它重判用的同一份資料） | `test/bats/unit/ci_merge.bats` |
 | `test/pytest/system/test_web.py` 的 `open_page` 收尾（#371：repo 自己的測試工具，不是映像裡的產品程式） | `test/bats/integration/held_routes.bats` |
+| `test/pytest/system/test_web.py` 的 `_hold`、`_hold_why` 放行（#443：同上，repo 自己的測試工具） | `test/bats/integration/wait_held.bats` |
 
 **`script/lint_messages.sh` 的管轄範圍從 Python 擴到 shell**（#133）。先前它的預設
 標的只有 `src/config_manager`，單檔模式還明寫「不是 `.py` 就什麼都不檢查」，所以
@@ -2487,6 +2488,22 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 | 量測沒有失明（正對照） | 收尾之前看得到那一個；看不到就以 11 結束，不當作「0 個」 |
 | 探針自己沒跑成（瀏覽器起不來、匯入失敗、規格或收尾丟例外） | 以 10 結束，和上面兩種分開 |
 | 探針不是覆蓋率的來源 | 跑完之後 repo 根目錄的 `.coverage*` 和跑之前相同 |
+
+**放行之前等到真的扣住**（#443）：頁面是先標進行中、再送請求，看到「…中」不表示請求已經到攔截器手上。扣住的工具在放行或取走
+之前要等到至少 1 個請求被扣住，最多 5 秒；等不到要失敗，並說明沒有扣到，不能放行一份空的清單、讓規格走到別的情境去。
+
+等待寫在 `test/pytest/system/held_routes.py`，`_hold` 與 `_hold_why` 用同一個函式。直接數扣住幾個的規格，數之前自己呼叫它。
+
+觀察位置和上面的收尾相同：`test/bats/integration/wait_held_probe.py` 以 pytest 跑一則規格，用 `test_web.py` 真的那兩個工具；在不送
+任何請求的空白頁上掛好就放行，看它們各自發生什麼。它也不是 pytest 規格。
+
+| 行為 | 通過條件 |
+|---|---|
+| 一個請求都沒有扣到就放行 | 兩個工具都失敗，訊息說明沒有扣到、測試沒有走到要驗的情境（結束碼 0）；有一個沒有失敗就以 12 結束，失敗了但訊息沒有說明就以 13 結束 |
+| 真的一個都沒有扣到（正對照） | 有請求被扣住就以 11 結束，這時「沒有失敗」沒有意義 |
+| 探針自己沒跑成 | 以 10 結束，和上面幾種分開 |
+
+看不到的：規格自己呼叫那一行（數之前）與 `_hold_why` 的取走有沒有經過它，由程式碼核對。
 
 ### 已知未涵蓋：§0.4「例外處理的具體要求」
 
