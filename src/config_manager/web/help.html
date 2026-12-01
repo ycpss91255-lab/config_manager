@@ -82,11 +82,43 @@
   <li>按標題列的 <span class="ui">納管</span>。</li>
   <li>從列出的目錄一路點進去，找到那個檔案。只有白名單裡的目錄看得到。也可以在上方的路徑欄貼上目錄或檔案的完整路徑，按 <span class="ui">前往</span>；貼的是檔案，就會跳到它所在的目錄並選好它。</li>
   <li>選好檔案後按 <span class="ui">檢視並納管</span>。</li>
-  <li>確認畫面會列出偵測到的格式與內容摘要。有幾種讀法的值（例如 <code>yes</code>、<code>08</code>）會請你逐一勾選確認。</li>
+  <li>確認畫面會列出偵測到的格式與內容摘要。<span class="ui">格式</span> 選單先照副檔名選好（認不得的副檔名選 <span class="ui">raw</span>），可以換；換了就重新偵測。有幾種讀法的值（例如 <code>yes</code>、<code>08</code>）會請你逐一勾選確認。</li>
   <li>按 <span class="ui">確認寫入</span>。這份設定檔會出現在左側清單，狀態是 <span class="ui">一致</span>。</li>
 </ol>
 <p class="note">要納管的目錄不在白名單裡時，一般使用者請開發者把它加進去；開發者可以在被拒絕的畫面上直接加，或按標題列的 <span class="ui">白名單</span>。</p>
 <p class="note">確認畫面寫著「還沒保存新納管預設主機名稱」時，<span class="ui">確認寫入</span> 按不下去：先按 <span class="ui">到設定</span>，請開發者確認這台機器的名稱（見下方「新納管預設主機名稱」），再回來納管。</p>
+<div id="syntax-error">
+<h3>確認畫面寫「語法錯誤」時</h3>
+<p>系統照目前選的 <span class="ui">格式</span> 讀不下去這份檔案。你會看到：</p>
+<ul>
+  <li>一句「…語法錯誤，解析不下去（第幾行）：…」。冒號後面是解析器的原文，多半是英文；解析器說不出行號時就沒有「第幾行」。</li>
+  <li>最後的「下一步」是系統依原文的說法寫的，多半是可能的原因（例如少了逗號）。</li>
+  <li><span class="ui">確認寫入</span> 按不下去，欄位也不會列出來。</li>
+  <li>這個畫面不會顯示檔案的內容，也不能在這裡改。</li>
+</ul>
+<p>在介面裡可以做的：</p>
+<ul>
+  <li>訊息寫「內容也可解析為 …，請確認是否應改選」時，這份內容可能其實是那種格式。確認是的話，把 <span class="ui">格式</span> 換成它，畫面會重新偵測。系統不會自己換。</li>
+  <li>只要版控、不需要參數欄位時，把 <span class="ui">格式</span> 換成 <span class="ui">raw</span>，再按 <span class="ui">確認寫入</span>。先看下面一段，知道放棄了什麼。</li>
+  <li>都不要時按 <span class="ui">取消</span>，這份檔案不會被納管。</li>
+</ul>
+<p class="note warn">換成 <span class="ui">raw</span> 只是不解析，不是把語法修好。檔案的內容一個字都不會變，錯的地方還在。</p>
+</div>
+<div id="raw">
+<h3>格式選 <span class="ui">raw</span>：只版控、不解析</h3>
+<p>系統記住整份內容、比對機器上的檔案有沒有變，但不看裡面寫了什麼。代價是：</p>
+<ul>
+  <li><strong>不檢查內容。</strong>打開那一份，標頭標著 <span class="ui">未驗證</span>，意思是這份的內容不經任何檢查。它不是狀態：<span class="ui">一致</span>、<span class="ui">偏離</span> 照舊比對。</li>
+  <li><strong>沒有參數欄位。</strong>不能在頁面上改值，也沒有 <span class="ui">儲存</span>。</li>
+  <li><strong>在頁面上看不到內容。</strong></li>
+  <li><strong>在頁面上沒有 <span class="ui">歷史</span>，也不能退版。</strong></li>
+</ul>
+<p>之後要改成可解析的格式，得先解除納管再重新納管：</p>
+<ol>
+  <li>打開那一份，按 <span class="ui">解除納管</span> 並確認。機器上的檔案會留著。</li>
+  <li>照這一段開頭的步驟重新納管同一個檔案，在確認畫面的 <span class="ui">格式</span> 選 yaml、json、toml 或 ini（照內容是哪一種）。內容的語法還是壞的話，會再看到「語法錯誤」。</li>
+</ol>
+</div>
 <h3 id="host-name">新納管預設主機名稱（設定）</h3>
 <p>每一份納管的設定檔都記著它是哪台機器的（<code>名稱@主機-uid</code> 裡的主機）。這個名字在納管時寫進那一筆，之後不會自己變。之後新納管的設定檔要寫哪個名字，在標題列的 <span class="ui">設定</span> 裡決定。</p>
 <ul>
@@ -101,6 +133,7 @@
 <section id="edit">
 <h2>修改參數並進版</h2>
 <p>改值分兩步：先<strong>儲存成草稿</strong>，再<strong>進版</strong>。進版之前，機器上的檔案不會變。</p>
+<p class="note">格式是 <span class="ui">raw</span>（標著 <span class="ui">未驗證</span>）的設定檔不適用這一段：它沒有參數欄位表，也沒有 <span class="ui">儲存</span>。見<a href="#raw">「格式選 raw」</a>。</p>
 <ol>
   <li>在左側清單雙擊那份設定檔（或選取後按 Enter），右側會出現參數欄位表。</li>
   <li>改你要改的值。<span class="ui">來源值</span> 那一欄是目前已進版的值，方便對照。格式不對的欄位會當場標出來並說明怎麼修。字串欄位旁有 <span class="ui">多行</span> 可以切成多行輸入（切換不會改值；ini 的值只能一行，沒有這個按鈕）。</li>
@@ -120,6 +153,7 @@
 <section id="revert">
 <h2>退版</h2>
 <p>把一份設定檔回復到先前的某個版本。退版是「再記一筆新的變更」，不會把歷史抹掉。</p>
+<p class="note">格式是 <span class="ui">raw</span>（標著 <span class="ui">未驗證</span>）的設定檔不適用這一段：在頁面上沒有它的 <span class="ui">歷史</span>，不能退版。見<a href="#raw">「格式選 raw」</a>。</p>
 <ol>
   <li>展開那份設定檔，按 <span class="ui">歷史</span>。</li>
   <li>點一筆紀錄，右邊會列出<strong>那一次改了什麼</strong>（哪個參數從什麼改成什麼）。每一筆都有作者與時間。</li>
@@ -267,6 +301,8 @@
   <tr><td>寫出</td><td>把來源的內容寫到目標位置，並設好擁有者與權限。</td></tr>
   <tr><td>納入</td><td>把機器上檔案的現況收回來源。</td></tr>
   <tr><td>白名單</td><td>系統可以碰機器上哪些目錄的清單。不在裡面的目錄看不到、也納管不了。</td></tr>
+  <tr><td><span class="ui">raw</span></td><td>納管時可以選的一種格式：只版控、不解析。代價見「納管一份設定檔」的<a href="#raw">「格式選 raw」</a>。</td></tr>
+  <tr><td><span class="ui">未驗證</span></td><td>格式是 raw 的設定檔打開後，標頭上的標示：內容不經任何檢查。不是狀態。</td></tr>
   <tr><td><span class="ui">一致</span></td><td>機器上的檔案與來源相同。</td></tr>
   <tr><td><span class="ui">偏離</span></td><td>機器上的檔案與來源不同。僅憑差異無法判定原因。唯一的異常狀態。</td></tr>
   <tr><td><span class="ui">未還原</span></td><td>寫入失敗、回滾時這份目標的還原步驟失敗的診斷標示，可能留下部分變更。不是狀態；見「處置偏離」底下那一段。</td></tr>

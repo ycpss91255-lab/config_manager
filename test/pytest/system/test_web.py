@@ -7635,6 +7635,157 @@ def test_the_help_page_gives_the_backup_commands_and_says_it_is_not_a_whole_mach
     ] == [True, True, True]
 
 
+# 說明頁：納管時的語法錯誤、raw 與「未驗證」（#447）。
+
+
+def _help_part(help_page, part: str) -> str:
+    """說明頁裡 id 是 `part` 的那一塊的文字；沒有那一塊就是空字串——紅在斷言，不是等到逾時。"""
+    node = help_page.query_selector(f"#{part}")
+    return node.inner_text() if node else ""
+
+
+def test_the_help_page_says_the_detected_format_can_be_changed(open_page, site):
+    help_page = _help_page(open_page, site)
+
+    steps = help_page.eval_on_selector_all(
+        "#onboard > ol > li", "items => items.map(item => item.innerText)"
+    )
+    assert any("格式" in s and "可以換" in s and "重新偵測" in s for s in steps)
+
+
+def test_the_help_page_says_what_a_syntax_error_looks_like_when_onboarding(open_page, site):
+    text = _help_part(_help_page(open_page, site), "syntax-error")
+
+    assert [
+        phrase in text
+        for phrase in ("語法錯誤，解析不下去", "按不下去", "不會顯示檔案的內容", "不能在這裡改")
+    ] == [True, True, True, True]
+
+
+def test_the_help_page_says_what_can_be_done_in_the_page_about_a_syntax_error(open_page, site):
+    text = _help_part(_help_page(open_page, site), "syntax-error")
+
+    assert [
+        phrase in text for phrase in ("內容也可解析為", "只要版控", "不會被納管")
+    ] == [True, True, True]
+
+
+def test_the_help_page_says_choosing_raw_does_not_fix_the_syntax(open_page, site):
+    # 說明頁做完不代表「修正入口」已經解決（#447 的決定）：改選 raw 只是不解析。
+    assert "不是把語法修好" in _help_part(_help_page(open_page, site), "syntax-error")
+
+
+def test_the_help_page_says_what_choosing_raw_gives_up(open_page, site):
+    text = _help_part(_help_page(open_page, site), "raw")
+
+    assert [
+        phrase in text
+        for phrase in ("不檢查內容", "未驗證", "沒有參數欄位", "看不到內容", "也不能退版")
+    ] == [True, True, True, True, True]
+
+
+def test_the_help_page_gives_the_steps_back_from_raw_to_a_parsed_format(open_page, site):
+    help_page = _help_page(open_page, site)
+
+    steps = help_page.eval_on_selector_all(
+        "#raw ol > li", "items => items.map(item => item.innerText)"
+    )
+    assert [("解除納管" in s, "格式" in s) for s in steps] == [(True, False), (False, True)]
+
+
+def test_the_help_page_glossary_explains_the_unvalidated_mark(open_page, site):
+    # 與「錯誤」那一列同一個作法：要有「未驗證」自己那一列，只在別列順帶提到不算。
+    help_page = _help_page(open_page, site)
+    rows = help_page.eval_on_selector_all(
+        "#glossary tr", "rows => rows.map(r => [...r.cells].map(c => c.innerText))"
+    )
+    why = next((cells[-1] for cells in rows if cells[:1] == ["未驗證"]), "")
+
+    assert ("raw" in why, "不經任何檢查" in why, "不是狀態" in why) == (True, True, True)
+
+
+def test_the_help_page_says_editing_parameters_does_not_apply_to_raw(open_page, site):
+    text = _help_part(_help_page(open_page, site), "edit")
+
+    assert ("raw" in text, "沒有參數欄位表" in text) == (True, True)
+
+
+def test_the_help_page_says_reverting_does_not_apply_to_raw(open_page, site):
+    text = _help_part(_help_page(open_page, site), "revert")
+
+    assert ("raw" in text, "沒有它的 歷史，不能退版" in text) == (True, True)
+
+
+# 上面那幾句的依據（#447）：raw 的區塊真的沒有這些入口，說明頁教的兩條路真的走得通。
+
+
+def test_a_raw_config_offers_neither_saving_nor_history(open_page, repo):
+    _listing_with(repo, "whatever: [not parsed\n", fmt="raw")
+    page = _open_panel(open_page())
+
+    assert (
+        page.is_visible("[data-testid='panel-unstructured']"),
+        page.query_selector("[data-testid='panel-save']"),
+        page.query_selector("[data-testid='panel-history']"),
+    ) == (True, None, None)
+
+
+def _inspect_file(page, browse_root, name: str) -> None:
+    """在已經進入身分的分頁：納管 → 選 browse_root 底下的 `name` → 檢視並納管。"""
+    _open_browse_again(page)
+    page.click(f"[data-testid='browse-root-{browse_root}']")
+    page.wait_for_selector(f"[data-testid='browse-entry-{name}']")
+    page.click(f"[data-testid='browse-entry-{name}']")
+    page.get_by_role("button", name="檢視並納管").click()
+
+
+def _onboard_as_raw(page) -> str:
+    """在納管確認畫面把「格式」改選 raw、確認寫入；回納管成功那一句。"""
+    page.select_option("[data-testid='onboard-format']", "raw")
+    page.wait_for_selector("text=只版控")  # 重新偵測完成
+    page.get_by_role("button", name="確認寫入").click()
+    page.wait_for_selector("[data-testid='promote-done']", state="visible")
+    return page.inner_text("[data-testid='promote-done']")
+
+
+def test_a_file_with_a_syntax_error_can_be_onboarded_after_choosing_raw(open_page, browse_root):
+    # 內容一個字都不變：改選 raw 是不解析，不是把語法修好。
+    broken = browse_root / "stuck.yaml"
+    broken.write_text("a: [1\nb: 2\n", encoding="utf-8")
+    page = _enter_identity(open_page())
+    _inspect_file(page, browse_root, "stuck.yaml")
+    page.wait_for_selector("[data-testid='onboard-error']:not([hidden])")
+
+    said = _onboard_as_raw(page)
+
+    assert (
+        f"{browse_root.name}-stuck" in said, broken.read_text(encoding="utf-8")
+    ) == (True, "a: [1\nb: 2\n")
+
+
+def test_an_unmanaged_raw_config_can_be_onboarded_again_in_a_parsed_format(open_page, browse_root):
+    (browse_root / "again.yaml").write_text("count: 3\n", encoding="utf-8")
+    page = _enter_identity(open_page())
+    _inspect_file(page, browse_root, "again.yaml")
+    page.wait_for_selector("text=將以 hostname")
+    _onboard_as_raw(page)
+    item = page.locator("[data-testid^='tree-item-']").filter(has_text=f"{browse_root.name}-again")
+    item.dblclick()
+    page.wait_for_selector("[data-testid^='panel-unvalidated-']", state="visible")
+
+    page.click("[data-testid='panel-unmanage']")
+    page.click("[data-testid='confirm-ok']")
+    item.wait_for(state="detached")
+    _inspect_file(page, browse_root, "again.yaml")
+    page.wait_for_selector("text=將以 hostname")
+    page.get_by_role("button", name="確認寫入").click()
+    page.wait_for_selector("[data-testid='config-tree']", state="visible")
+    item.dblclick()
+    page.wait_for_selector("[data-testid='param-table']", state="visible")
+
+    assert page.query_selector("[data-testid^='panel-unvalidated-']") is None
+
+
 # ── 開發者專屬操作的記號（#54）───────────────────────────────────────────────
 #
 # 四類開發者專屬操作（屬性、型別指定、產生 schema、白名單）對一般使用者是**不在畫面上**——既有的
