@@ -4538,6 +4538,9 @@ function showBrowse() {
   hideAllPageViews();
   selectedSourcePath = null;
   onboardStartEl.hidden = true;
+  // 路徑欄每次進入都是空的（#445）：留著上一次的路徑，新打的會接在它後面或插進中間。停在同一次
+  // 瀏覽期間不清——「前往」被拒絕之後要留著讓人改錯字。
+  browsePathInput.value = "";
   browseView.hidden = false;
   loadBrowseRoots();
 }
