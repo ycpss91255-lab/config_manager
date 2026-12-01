@@ -5513,6 +5513,152 @@ def test_adopt_draft_loads_the_target_as_a_draft_and_warns(open_page, repo):
     assert (repo / "files" / "a.yaml").read_text(encoding="utf-8") == "count: 3\n"
 
 
+# ── W5：格式是 raw 的那一份偏離（#455）─────────────────────────────────────────
+# raw 不解析，兩邊都沒有參數：差異檢視不能寫「0 個參數不同」（上面的橫幅正寫著不同），納入的確認框
+# 也要說為什麼沒有逐項列出。後三則是護欄：別的格式的摘要、欄首與確認框的內文、項目逐字不變，
+# 目標解析不了時照舊顯示原因。
+
+_DIFF = f"[data-testid='diff-{_PARAM_UID}']"
+_RAW_SOURCE = "a: [1\n"
+_RAW_ON_SITE = "a: [1, 2\n"
+
+
+def _open_raw_diff(open_page, repo) -> tuple:
+    """一份 raw（內容是語法壞掉的 yaml，#447 的情境）在介面外被改過 → 打開差異檢視。
+    回（頁面, 目標）。"""
+    target = _drift_in_root(repo, _RAW_SOURCE, _RAW_ON_SITE)
+    listing = repo / "config-list.toml"
+    listing.write_text(
+        listing.read_text(encoding="utf-8").replace('"yaml"', '"raw"'), encoding="utf-8"
+    )
+    page = _open_panel(open_page())
+    # 標著「未驗證」＝真的是 raw；不是的話，後面的「沒有列」會因為別的原因成立。
+    page.wait_for_selector(f"[data-testid='panel-unvalidated-{_PARAM_UID}']", state="visible")
+    page.click("[data-testid='panel-diff']")
+    page.wait_for_selector(_DIFF, state="visible")
+    return page, target
+
+
+def _said_in_the_diff(page, testid: str) -> str:
+    """差異檢視裡那個元素的文字；沒有那個元素就是空字串——紅在斷言，不是等到逾時。"""
+    return "\n".join(page.locator(f"{_DIFF} [data-testid='{testid}']").all_inner_texts())
+
+
+def test_the_diff_view_of_a_raw_config_says_there_are_no_parameters_to_compare(open_page, repo):
+    # 只看這一句：整塊裡有目標路徑，路徑帶著規格名稱（tmp_path）的「raw」，整塊找會空過。
+    page, _ = _open_raw_diff(open_page, repo)
+
+    said = _said_in_the_diff(page, "diff-summary")
+    assert ("raw" in said, "不解析" in said, "沒有參數可以比對" in said) == (True, True, True)
+
+
+def test_the_diff_view_of_a_raw_config_draws_no_count_list_or_headings(open_page, repo):
+    page, _ = _open_raw_diff(open_page, repo)
+
+    view = page.locator(_DIFF)
+    assert (
+        "個參數不同" in view.inner_text(),
+        view.locator("[data-testid^='diff-row-']").count(),
+        view.locator("[data-testid='diff-source'], [data-testid='diff-target']").count(),
+        view.get_by_role("list").count(),
+    ) == (False, 0, 0, 0)
+
+
+def test_the_diff_view_of_a_raw_config_keeps_the_banner_and_the_three_outlets(open_page, repo):
+    page, _ = _open_raw_diff(open_page, repo)
+
+    assert [
+        page.is_visible(f"{_DIFF} [data-testid='{name}']")
+        for name in ("drift-banner", "resolve-overwrite", "resolve-adopt", "resolve-adopt-draft")
+    ] == [True, True, True, True]
+
+
+def test_adopting_a_raw_config_says_the_changes_cannot_be_listed(open_page, repo):
+    page, _ = _open_raw_diff(open_page, repo)
+
+    page.click("[data-testid='resolve-adopt']")
+    page.wait_for_selector("[data-testid='confirm-dialog'][open]")
+
+    body = page.inner_text("[data-testid='confirm-body']")
+    said = ("raw" in body, "不能逐項列出差異" in body, "整份目標內容" in body)
+    kept = ("這份目前沒有未進版草稿。" in body, page.is_hidden("[data-testid='confirm-items']"))
+    assert (said, kept) == ((True, True, True), (True, True))
+
+
+def test_cancelling_the_raw_adopt_confirmation_changes_nothing(open_page, repo):
+    page, target = _open_raw_diff(open_page, repo)
+    posted = []
+
+    def note(request):
+        if request.url.endswith("/resolve"):
+            posted.append(request.url)
+
+    page.on("request", note)
+
+    page.click("[data-testid='resolve-adopt']")
+    page.wait_for_selector("[data-testid='confirm-dialog'][open]")
+    page.click("[data-testid='confirm-cancel']")
+    page.wait_for_selector("[data-testid='confirm-dialog']:not([open])", state="attached")
+    _rescan(page)  # 等一個來回：取消之後若還是送了，那一發這時已經記到
+
+    source = (repo / "files" / "a.yaml").read_text(encoding="utf-8")
+    assert (posted, source, target.read_text(encoding="utf-8")) == ([], _RAW_SOURCE, _RAW_ON_SITE)
+    assert page.is_hidden("[data-testid='promote-done']")
+
+
+def test_adopting_a_raw_config_takes_the_whole_target_into_the_source(open_page, repo):
+    page, target = _open_raw_diff(open_page, repo)
+
+    _adopt_and_confirm(page)
+
+    page.wait_for_selector("[data-testid='promote-done']", state="visible")
+    page.wait_for_selector(f"[data-testid='tree-item-{_PARAM_UID}'] [data-state='in_sync']")
+    source = (repo / "files" / "a.yaml").read_text(encoding="utf-8")
+    assert (source, target.read_text(encoding="utf-8")) == (_RAW_ON_SITE, _RAW_ON_SITE)
+
+
+def test_the_diff_view_of_a_parsed_config_keeps_its_summary_and_headings(open_page, repo):
+    _drift_in_root(repo, "count: 3\n", "count: 9\n")
+    page = _open_diff(open_page())
+
+    assert [
+        _said_in_the_diff(page, name) for name in ("diff-summary", "diff-source", "diff-target")
+    ] == [
+        "1 個參數不同（左邊是 repo 的來源，右邊是目標的磁碟現況）",
+        "repo（唯一真實來源）",
+        "target（磁碟現況）",
+    ]
+
+
+def test_the_adopt_confirmation_of_a_parsed_config_keeps_its_words(open_page, repo):
+    _drift_in_root(repo, "count: 3\n", "count: 9\n")
+    page = _open_diff(open_page())
+
+    page.click("[data-testid='resolve-adopt']")
+    page.wait_for_selector("[data-testid='confirm-dialog'][open]")
+
+    assert (
+        page.inner_text("[data-testid='confirm-body']"),
+        page.inner_text("[data-testid='confirm-items']"),
+    ) == (
+        "設定庫的來源會被改成目標現況：repo 會多一筆「採納現場調整」紀錄、作者是你；"
+        "目標檔本身不變。這份目前沒有未進版草稿。",
+        "count：來源 3 → 現況 9",
+    )
+
+
+def test_a_target_that_cannot_be_parsed_keeps_its_reason_in_the_diff_view(open_page, repo):
+    _drift_in_root(repo, "count: 3\n", "a: [1\n")
+    page = _open_diff(open_page())
+
+    reason = _said_in_the_diff(page, "diff-target-error")
+    assert (
+        "目標現況無法比對。" in reason,
+        "目標現況讀不到或解析不了" in reason,
+        _said_in_the_diff(page, "diff-summary"),
+    ) == (True, True, "")
+
+
 # ── 處置與進版後回到的欄位表跟著回到一致（人工驗收 U27、U28 的回歸，F12）────────────
 # 成功之後頁面同時要清單（樹）與這一份的內容（回到的欄位表）。欄位表標頭的狀態與偏離橫幅讀的是
 # 清單；清單比內容晚回來時，欄位表照舊的清單畫成「偏離」，之後樹重畫也帶不到它。驗收環境份數多、
@@ -7871,6 +8017,33 @@ def test_an_unmanaged_raw_config_can_be_onboarded_again_in_a_parsed_format(open_
     page.wait_for_selector("[data-testid='param-table']", state="visible")
 
     assert page.query_selector("[data-testid^='panel-unvalidated-']") is None
+
+
+# 說明頁「處置偏離」對 raw 的說明（#455）。
+
+
+def test_the_help_page_says_the_diff_view_cannot_compare_a_raw_config(open_page, site):
+    help_page = _help_page(open_page, site)
+
+    steps = help_page.eval_on_selector_all(
+        "#drift > ol > li", "items => items.map(item => item.innerText)"
+    )
+    step = next((s for s in steps if "檢視差異" in s), "")
+    assert (
+        "raw" in step, "不能逐項比對" in step, "沒有參數可以比對" in step
+    ) == (True, True, True)
+
+
+def test_the_help_page_says_adopting_a_raw_config_lists_no_changes(open_page, site):
+    help_page = _help_page(open_page, site)
+
+    choices = help_page.eval_on_selector_all(
+        "#drift > ol ul > li", "items => items.map(item => item.innerText)"
+    )
+    adopt = next((c for c in choices if c.startswith("將目標現況納入來源")), "")
+    assert (
+        "raw" in adopt, "不能逐項列" in adopt, "整份目標內容" in adopt
+    ) == (True, True, True)
 
 
 # ── 開發者專屬操作的記號（#54）───────────────────────────────────────────────
