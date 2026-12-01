@@ -346,8 +346,9 @@
   .idle-warning { display: flex; gap: 12px; align-items: center; border-color: var(--warn); }
   .idle-warning button { flex: none; }
   .who.mode { border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; }
-  /* 說明連結（#54）：開新分頁到同一個服務的 help.html。 */
-  .help-link { flex: none; white-space: nowrap; font-size: 13px; }
+  /* 說明連結（#54）：開新分頁到同一個服務的 help.html。字色用頁面的文字色（#448）：不設就是瀏覽器預設的
+     連結藍，深色模式疊在深色底上幾乎看不見。已造訪的也是這個顏色；底線是瀏覽器預設的，不動。 */
+  .help-link { flex: none; white-space: nowrap; font-size: 13px; color: var(--fg); }
   #identity .help-link { display: inline-block; margin: 12px 0 0; }
   /* 開發者專屬操作的記號（#54）：帶著字，不只靠圖示。附在入口自己的字後面。 */
   .dev-mark { margin-left: 6px; font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; }
