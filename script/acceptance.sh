@@ -142,9 +142,18 @@ dispatch_to_container() {
 
   # 進度往 stdout：fd 2 是錯誤的出口，而建置進度不是錯誤（#108，同 test.sh）。
   printf 'acceptance: 建置 %s\n' "${TEST_IMAGE}"
-  local -a build=(docker build --quiet -f "${REPO_ROOT}/${TEST_DOCKERFILE}" -t "${TEST_IMAGE}" "${IMAGE_LABELS[@]}")
+  local -a build=(docker build --progress=plain -f "${REPO_ROOT}/${TEST_DOCKERFILE}" -t "${TEST_IMAGE}" "${IMAGE_LABELS[@]}")
   [[ -n "${CM_APT_MIRROR:-}" ]] && build+=(--build-arg "APT_MIRROR=${CM_APT_MIRROR}")
-  "${build[@]}" "${REPO_ROOT}" >/dev/null
+  # 建置紀錄先收著：成功時一行都不印（報表才是這支的輸出），建不起來時整段印出來——哪一個下載失敗、
+  # 第幾次、錯誤碼都在裡面（#452）。不用 --quiet：那樣失敗時看不到 RUN 自己印的東西。
+  local log="" built=0
+  log="$("${build[@]}" "${REPO_ROOT}" 2>&1)" || built=$?
+  if ((built != 0)); then
+    printf '%s\n' "${log}"
+    printf 'acceptance: 測試映像 %s 建不起來（docker 以 %d 結束），一條檢查點都沒跑\n' "${TEST_IMAGE}" "${built}" >&2
+    printf 'acceptance: 下一步：看上面建置紀錄的最後幾行，那是 %s 裡失敗的那一步\n' "${TEST_DOCKERFILE}" >&2
+    exit "${built}"
+  fi
 
   exec docker run --rm "${IMAGE_LABELS[@]}" \
     --user "$(id -u):$(id -g)" \
