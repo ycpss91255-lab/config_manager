@@ -3211,6 +3211,13 @@ function openDiffView(detail) {
       element("strong", { text: "目標現況無法比對。" }),
       element("pre", { text: detail.target_error }),
     ]));
+  } else if (detail.format === "raw") {
+    // raw 不解析，兩邊都沒有值：比出來一定是 0 列，寫「0 個參數不同」會和上面的橫幅矛盾（#455）。
+    // 只說沒有參數可以比對，不說兩邊同不同——單筆內容沒有目標的資訊，那由橫幅與清單的狀態說。
+    view.appendChild(element("p", {
+      class: "diff-summary", "data-testid": "diff-summary",
+      text: "raw：只版控、不解析——這份 config 沒有參數可以比對。",
+    }));
   } else {
     // 左＝來源（repo，唯一真實來源）、右＝目標（磁碟現況）：來源在 paramDiff 的 left。
     const rows = paramDiff(
