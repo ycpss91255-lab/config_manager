@@ -1380,6 +1380,7 @@ schema、後端在 #40（欄位表套用 schema）之前不會送 `options`—�
 | `script/lint_derived.sh` | `test/bats/unit/lint_derived.bats` |
 | `script/check_file.sh`、`.claude/settings.json` 的 PostToolUse（matcher `Edit\|Write`）接線（#412：hook 模式只提醒、不開 docker） | `test/bats/unit/check_file.bats` |
 | `script/test.sh` | `test/bats/unit/test.bats` |
+| `script/fetch_tool.sh`、`docker/Dockerfile.test-tools` 的下載那幾段（#452） | `test/bats/unit/fetch_tool.bats`、`test/bats/unit/fetch_tool_http.bats` |
 | `script/lint_checkpoints.sh` | `test/bats/unit/lint_checkpoints.bats` |
 | `script/lint_test_interfaces.sh` | `test/bats/unit/lint_test_interfaces.bats` |
 | `script/coverage_gate.sh` | `test/bats/unit/coverage_gate.bats` |
@@ -1592,6 +1593,40 @@ worktree 的 `.git` 是一個檔案，內容是主 repo 那個 git 目錄的主�
 理由寫在這裡**：它的替代證據是 `./script/test.sh` 在一個真的 worktree 裡由非零轉為
 0——那是一次人執行的驗證，記在 #103 的 PR 描述裡，不是自動化的。
 
+**`script/fetch_tool.sh` 被觀察的是「一個下載失敗時會發生什麼」**（#452）。建測試工具映像要從 GitHub release 下載
+hadolint、actionlint、just、compose；任何一個失敗，映像就建不起來，那個 job 一條檢查都沒跑到。它同屬 T19，觀察位置相同：
+命令列與一組受控的 `PATH` 進去，結束碼、輸出與落地的檔出來。一次呼叫是 `docker/Dockerfile.test-tools` 的一個 `RUN`。
+被觀察的行為：
+
+| 行為 | 通過條件 |
+|---|---|
+| 前幾次失敗、之後成功 | 結束碼 0，落地的檔是成功那一次的內容 |
+| 一直失敗 | 恰好試 5 次就停，結束碼非 0；同一次呼叫後面的工具不下載 |
+| 兩次嘗試之間 | 依序等 2、4、8、16 秒 |
+| 第一次就成功 | 一次都不等 |
+| 一次呼叫裡等待合計要超過 30 秒 | 不等，停下並說明是等待上限 |
+| 一次呼叫的整體時間用到 300 秒 | 停下並說明是整體時間上限 |
+| 每一次嘗試 | 給 curl 連線時間的上限 |
+| 連上之後不結束的下載 | 在單次嘗試的上限被中止，用完次數後結束碼非 0 |
+| 每一次失敗的輸出 | 工具名、網址、第幾次、HTTP 狀態碼（有狀態列文字就一起印）；沒有 HTTP 回應時是 curl 結束碼 |
+| 重新導向之後才失敗 | 印出重新導向後的主機名，**不印查詢字串** |
+| 參數不是三個一組 | 以 2 結束並印用法 |
+| `docker/Dockerfile.test-tools` 的 4 個 GitHub release 下載 | 都經過這支；沒有一行直接叫 curl 下載（compose 那一行也算） |
+| `docker/Dockerfile.test-tools` 裡呼叫這支的次數 | 兩次（兩個 `RUN`），四個下載的等待合計因此最多 60 秒 |
+| `docker/Dockerfile.test-tools` 的下載 | 先落地成檔再處理，沒有管線接 `tar` |
+
+**規格不放寬產品的值，也不真的等那麼久**：這支沒有任何可以調的旗標或環境變數，規格換掉的是 `PATH` 上的 `sleep`、`date`
+與 `curl`（與假 `docker`、假 `gh` 同一個手法）。假 `sleep` 記下要求的秒數就回來；整體時間用假 `date` 當時鐘，假 `curl` 把它
+往前推收到的 `--max-time`。重試、錯誤碼、重新導向與掛住用真的 `curl` 對 127.0.0.1 的伺服器
+（`test/bats/unit/fetch_tool_server.py`），掛住那一條在真的 `curl` 前面墊一支，把收到的 `--max-time` 換成 1 秒；沒有
+收到就不加，所以少了上限會真的掛住，由規格外層的 `timeout` 停掉而判失敗。
+
+用伺服器的那一半也放在 `test/bats/unit/`：被觀察的只有這一支腳本，伺服器是規格自己的替身，不是這個 repo 的另一個元件。另外
+`test.sh --part bats` 依層級執行，前一層有規格紅了，後一層就不跑；拆在兩層的話，unit 任何一條紅，這一半就沒有被執行。
+
+**這組規格擋不住的**：真的 GitHub 回什麼、重試之後失敗率是多少；300 秒的整體上限只用假時鐘驗過；curl 在查 DNS 時卡住，
+能不能照 `--max-time` 準時停下；Dockerfile 裡的網址與版本對不對（那由建映像自己回答）。
+
 **`justfile` 被觀察的不是任何一個 recipe，而是「乾淨簽出上叫得動哪些指令」**（#108）。
 recipe 本體仍然是刻意的空格——它們是薄 wrapper，#74 寫下的理由到今天成立。**接線不是。**
 `justfile` 先前把 repo 自己的 `cfg` 命令組註冊在 `import? 'script/local/justfile.local'`，
@@ -1770,6 +1805,8 @@ T19，因為觀察位置相同：命令列進去，結束碼與訊息出來。�
 | **（#356）`CM_TEST_IMAGE_TAG` 設了但是空的，或不是合法的映像 tag** | 以 2 結束並指名它，**不建映像** |
 | **（#356）`CM_CI_KEY=<鍵>`** | 建映像與 `docker run` 都帶 `--label cm.ci.owner=<鍵>`；不設時兩者都不帶任何 label |
 | **（#356）`CM_CI_KEY` 設了但是空的，或含小寫英數字、`-`、`_` 以外的字元** | 以 2 結束並指名它，**不建映像** |
+| **（#452）建映像失敗** | 印出整段建置紀錄（失敗的是哪一個下載、第幾次、錯誤碼都在裡面），fd 2 指出建不起來並給下一步；以 docker 回的結束碼結束（照傳），不起容器 |
+| **（#452）建映像成功** | 建置紀錄一行都不印 |
 
 人工檢查點、簽核格式、三段報表、`--gate` 與 `--target` 的規則寫在 `doc/ACCEPTANCE-SIGNOFF.md`（#355）。
 
@@ -2658,6 +2695,7 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 | `script/lint_derived.sh` | T19（文件不得抄一份可推導的東西，#98；沒給檔案時同時檢查 `README.md` 與 `doc/DEVELOPMENT.md`，#362） | 已落地 |
 | `script/check_file.sh` | T19（單檔檢查的派工規則；hook 模式只提醒、不開 docker，#412） | 已落地 |
 | `script/test.sh` | T19（缺工具不得靜默通過，#72；worktree 的 git 目錄要掛進容器，#103；分段執行與映像的快取，#358） | 已落地 |
+| `script/fetch_tool.sh` | T19（建測試工具映像時下載 GitHub release 上的工具，#452） | 已落地（在建 `docker/Dockerfile.test-tools` 時執行，不由 `test.sh --lint` 執行） |
 | `script/coverage_gate.sh` | T19（每層門檻各自獨立、指名的只有轉紅的那一層） | 已落地 |
 | `script/coverage_badge.sh` | T19（badge 只由版本與四層的數字決定、沒量完整的數字不畫，#354） | 已落地 |
 | `script/ci_rollup.sh` | T19（該跑卻被跳過不是通過、workflow 有而 needs 沒列的 job 要擋，#358；排在它之後的 job 不算漏列、非 main 的手動觸發失敗，#407） | 已落地（CI 的 `ci-rollup` job 執行，不由 `test.sh` 執行） |
