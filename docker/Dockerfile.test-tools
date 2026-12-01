@@ -58,15 +58,27 @@ RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sou
 # `just`，這份映像也沒有，於是 `justfile` 的擴充點指向一個被 gitignore 的檔案這件事
 # 安靜地成立了不知道多久（#108）。#74 的盤點把 justfile 列為刻意的空格，理由是
 # 「薄 wrapper」——那個理由對**接線是否成立**不適用：接線壞掉時，薄不薄都一樣叫不動。
-RUN curl -fsSL -o /usr/local/bin/hadolint \
+#
+# 下載走 script/fetch_tool.sh（#452）：失敗會重試、有上限，看得出是哪一個下載、第幾次、錯誤碼。三個
+# 一次呼叫，等待的上限是三個合計的；壓縮檔先落地再解開，不用管線接 tar。
+# COPY 放在這裡而不是更前面，上面 apt 那一層的快取才不會因為這支腳本改了就失效。
+COPY script/fetch_tool.sh /usr/local/lib/config_manager/fetch_tool.sh
+RUN /usr/local/lib/config_manager/fetch_tool.sh \
+        hadolint \
         "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-Linux-x86_64" \
+        /usr/local/bin/hadolint \
+        actionlint \
+        "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+        /tmp/actionlint.tar.gz \
+        just \
+        "https://github.com/casey/just/releases/download/${JUST_VERSION}/just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+        /tmp/just.tar.gz \
     && chmod +x /usr/local/bin/hadolint \
-    && curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
-        | tar -xz -C /usr/local/bin actionlint \
+    && tar -xzf /tmp/actionlint.tar.gz -C /usr/local/bin actionlint \
     && chmod +x /usr/local/bin/actionlint \
-    && curl -fsSL "https://github.com/casey/just/releases/download/${JUST_VERSION}/just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
-        | tar -xz -C /usr/local/bin just \
-    && chmod +x /usr/local/bin/just
+    && tar -xzf /tmp/just.tar.gz -C /usr/local/bin just \
+    && chmod +x /usr/local/bin/just \
+    && rm -f /tmp/actionlint.tar.gz /tmp/just.tar.gz
 
 # compose，獨立執行檔那一份（T25、#51）。這裡**沒有 docker daemon 也沒有 docker CLI**，而且不需要：
 # 規格只叫 `docker-compose … config`，那是純粹的解析——讀 compose 檔、套變數與疊加檔、印出最終
@@ -80,8 +92,10 @@ RUN case "$(uname -m)" in \
         aarch64|arm64) compose_arch="aarch64" ;; \
         *) echo "Dockerfile.test-tools: 不認得的機器架構 $(uname -m)，沒有對應的 compose 執行檔" >&2; exit 1 ;; \
     esac \
-    && curl -fsSL -o /usr/local/bin/docker-compose \
+    && /usr/local/lib/config_manager/fetch_tool.sh \
+        compose \
         "https://github.com/docker/compose/releases/download/v${COMPOSE_VERSION}/docker-compose-linux-${compose_arch}" \
+        /usr/local/bin/docker-compose \
     && chmod +x /usr/local/bin/docker-compose \
     && docker-compose version --short
 
