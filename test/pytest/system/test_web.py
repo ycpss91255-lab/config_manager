@@ -2251,6 +2251,148 @@ def test_returning_from_the_browser_shows_the_list_again(open_page):
     assert page.is_hidden("[data-testid='browse']")
 
 
+# 再進入檔案瀏覽時的路徑欄（#445）：從標題列「納管」或納管確認的「取消」進來，欄裡都是空的；
+# 停在同一次瀏覽期間不清。再開用 `open-browse` 選，不用名稱「納管」：納管成功之後畫面上可能
+# 有「解除納管」，名稱比對是部分相符。
+
+_PATH_FIELD = "[data-testid='browse-path-input']"
+
+
+def _go_to_directory(page, directory, entry: str) -> None:
+    """在路徑欄貼上目錄按「前往」，等它的 `entry` 出現在清單上。"""
+    page.fill(_PATH_FIELD, str(directory))
+    page.get_by_role("button", name="前往").click()
+    page.wait_for_selector(f"[data-testid='browse-entry-{entry}']")
+
+
+def _back_to_the_list(page) -> None:
+    page.get_by_role("button", name="返回").click()
+    page.wait_for_selector("[data-testid='config-tree']", state="visible")
+
+
+def _open_browse_again(page) -> None:
+    page.click("[data-testid='open-browse']")
+    page.wait_for_selector("[data-testid='browse']", state="visible")
+
+
+def test_opening_the_browser_again_after_reaching_a_directory_starts_with_an_empty_path_field(
+    open_page, browse_root
+):
+    (browse_root / "params").mkdir()
+    (browse_root / "params" / "deep.yaml").write_text("d: 1\n", encoding="utf-8")
+    page = _open_browser(open_page())
+    _go_to_directory(page, browse_root / "params", "deep.yaml")
+    _back_to_the_list(page)
+
+    _open_browse_again(page)
+
+    assert page.input_value(_PATH_FIELD) == ""
+
+
+def test_opening_the_browser_again_after_a_refused_path_starts_with_an_empty_path_field(
+    open_page, browse_root
+):
+    page = _open_browser(open_page())
+    _go_to(page, browse_root / "nope.yaml")
+    _back_to_the_list(page)
+
+    _open_browse_again(page)
+
+    assert page.input_value(_PATH_FIELD) == ""
+
+
+def test_opening_the_browser_again_after_onboarding_a_pasted_file_starts_with_an_empty_path_field(
+    open_page, browse_root
+):
+    picked = browse_root / "fresh.yaml"
+    picked.write_text("count: 1\n", encoding="utf-8")
+    page = _open_browser(open_page())
+    _go_to(page, picked)
+    page.get_by_role("button", name="檢視並納管").click()
+    page.wait_for_selector("text=將以 hostname")
+    page.get_by_role("button", name="確認寫入").click()
+    page.wait_for_selector("[data-testid='promote-done']:not([hidden])")
+
+    _open_browse_again(page)
+
+    assert page.input_value(_PATH_FIELD) == ""
+
+
+def test_cancelling_the_confirmation_of_a_pasted_file_returns_to_an_empty_path_field(
+    open_page, browse_root
+):
+    picked = browse_root / "cancel.yaml"
+    picked.write_text("a: 1\n", encoding="utf-8")
+    page = _open_browser(open_page())
+    _go_to(page, picked)
+    page.get_by_role("button", name="檢視並納管").click()
+    page.wait_for_selector("text=將以 hostname")
+
+    page.get_by_role("button", name="取消").click()
+    page.wait_for_selector("[data-testid='browse']", state="visible")
+
+    assert page.input_value(_PATH_FIELD) == ""
+
+
+def test_the_next_person_in_the_same_tab_starts_with_an_empty_path_field(open_page, browse_root):
+    # 同一個分頁退出、換人進入，不重新載入頁面。「退出」在標題列，瀏覽時看不到，所以先返回。
+    page = _open_browser(open_page())
+    page.wait_for_function("() => Boolean(sessionToken)")
+    _go_to(page, browse_root / "nope.yaml")
+    _back_to_the_list(page)
+    page.click(_EXIT)
+    page.wait_for_selector("[data-testid='identity-form']", state="visible")
+    _fill_identity(page, "王小華")
+    page.wait_for_selector("[data-testid='config-tree']", state="visible")
+
+    _open_browse_again(page)
+
+    assert page.input_value(_PATH_FIELD) == ""
+
+
+def test_a_path_typed_key_by_key_after_opening_the_browser_again_is_the_one_reached(
+    open_page, browse_root
+):
+    # 不用 `fill`：它會先清掉欄位，看不到「新打的接在舊路徑後面或插進中間」。
+    for name, held in (("first", "one.yaml"), ("second", "two.yaml")):
+        (browse_root / name).mkdir()
+        (browse_root / name / held).write_text("a: 1\n", encoding="utf-8")
+    page = _open_browser(open_page())
+    _go_to_directory(page, browse_root / "first", "one.yaml")
+    _back_to_the_list(page)
+    _open_browse_again(page)
+    page.wait_for_selector(f"[data-testid='browse-root-{browse_root}']")
+
+    page.click(_PATH_FIELD)
+    page.keyboard.type(str(browse_root / "second"))
+    page.get_by_role("button", name="前往").click()
+    page.wait_for_selector(
+        "[data-testid='browse-list'] [data-testid^='browse-entry-']:visible, "
+        "[data-testid='browse-rejected']:visible"
+    )
+
+    assert _browse_entries(page) == [["two.yaml", "file"]]
+
+
+def test_a_refused_path_stays_in_the_path_field(open_page, browse_root):
+    # 被拒絕之後停在同一個畫面：剛才輸入的路徑留著，讓人改錯字。
+    page = _open_browser(open_page())
+
+    _go_to(page, browse_root / "nope.yaml")
+
+    assert page.input_value(_PATH_FIELD) == str(browse_root / "nope.yaml")
+
+
+def test_a_path_that_reached_a_directory_stays_in_the_path_field(open_page, browse_root):
+    (browse_root / "params").mkdir()
+    (browse_root / "params" / "deep.yaml").write_text("d: 1\n", encoding="utf-8")
+    page = _open_browser(open_page())
+
+    _go_to_directory(page, browse_root / "params", "deep.yaml")
+
+    assert page.input_value(_PATH_FIELD) == str(browse_root / "params")
+
+
 # ── W8 納管確認（#14）────────────────────────────────────────────────────────
 
 
