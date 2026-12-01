@@ -7503,6 +7503,93 @@ def test_opening_the_help_page_leaves_the_work_in_progress_where_it_was(open_pag
     assert page.input_value(f"{_row('camera.fps')} input") == "60"
 
 
+# 「說明」連結看不看得見（#448）：兩個連結 × 深色、淺色，算畫出來的字色和它所在的底色。只算對比、
+# 不比是哪一個色碼——換主題不該讓規格轉紅。已造訪的真實顏色瀏覽器不讓規格讀（一律回未造訪的），
+# 由樣式核對。
+
+_HELP_LINKS = {
+    "header": "[data-testid='help-link']",
+    "identity": "[data-testid='identity-help-link']",
+}
+
+# WCAG 2 的 1.4.3（AA）：一般大小的文字要 4.5:1。只用在這兩個連結，不是全站規則（#448）。
+_WCAG_TEXT_CONTRAST = 4.5
+
+_BLACK = (0, 0, 0)
+_WHITE = (255, 255, 255)
+# WCAG 相對亮度的定義：sRGB 的一個分量（0～1）在這個值以下是線性的一段。
+_SRGB_LINEAR_LIMIT = 0.04045
+
+
+def _luminance(colour) -> float:
+    shares = [channel / 255 for channel in colour]
+    red, green, blue = (
+        share / 12.92 if share <= _SRGB_LINEAR_LIMIT else ((share + 0.055) / 1.055) ** 2.4
+        for share in shares
+    )
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast(one, other) -> float:
+    darker, lighter = sorted((_luminance(one), _luminance(other)))
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _opaque(computed: str):
+    """`rgb(r, g, b)` 的三個分量；透明、半透明與別的寫法是 None——沒有辦法直接算對比。"""
+    found = re.fullmatch(r"rgb\((\d+), (\d+), (\d+)\)", computed)
+    return tuple(int(part) for part in found.groups()) if found else None
+
+
+def _page_with_the_help_link(open_page, place, scheme):
+    page = open_page(prepare=lambda page: page.emulate_media(color_scheme=scheme))
+    if place == "header":
+        _enter_identity(page)
+    page.wait_for_selector(_HELP_LINKS[place], state="visible")
+    return page
+
+
+def _help_link_colours(page, place, scheme):
+    """連結的字色，與從連結往上第一個不透明的底色。"""
+    text, *layers = page.eval_on_selector(
+        _HELP_LINKS[place],
+        """link => {
+          const seen = [getComputedStyle(link).color];
+          for (let at = link; at; at = at.parentElement) {
+            seen.push(getComputedStyle(at).backgroundColor);
+          }
+          return seen;
+        }""",
+    )
+    opaque = [colour for colour in map(_opaque, layers) if colour]
+    assert _opaque(text) and opaque, f"算不出對比：字色 {text}，往上的底色 {layers}"
+    # 真的是要模擬的那一種外觀才算數：模擬沒有生效，或深色的變數整段不見，量到的會是另一種外觀，
+    # 而那一種本來就過得了。
+    looks_dark = _contrast(opaque[0], _WHITE) > _contrast(opaque[0], _BLACK)
+    assert looks_dark == (scheme == "dark"), f"模擬的是 {scheme}，底色卻是 {opaque[0]}"
+    return _opaque(text), opaque[0]
+
+
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+@pytest.mark.parametrize("place", list(_HELP_LINKS))
+def test_the_help_link_is_legible_against_what_is_behind_it(open_page, place, scheme):
+    page = _page_with_the_help_link(open_page, place, scheme)
+
+    text, background = _help_link_colours(page, place, scheme)
+
+    assert _contrast(text, background) >= _WCAG_TEXT_CONTRAST, f"字 {text}、底 {background}"
+
+
+@pytest.mark.parametrize("place", list(_HELP_LINKS))
+def test_the_help_link_is_still_underlined(open_page, place):
+    # 字色和旁邊的字相同之後，看得出它是連結的只剩底線。
+    page = _page_with_the_help_link(open_page, place, "light")
+
+    assert page.eval_on_selector(
+        _HELP_LINKS[place], "link => getComputedStyle(link).textDecorationLine"
+    ) == "underline"
+
+
 def test_the_help_page_is_organised_by_what_the_reader_sets_out_to_do(open_page, site):
     help_page = _help_page(open_page, site)
 
