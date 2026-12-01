@@ -5817,6 +5817,50 @@ def test_when_the_holder_closes_the_tab_the_next_person_can_edit(open_page, list
     assert second.is_hidden("[data-testid='readonly-banner']")
 
 
+def _holder_and_viewer(open_page, repo) -> tuple:
+    """（持有編輯權、有一份草稿的頁面, 另一個瀏覽器裡以自己的身分唯讀的頁面）。"""
+    _listing_many(repo, {"a": "count: 3\n"})
+    holder = _holding_page(open_page)
+    _save_draft_for(holder, _PARAM_UID, "count", "4")
+    viewer = open_page()
+    viewer.wait_for_selector("[data-testid='identity-form']", state="visible")
+    _fill_identity(viewer, "林巡檢")
+    viewer.wait_for_selector("[data-testid='readonly-banner']", state="visible")
+    return holder, viewer
+
+
+def _after_reloading(viewer) -> tuple:
+    """另一個瀏覽器重新整理、填自己的身分之後：（橫幅說目前由持有者編輯中, 看得到進版鈕）。"""
+    banner, promote = "[data-testid='readonly-banner']", "[data-testid='promote-all']"
+    viewer.reload()
+    viewer.wait_for_selector("[data-testid='identity-form']", state="visible")
+    _fill_identity(viewer, "林巡檢")
+    viewer.wait_for_selector(f"{banner}:visible, {promote}:visible")
+    return f"目前由 {_NAME}" in viewer.inner_text(banner), viewer.is_visible(promote)
+
+
+def test_after_the_holder_promotes_another_browser_is_still_read_only(open_page, repo):
+    # 說明頁「進版之後對方仍持有編輯權」的依據（#446）：進版成功不放出編輯權。
+    holder, viewer = _holder_and_viewer(open_page, repo)
+
+    holder.click("[data-testid='promote-all']")
+    holder.wait_for_selector("[data-testid='promote-done']:has-text('已進版')")
+
+    assert _after_reloading(viewer) == (True, False)
+
+
+def test_after_the_holder_discards_every_draft_another_browser_is_still_read_only(open_page, repo):
+    # 說明頁「捨棄之後對方仍持有編輯權」的依據（#446）：捨棄全部草稿不放出編輯權。
+    holder, viewer = _holder_and_viewer(open_page, repo)
+
+    holder.click("[data-testid='discard-all']")
+    holder.wait_for_selector("[data-testid='confirm-dialog'][open]")
+    holder.click("[data-testid='confirm-ok']")
+    holder.wait_for_selector("[data-testid='promote-done']:has-text('已捨棄全部草稿')")
+
+    assert _after_reloading(viewer) == (True, False)
+
+
 # ── W2 解除納管的介面入口（#287）────────────────────────────────────────────
 # 後端端點是 #28；這裡是介面上的入口。不可逆操作先二次確認、寫出實際會發生的事（設計原則 2）。
 
@@ -7522,6 +7566,62 @@ def test_the_help_page_answers_the_four_things_people_get_stuck_on(open_page, si
     assert [
         any(word in q for q in questions) for word in ("唯讀", "重新輸入身分", "還沒進版", "重啟")
     ] == [True, True, True, True]
+
+
+def _help_answer(help_page, word: str) -> tuple:
+    """常見問題裡標題含 `word` 的那一題：（整段答案, 逐項列出的那幾項）。"""
+    return tuple(help_page.evaluate(
+        """word => {
+             const asked = [...document.querySelectorAll('#faq h3')]
+               .find(h => h.innerText.includes(word));
+             const parts = [];
+             for (let n = asked.nextElementSibling; n && n.tagName !== 'H3';
+                  n = n.nextElementSibling) parts.push(n);
+             return [parts.map(n => n.innerText).join('\\n'),
+                     parts.flatMap(n => [...n.querySelectorAll('li')].map(i => i.innerText))];
+           }""",
+        word,
+    ))
+
+
+def _promote_cases(help_page) -> list:
+    """「修改參數並進版」步驟底下分情況寫的那幾項。"""
+    return help_page.eval_on_selector_all("#edit ol ul li", "ns => ns.map(n => n.innerText)")
+
+
+def test_the_help_page_says_your_own_drafts_are_promoted_without_asking(open_page, site):
+    # 全是自己存的草稿不先確認（ADR-00000032 決定 4）；說明頁原本寫「確認之後…」，讀起來像一定會問。
+    help_page = _help_page(open_page, site)
+    own = next((case for case in _promote_cases(help_page) if "自己存" in case), "")
+
+    always_asks = "確認之後，所有草稿一次驗證" in help_page.inner_text("#edit")
+    assert (always_asks, "直接進版" in own, "確認框" in own) == (False, True, False)
+
+
+def test_the_help_page_says_drafts_saved_by_others_are_confirmed_before_promoting(open_page, site):
+    help_page = _help_page(open_page, site)
+    others = next((case for case in _promote_cases(help_page) if "別人存" in case), "")
+
+    assert ("先跳確認框" in others, "誰參與了幾份" in others) == (True, True)
+
+
+def test_the_help_page_lists_the_four_ways_the_holder_lets_go_of_editing(open_page, site):
+    # 「自動退出」也含「退出」兩個字，所以認「按 退出」；閒置逾時只有部署模式才有。
+    _, ways = _help_answer(_help_page(open_page, site), "唯讀")
+
+    assert [
+        any(all(word in way for word in words) for way in ways)
+        for words in (["關掉頁面"], ["按 退出"], ["部署模式", "沒有操作"], ["自動收回"])
+    ] == [True, True, True, True]
+
+
+def test_the_help_page_says_promoting_or_discarding_does_not_let_go_of_editing(open_page, site):
+    # 答案裡每一句提到進版或捨棄的，都要是在說對方「仍然持有編輯權」。
+    answer, _ = _help_answer(_help_page(open_page, site), "唯讀")
+    naming = [s for s in re.split(r"[。\n]", answer) if "進版" in s or "捨棄" in s]
+
+    named = ["進版" in "".join(naming), "捨棄" in "".join(naming)]
+    assert (named, [s for s in naming if "仍然持有編輯權" not in s]) == ([True, True], [])
 
 
 def test_the_help_page_gives_the_backup_commands_and_says_it_is_not_a_whole_machine_backup(
