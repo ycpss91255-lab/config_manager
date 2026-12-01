@@ -729,7 +729,7 @@ milestone() {
 # 參數逐行記下來，所以同一個映像名出現兩次，就是兩次都用了它。不設 CM_IN_TEST_IMAGE、
 # CM_ACCEPTANCE_MAP、CM_ACCEPTANCE_ROOT，腳本才會去轉進容器。
 
-dispatch() {
+dispatch_bin() {
   local bin="${WORK}/bin" tool
   mkdir -p "${bin}"
   for tool in bash dirname id; do
@@ -738,7 +738,11 @@ dispatch() {
   DOCKER_ARGV="${WORK}/docker-argv"
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >>"%s"\n' "${DOCKER_ARGV}" >"${bin}/docker"
   chmod +x "${bin}/docker"
-  run env -i PATH="${bin}" HOME="${WORK}" "$@" "${SCRIPT}" v0.1.0
+}
+
+dispatch() {
+  dispatch_bin
+  run env -i PATH="${WORK}/bin" HOME="${WORK}" "$@" "${SCRIPT}" v0.1.0
 }
 
 @test "不設 CM_TEST_IMAGE_TAG 時轉進容器建映像與 docker run 都用 :local（#356）" {
@@ -788,4 +792,64 @@ dispatch() {
   [ "${status}" -eq 2 ]
   [[ "${output}" == *"CM_CI_KEY"* ]]
   [ ! -e "${DOCKER_ARGV}" ]
+}
+
+# ── 建映像失敗時看得到哪裡失敗（#452）──────────────────────────────────────
+#
+# 假 docker 在建映像那一次照真的 docker 的樣子：沒有 --quiet／-q 才把建置紀錄逐行印在 fd 2；失敗時
+# 不論有沒有，最後都印一段錯誤。17 不是 docker 會用的碼，看到它就知道結束碼是照傳的。
+BUILD_LINE='#9 30.51 fetch_tool: hadolint 第 5 次下載失敗（最多 5 次）：https://github.com/hadolint/x，HTTP 404，curl 結束碼 22'
+
+# dispatch_build <建映像的結束碼>：備好 bin，並讓假 docker 建映像時照上面的樣子做。
+dispatch_build() {
+  dispatch_bin
+  {
+    printf 'code=%q\nline=%q\n' "$1" "${BUILD_LINE}"
+    cat <<'SH'
+[[ "$1" == build ]] || exit 0
+quiet=0
+for argument in "$@"; do
+  if [[ "${argument}" == --quiet || "${argument}" == -q ]]; then quiet=1; fi
+done
+if ((quiet == 0)); then printf '%s\n' "${line}" >&2; fi
+if ((code != 0)); then printf 'ERROR: failed to build: exit code: %d\n' 1 >&2; fi
+exit "${code}"
+SH
+  } >>"${WORK}/bin/docker"
+}
+
+@test "建映像失敗時印出建置紀錄：看得到哪一個下載、哪個網址、第幾次、錯誤碼（#452）" {
+  dispatch_build 17
+
+  run env -i PATH="${WORK}/bin" HOME="${WORK}" "${SCRIPT}" v0.1.0
+
+  [[ "${output}" == *"${BUILD_LINE}"* ]]
+}
+
+@test "建映像失敗時以 docker 的結束碼結束，不起容器（#452）" {
+  dispatch_build 17
+
+  run env -i PATH="${WORK}/bin" HOME="${WORK}" "${SCRIPT}" v0.1.0
+
+  [ "${status}" -eq 17 ]
+  [ "$(grep -cxF -- 'run' "${DOCKER_ARGV}")" -eq 0 ]
+}
+
+@test "建映像成功時一行建置紀錄都不印（#452）" {
+  dispatch_build 0
+
+  run env -i PATH="${WORK}/bin" HOME="${WORK}" "${SCRIPT}" v0.1.0
+
+  [ "${status}" -eq 0 ]
+  [ "$(grep -cxF -- 'run' "${DOCKER_ARGV}")" -eq 1 ]
+  [ "$(grep -cF -- "${BUILD_LINE}" <<<"${output}")" -eq 0 ]
+}
+
+@test "建映像失敗時在 fd 2 指出建不起來並給下一步（#452）" {
+  dispatch_build 17
+
+  run env -i PATH="${WORK}/bin" HOME="${WORK}" bash -c '"$0" v0.1.0 2>"$1"' "${SCRIPT}" "${WORK}/stderr"
+
+  grep -qF -- '建不起來' "${WORK}/stderr"
+  grep -qF -- '下一步：' "${WORK}/stderr"
 }
