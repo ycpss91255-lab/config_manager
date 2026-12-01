@@ -3292,9 +3292,13 @@ function adoptConfirmation(detail) {
   const drafts = draftUids.has(detail.uid)
     ? "這份目前有 1 份未進版草稿：草稿留著，但它比對的來源值會換成現況。"
     : "這份目前沒有未進版草稿。";
+  // raw 沒有參數可以逐項列（#455）：什麼都不列會像沒有東西要變，所以說明收的是整份內容。
+  const whole = detail.format === "raw"
+    ? "這份是 raw：系統不解析內容，不能逐項列出差異；會把整份目標內容收進來。"
+    : "";
   return [
     "將目標現況納入來源？",
-    `設定庫的來源會被改成目標現況：repo 會多一筆「採納現場調整」紀錄、作者是你；目標檔本身不變。${drafts}`,
+    `設定庫的來源會被改成目標現況：repo 會多一筆「採納現場調整」紀錄、作者是你；目標檔本身不變。${whole}${drafts}`,
     "納入來源",
     rows.map((row) => `${row.path.replace(/\\\./g, ".")}：來源 ${row.from === undefined ? "（無）" : row.from}`
       + ` → 現況 ${row.to === undefined ? "（無）" : row.to}`),
