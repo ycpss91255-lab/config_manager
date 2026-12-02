@@ -3347,7 +3347,7 @@ async function resolveDrift(detail, option, view, errorEl, button) {
       if (option.action === "adopt_draft") {
         applyDraftsView(payload);
         // 來源與目標都沒動，狀態本來就仍是偏離，不必重掃；等欄位表換上，finally 才放開處置按鈕
-        await openPanel(detail.uid, adoptDraftNotice(payload.warnings));
+        await openPanel(detail.uid, adoptDraftNotice(payload.warnings, detail.format === "raw"));
         return;
       }
       promoteDoneEl.textContent = (option.action === "overwrite"
@@ -3368,14 +3368,18 @@ async function resolveDrift(detail, option, view, errorEl, button) {
   });
 }
 
-function adoptDraftNotice(warnings) {
+// raw 不檢查內容、區塊沒有「儲存」（#461）：不說「沒有發現問題」，只說做得到的——工具列的捨棄變更與進版。
+function adoptDraftNotice(warnings, raw = false) {
   const notice = element("div", {
     class: warnings.length ? "notice error" : "notice", "data-testid": "adopt-draft-notice",
   }, [
     element("strong", {
       text: warnings.length
         ? `目標現況已載入為草稿，含 ${warnings.length} 個問題——進版前須改正（整批進版會被擋）。`
-        : "目標現況已載入為草稿，沒有發現問題；儲存或進版即可。",
+        : raw
+          ? "目標現況已整份載入為草稿（raw 不檢查內容）。頁面上改不了：不要了只能按工具列的「捨棄變更」"
+            + "（會清掉全部草稿），要收進來源按工具列的「進版」。"
+          : "目標現況已載入為草稿，沒有發現問題；儲存或進版即可。",
     }),
   ]);
   if (warnings.length) {
