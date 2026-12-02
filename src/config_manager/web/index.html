@@ -3206,16 +3206,41 @@ function topShape(values) {
   return typeof value === "object" ? "dict" : "scalar";
 }
 
+// 頂層是陣列（#466）：照值走訪，每個值一列，路徑照欄位路徑的文法（元素 `[0]`、陣列裡的物件 `[0].k`：
+// core/schema_check.py 的 path_text；和後端 api/history.py 的 _leaf_types 同一種走法、同一套路徑）。
+// 型別表只拿來決定顯示（double 帶小數點，§7.5.2）。不經欄位表的 collectRows：它照型別表決定往下走，
+// 頁面的 infer() 對混合的清單取最後一個元素的型別，型別表說是清單、值卻不是時會丟例外（頂層是物件的
+// 清單本來就會，不在 #466）。
+function arrayLeaves(values, types) {
+  const out = [];
+  const walk = (value, path, typePath) => {
+    if (Array.isArray(value)) {
+      value.forEach((child, index) => walk(child, `${path}[${index}]`, `${typePath}[]`));
+    } else if (value && typeof value === "object") {
+      for (const [key, child] of Object.entries(value)) {
+        walk(child, `${path}.${escapeKey(key)}`, `${typePath}.${escapeKey(key)}`);
+      }
+    } else {
+      out.push({ path, value, type: types[typePath] || "unknown" });
+    }
+  };
+  values.forEach((child, index) => walk(child, `[${index}]`, "[]"));
+  return out;
+}
+
 // 一版內容攤成「路徑 → 顯示的字與型別」（#466）：頂層是物件照欄位表走訪（paramRows，照舊）；頂層是
-// 單一值時整份是一列，路徑是空字串（頂層）。`?? {}`：0、false、空字串是單一值，不是空物件。
+// 陣列見 arrayLeaves；頂層是單一值時整份是一列，路徑是空字串（頂層）。`?? {}`：0、false、空字串是
+// 單一值，不是空物件。
 function contentLeaves(payload, byType) {
   const values = payload.values ?? {};
   if (topShape(values) === "scalar") {
     const type = valueType(values);
     return new Map([["", { text: displayValue(values, type), type }]]);
   }
-  const rows = paramRows({ types: payload.types || {}, values, draft_values: null })
-    .filter((row) => !row.container);
+  const types = payload.types || {};
+  const rows = Array.isArray(values)
+    ? arrayLeaves(values, types)
+    : paramRows({ types, values, draft_values: null }).filter((row) => !row.container);
   return new Map(rows.map((row) => {
     const type = byType ? (payload.leaf_types || {})[row.path] || row.type : row.type;
     return [row.path, { text: displayValue(row.value, type), type }];
@@ -3236,7 +3261,8 @@ function pathLabel(path) {
 // `1 → 1.0`。型別不同也算改了：數字 5 變成字串 "5" 顯示出來的字一樣，不比型別就看不出來；顯示時
 // 在值後面標出型別。W5 的左邊帶人工指定的型別，不比。
 // 頂層不是物件（yaml／json 整份是一個陣列或單一值，#466）：單一值整份是一列，路徑是空字串（頂層）、
-// 不拆字；頂層的型別後端沒有（types／leaf_types 都不記空路徑），由 valueType() 照值判斷。
+// 不拆字；頂層的型別後端沒有（types／leaf_types 都不記空路徑），由 valueType() 照值判斷。陣列的元素
+// 照欄位路徑列成 `[0]`、`[0].k`。
 function paramDiff(left, right, byType = false) {
   const older = contentLeaves(left, byType);
   const current = contentLeaves(right, byType);
