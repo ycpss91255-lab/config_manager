@@ -6052,9 +6052,9 @@ def _offered(page) -> tuple:
 
 def _discard_this_one_alone(page, api) -> tuple:
     """按區塊裡的「捨棄變更」並確認，等它看不到（重開區塊沒有被等），回 (按之前的 `_offered`, 剩下
-    的草稿 uid)。沒有按鈕就不按——紅在斷言，不是等到逾時。"""
+    的草稿 uid)。按鈕不是剛好一個、看得到就不按——紅在斷言，不是按一顆藏起來的按鈕等到逾時。"""
     offered = _offered(page)
-    if offered[0]:
+    if offered == (1, True):
         page.click(_PANEL_DISCARD)
         page.wait_for_selector(_OPEN_CONFIRM)
         page.click("[data-testid='confirm-ok']")
@@ -6206,15 +6206,18 @@ def test_a_single_json_value_adopted_as_a_draft_can_be_discarded_alone(open_page
 def test_the_discard_button_of_a_top_level_list_follows_the_drafts_after_a_reload(
     open_page, repo
 ):
-    # 開頁時草稿清單沒有被等：區塊可能比草稿清單先回來，按鈕要跟著草稿清單出現。
+    # 開頁時草稿清單沒有被等：區塊可能比草稿清單先回來，按鈕要跟著草稿清單出現。把重新整理之後的
+    # 草稿清單扣住，等區塊開好才放行——固定「區塊先回來」這個順序，不靠機器快慢。
     _list_drift(repo, _LIST_CLEAN)
     page = _open_diff(open_page())
     _adopt_as_a_draft(page)
+    _, release = _hold(page, "**/api/drafts", method="GET")
 
     page.reload()
     page.wait_for_selector("[data-testid='config-tree']", state="visible")
     page.dblclick(f"[data-testid='tree-item-{_PARAM_UID}']")
     page.wait_for_selector(f"[data-testid='panel-{_PARAM_UID}']", state="visible")
+    release()
     page.wait_for_selector(_draft_dot(_PARAM_UID), state="visible")
 
     assert _offered(page) == (1, True)
