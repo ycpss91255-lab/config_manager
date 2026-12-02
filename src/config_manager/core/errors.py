@@ -284,7 +284,21 @@ class DraftInvalid(DraftError):
     """`save_draft` 的內容沒通過第 1 層驗證，草稿**沒有**被存下。
 
     `problems` 是 core/validate 回的問題清單（各帶行號與建議），端點原樣回給介面逐條標示。
-    adopt_draft 不拋這個——它把壞內容載入並回警告（偏離處置要把它撈進來修）。
+    adopt_draft 不拋這個——它把壞內容載入並回警告（偏離處置要把它撈進來修）；內容本身解析不了的
+    丟 `AdoptUnparsable`（#459）。
+    """
+
+    def __init__(self, message: str, problems: Sequence[Problem]) -> None:
+        super().__init__(message)
+        self.problems = tuple(problems)
+
+
+class AdoptUnparsable(DraftError):
+    """「先納入、待修正」的目標現況本身解析不了（`parse()` 丟 `SyntaxParse`），草稿**沒有**
+    載入（#459）。
+
+    解析不了就讀不出參數，欄位表沒有東西可以修（ADR-00000013），載入了也打不開。`problems` 是解析器
+    那一句（行號、原因、建議）；端點把它和訊息原樣回給介面。
     """
 
     def __init__(self, message: str, problems: Sequence[Problem]) -> None:

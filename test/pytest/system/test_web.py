@@ -5513,6 +5513,52 @@ def test_adopt_draft_loads_the_target_as_a_draft_and_warns(open_page, repo):
     assert (repo / "files" / "a.yaml").read_text(encoding="utf-8") == "count: 3\n"
 
 
+# ── W5：目標現況解析不了時的先納入（#459）──────────────────────────────────────
+# 解析不了就讀不出參數、欄位表沒有東西可以修：先納入在差異檢視被擋下、說原因，不能存成一份打不開
+# 的草稿、再被說成來源複本壞了。確認框在按下之前就說解析不了的不會載入（修正要求 4）。
+
+_UNPARSABLE_ON_SITE = "count: [1, 2\nb: 3\n"
+
+
+def test_adopting_an_unparsable_target_as_a_draft_says_why_in_the_diff_view(open_page, repo):
+    _drift_in_root(repo, "count: 3\n", _UNPARSABLE_ON_SITE)
+    page = _open_diff(open_page())
+
+    page.click("[data-testid='resolve-adopt-draft']")
+    page.wait_for_selector("[data-testid='confirm-dialog'][open]")
+    page.click("[data-testid='confirm-ok']")
+    # 修之前整塊換成讀不到內容的那一塊；兩種結局都等得到，紅在斷言、不是逾時。
+    page.wait_for_selector(
+        f"[data-testid='resolve-error']:visible, [data-testid='panel-error-{_PARAM_UID}']"
+    )
+
+    shown = page.locator("[data-testid='resolve-error']:visible")
+    said = shown.inner_text() if shown.count() else ""
+    body = page.inner_text("body")
+    assert (
+        "解析不了" in said,
+        "expected ',' or ']'" in said,
+        "讀不到這份 config 的內容" in body,
+        "來源複本" in body,
+        page.locator(_draft_dot(_PARAM_UID)).count(),
+    ) == (True, True, False, False, 0)
+
+
+def test_the_adopt_draft_confirmation_says_unparsable_content_is_not_loaded(open_page, repo):
+    _drift_in_root(repo, "count: 3\n", "count: 9\n")
+    page = _open_diff(open_page())
+
+    page.click("[data-testid='resolve-adopt-draft']")
+    page.wait_for_selector("[data-testid='confirm-dialog'][open]")
+
+    body = page.inner_text("[data-testid='confirm-body']")
+    assert ("解析不了" in body, "不會載入" in body, "不要了可以捨棄這份草稿" in body) == (
+        True,
+        True,
+        True,
+    )
+
+
 # ── W5：格式是 raw 的那一份偏離（#455）─────────────────────────────────────────
 # raw 不解析，兩邊都沒有參數：差異檢視不能寫「0 個參數不同」（上面的橫幅正寫著不同），納入的確認框
 # 也要說為什麼沒有逐項列出。後三則是護欄：別的格式的摘要、欄首與確認框的內文、項目逐字不變，
@@ -5822,9 +5868,11 @@ def test_the_other_two_outlets_keep_their_words_for_an_unparsable_target(open_pa
             "會記一筆變更紀錄。",
             **quiet,
         },
+        # 先納入那一格：#459 修正要求 4 在中間加了「解析不了的不會載入」那一句。
         {
             "body": "目標現況會載入為這份 config 的草稿（覆蓋既有草稿），非法值以警告標示，"
-            "進版前須改正。來源與目標都先不動；不要了可以捨棄這份草稿。",
+            "進版前須改正。內容解析不了的（語法壞掉；yaml、toml、ini 有重複的 key）不會載入，"
+            "會說原因。來源與目標都先不動；不要了可以捨棄這份草稿。",
             **quiet,
         },
     ]
@@ -8188,6 +8236,23 @@ def test_an_unmanaged_raw_config_can_be_onboarded_again_in_a_parsed_format(open_
     page.wait_for_selector("[data-testid='param-table']", state="visible")
 
     assert page.query_selector("[data-testid^='panel-unvalidated-']") is None
+
+
+# 說明頁「處置偏離」的先納入那一項：解析不了的不能先納入（#459）。
+
+
+def test_the_help_page_says_an_unparsable_target_cannot_be_adopted_as_a_draft(open_page, site):
+    help_page = _help_page(open_page, site)
+
+    choices = help_page.eval_on_selector_all(
+        "#drift > ol ul > li", "items => items.map(item => item.innerText)"
+    )
+    draft = next((c for c in choices if c.startswith("先納入、待修正")), "")
+    assert ("解析不了" in draft, "不能先納入" in draft, "以來源覆蓋目標" in draft) == (
+        True,
+        True,
+        True,
+    )
 
 
 # 說明頁「處置偏離」對 raw 的說明（#455）。

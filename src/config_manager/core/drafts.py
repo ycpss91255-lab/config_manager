@@ -12,7 +12,8 @@
 內容是改好的**文字**＋format：第 1 層驗證（core/validate）要靠它們。
 - `save_draft` **擋第 1 層**（error 級；warning 如 `1.10` 不擋）：人正在編輯，壞內容不該存。
 - `adopt_draft` **不擋、只回警告**：偏離處置的「先納入、待修正」要把目標現況撈進來修，
-  拒載等於叫人先用 vim 修好——那正是要避免的。兩者的分界就在這裡。
+  拒載等於叫人先用 vim 修好——那正是要避免的。兩者的分界就在這裡。**唯一的例外是內容本身
+  解析不了**（`AdoptUnparsable`，#459）：讀不出參數就沒有東西可以修，載入了也打不開。
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from types import MappingProxyType
 from typing import NamedTuple
 
 from config_manager.core.errors import (
+    AdoptUnparsable,
     DraftInvalid,
     DraftNotFound,
     OverrideRequired,
@@ -33,7 +35,7 @@ from config_manager.core.errors import (
 from config_manager.core.models import ConfigList, FileEntry, Permissions
 from config_manager.core.lintrc import FormatRules
 from config_manager.core.rules import Rules
-from config_manager.core.validate import ERROR, Problem, check
+from config_manager.core.validate import ERROR, Problem, check, parse_problem
 
 _MAX_REASON = 200
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -157,8 +159,19 @@ def adopt_draft(
 
     不因非法而拒載——但這份草稿仍受進版約束：含非法值（含不符 schema，#39）時整批不進版
     （#19）；違反規則的（#41）要在草稿上儲存時填了理由才進得了版（#42）。
+
+    內容本身解析不了（語法壞掉，或 yaml／toml／ini 的重複 key，不論 `duplicate_key`）丟
+    `AdoptUnparsable`、階段不變（#459）：看的是解析器本身，不是 `check()` 的嚴重度。
     """
     checks = checks or Checks()
+    broken = parse_problem(target_text, fmt)
+    if broken is not None:
+        raise AdoptUnparsable(
+            f"目標現況解析不了，沒有載入草稿：{broken.message}。來源與目標都沒動；"
+            "解析不了的內容讀不出參數，欄位表沒有東西可以修。"
+            "下一步：要讓目標回到來源的內容，按「以來源覆蓋目標」（現場的修改會丟掉）",
+            [broken],
+        )
     found = check(
         target_text, fmt, rules=checks.rules, schema=checks.schema, lintrc=checks.lintrc
     )

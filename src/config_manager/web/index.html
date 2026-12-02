@@ -3268,6 +3268,8 @@ const RESOLVE_OPTIONS = [
     confirm: [
       "先納入、待修正？",
       "目標現況會載入為這份 config 的草稿（覆蓋既有草稿），非法值以警告標示，進版前須改正。"
+        // 解析不了的內容讀不出參數、修不了，後端不載入、會說原因（#459）。
+        + "內容解析不了的（語法壞掉；yaml、toml、ini 有重複的 key）不會載入，會說原因。"
         + "來源與目標都先不動；不要了可以捨棄這份草稿。",
       "先納入",
     ],
@@ -3331,7 +3333,7 @@ async function resolveDrift(detail, option, view, errorEl, button) {
       });
       const payload = await response.json();
       if (!response.ok) {
-        // 422（納入：現況含非法值，列行號／原因／建議並指去先納入待修正）／409／500：原樣顯示，差異區保留。
+        // 422（納入：現況含非法值，列行號／原因／建議並指去先納入待修正，解析不了的改指以來源覆蓋目標；先納入：現況解析不了，#459）／409／500：原樣顯示，差異區保留。
         renderSaveError(errorEl, payload.detail);
         await reloadAfterFailure();  // #345：重新比對清單與標示（差異區不重畫，原因留著）
         return;

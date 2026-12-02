@@ -3827,6 +3827,94 @@ def test_adopt_draft_loads_the_target_into_a_draft_and_warns_instead_of_refusing
     _clear_drafts(api)
 
 
+# ── T9：解析不了的目標現況不能先納入（#459）─────────────────────────────────────
+# 先納入照載的是解析得過的內容：解析不了就讀不出參數，欄位表沒有東西可以修，載入了也打不開。
+# 語法壞掉那一則和 `test_inspect_a_broken_file_names_the_parser_reason_without_a_format_suggestion`
+# 同一個形狀，解析器那一句有既有規格釘過；重複 key 是驗收第 2 條那三行（`duplicate_key` 預設）。
+
+_UNPARSABLE_TARGETS = [
+    pytest.param("syntax", b"count: [1, 2\nb: 3\n", id="syntax"),
+    pytest.param("duplicate", b"count: 7\nspeed: 1.5\ncount: 8\n", id="duplicate"),
+]
+_PARSER_SAYS = {"syntax": "expected ',' or ']'", "duplicate": "duplicate key"}
+
+
+def _resolved(api, uid, action):
+    """送一次偏離處置，回 (狀態碼, 訊息, 問題清單)；成功時訊息是空字串、清單是空的。不用
+    pytest.raises：修之前照樣成功，紅在斷言，不是紅成 DID NOT RAISE。"""
+    try:
+        _post(api, f"/api/configs/{uid}/resolve", {"action": action})
+    except urllib.error.HTTPError as error:
+        body = error.read().decode("utf-8")
+        try:
+            detail = json.loads(body)["detail"]
+        except (ValueError, KeyError, TypeError):
+            return error.code, body, []
+        if isinstance(detail, dict):
+            return error.code, str(detail.get("message", "")), list(detail.get("problems", []))
+        return error.code, str(detail), []
+    return 200, "", []
+
+
+@pytest.mark.parametrize(("stem", "edited"), _UNPARSABLE_TARGETS)
+def test_adopting_an_unparsable_target_as_a_draft_is_refused_and_nothing_changes(
+    api, sources_root, stem, edited
+):
+    # 422：訊息帶解析器那一句、行號與介面裡做得到的下一步；草稿份數、來源與目標都不變。
+    entry = _drifted(api, sources_root, f"adopt_draft_{stem}.yaml", edited=edited)
+    before = _get(api, "/api/drafts")["count"]
+
+    code, said, problems = _resolved(api, entry["uid"], "adopt_draft")
+
+    added = _get(api, "/api/drafts")["count"] - before
+    # 修之前會留下一份打不開的草稿：先清掉，單筆內容才讀得出來源（清草稿不動來源）。
+    _clear_drafts(api)
+    line = problems[0].get("line") if problems else None
+    assert (
+        code,
+        _PARSER_SAYS[stem] in said,
+        isinstance(line, int),
+        "以來源覆蓋目標" in said,
+        added,
+        _get(api, f"/api/configs/{entry['uid']}")["values"],
+        pathlib.Path(entry["target"]).read_bytes(),
+    ) == (_UNPROCESSABLE, True, True, True, 0, {"count": 1}, edited)
+
+
+@pytest.mark.parametrize(("stem", "edited"), _UNPARSABLE_TARGETS)
+def test_adopting_an_unparsable_target_does_not_point_to_the_draft_route(
+    api, sources_root, stem, edited
+):
+    # 將目標現況納入來源：照舊 422、來源不變；解析不了，走到先納入也會被擋，所以不建議它，
+    # 下一步是介面裡做得到的以來源覆蓋目標。解析得過的非法值照舊建議先納入（上面那幾則）。
+    entry = _drifted(api, sources_root, f"adopt_unparsable_{stem}.yaml", edited=edited)
+
+    code, said, _ = _resolved(api, entry["uid"], "adopt")
+
+    assert (
+        code,
+        "先納入、待修正" in said,
+        "以來源覆蓋目標" in said,
+        _get(api, f"/api/configs/{entry['uid']}")["values"],
+    ) == (_UNPROCESSABLE, False, True, {"count": 1})
+
+
+def test_adopting_a_json_target_with_a_duplicate_key_as_a_draft_still_loads_it(api, sources_root):
+    # 護欄（修之前就綠）：json.loads 對重複 key 取後者、解析得過，先納入照舊載入；擋的只有
+    # 解析不了的。
+    _clear_drafts(api)
+    entry = _onboard_as(
+        api, sources_root, "adopt_draft_duplicate.json", b'{"count": 1}\n', "json"
+    )
+    pathlib.Path(entry["target"]).write_bytes(b'{"count": 7, "count": 8}\n')
+
+    code, _, _ = _resolved(api, entry["uid"], "adopt_draft")
+
+    loaded = _get(api, f"/api/configs/{entry['uid']}")["draft_values"]
+    _clear_drafts(api)
+    assert (code, loaded) == (200, {"count": 8})
+
+
 def test_resolving_a_config_that_is_not_drifted_is_a_conflict(api, sources_root):
     _clear_drafts(api)
     entry = _onboard(api, sources_root, "no_drift.yaml", b"count: 1\n")

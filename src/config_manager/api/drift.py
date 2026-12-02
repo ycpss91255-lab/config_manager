@@ -2,8 +2,9 @@
 
 三個處置出口一支端點（`POST /api/configs/{uid}/resolve`，§3.5.3 的 resolve 動作）：
 `overwrite`（以來源覆蓋目標）、`adopt`（將目標現況納入來源，走完整驗證）、`adopt_draft`
-（先納入、待修正：目標現況載入草稿，含非法值只警告）。另有 `rewrite`（以來源重新寫出，#345）：只給
-帶「未還原」、內容與來源一致的那一份。未部署的寫出修復是 `POST …/apply`。
+（先納入、待修正：目標現況載入草稿，含非法值只警告；內容本身解析不了→422、不載入，#459）。
+另有 `rewrite`（以來源重新寫出，#345）：只給帶「未還原」、內容與來源一致的那一份。
+未部署的寫出修復是 `POST …/apply`。
 不自動處置：這裡每一條都是人按了之後才跑。寫出目標的出口整個成功時回 `left_behind_cleared`（這次
 確實收起的「未還原」，#345）。
 """
@@ -23,8 +24,9 @@ from config_manager.api.left_behind import write_failures
 from config_manager.api.lock import Editing, owner_of
 from config_manager.api.shapes import as_problem, drafts_view
 from config_manager.core.drafts import Owner, Stage, adopt_draft
+from config_manager.core.errors import AdoptUnparsable
 from config_manager.core.models import FileEntry, Permissions
-from config_manager.core.validate import ERROR, check
+from config_manager.core.validate import ERROR, check, parse_problem
 from config_manager.io.allowed_roots import root_prefixes
 from config_manager.io.drift import adoption, overwrite, rewrite
 from config_manager.io.digest import read_target
@@ -149,11 +151,24 @@ def _adopt_into_draft(
     repo: str, me: Owner, stage_box: dict[str, Stage], entry: FileEntry, target_text: str
 ) -> dict[str, object]:
     """先納入、待修正：內容照載，每個問題當警告回去；進版前須改正（T18）。不碰 repo、不碰 target，
-    所以不收起任何「未還原」（`left_behind_cleared` 恆為空）。"""
-    stage, warnings = adopt_draft(
-        stage_box["stage"], entry.uid, target_text, entry.format,
-        replace(checks_for(repo, entry), owner=me),
-    )
+    所以不收起任何「未還原」（`left_behind_cleared` 恆為空）。內容本身解析不了→422、不載入（#459），
+    和納入被拒同形。"""
+    try:
+        stage, warnings = adopt_draft(
+            stage_box["stage"], entry.uid, target_text, entry.format,
+            replace(checks_for(repo, entry), owner=me),
+        )
+    except AdoptUnparsable as error:
+        # 讀不出參數就沒有東西可以修，存下來也打不開：不存，介面原樣顯示在 resolve-error（#459）。
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": str(error),
+                "uid": entry.uid,
+                "file": entry.target,
+                "problems": [as_problem(problem) for problem in error.problems],
+            },
+        ) from error
     stage_box["stage"] = stage
     return {
         "uid": entry.uid,
@@ -236,12 +251,23 @@ def _reject_invalid(repo: str, entry: FileEntry, target_text: str) -> None:
         )
     if problems:
         first = problems[0]
+        refused = f"目標現況沒通過驗證（{first.where}：{first.message}），不納入來源"
+        if parse_problem(target_text, entry.format) is None:
+            message = (
+                f"{refused}。下一步：{first.suggestion}；"
+                "或改走「先納入、待修正」把現況載入草稿修正"
+            )
+        else:
+            # 解析不了的現況先納入也收不進來（#459）：不指去那裡，只給介面裡做得到的下一步。擋不擋
+            # 照舊只看上面的 error（`duplicate_key = "warn"` 時的納入是 #460）。
+            message = (
+                f"{refused}；內容解析不了，也不能先納入。"
+                "下一步：要讓目標回到來源的內容，按「以來源覆蓋目標」（現場的修改會丟掉）"
+            )
         raise HTTPException(
             status_code=422,
             detail={
-                "message": f"目標現況沒通過驗證（{first.where}：{first.message}），"
-                f"不納入來源。下一步：{first.suggestion}；"
-                "或改走「先納入、待修正」把現況載入草稿修正",
+                "message": message,
                 "uid": entry.uid,
                 "file": entry.target,
                 "problems": [as_problem(problem) for problem in problems],

@@ -33,7 +33,7 @@ from config_manager.core.problem import ERROR, WARNING, Problem
 from config_manager.core.rules import Rules, check_rules
 from config_manager.core.schema_check import check_schema
 
-__all__ = ["ERROR", "WARNING", "Problem", "check"]
+__all__ = ["ERROR", "WARNING", "Problem", "check", "parse_problem"]
 
 
 def check(
@@ -464,4 +464,21 @@ def _canonical_problem(number: int, value: str, settings: FormatRules) -> Proble
             continue
         if pattern.match(value):
             return Problem(number, f"第 {number} 行的值「{value}」：{what}", suggestion, severity)
+    return None
+
+
+
+# ── 解析得過嗎（#459）─────────────────────────────────────────────────────────
+
+
+def parse_problem(text: str, fmt: str) -> Problem | None:
+    """內容本身解析不了時回解析器那一句（行號、原因、建議，error 級）；解析得過（含 raw）回 None。
+
+    看的是 `parse()` 本身，不是 `check()` 的結果：yaml／toml／ini 的重複 key 解析器直接讀不了，
+    `check()` 回的卻是重複 key 的掃描結果。先納入要求內容解析得過，就用這一支（#459）。
+    """
+    try:
+        parse(text, fmt)
+    except SyntaxParse as error:
+        return Problem(error.line, error.message, error.suggestion)
     return None
