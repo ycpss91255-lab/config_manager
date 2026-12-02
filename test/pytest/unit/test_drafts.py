@@ -4,8 +4,9 @@
 結構，每個操作回**新的**階段；儲存不產生變更紀錄、不寫到目標位置——這裡根本沒有 I/O 可做，
 那正是結構上的保證。內容是改好的文字＋format（第 1 層驗證要靠它）。
 
-save_draft 擋第 1 層（人正在編輯，壞內容不該存）；adopt_draft 不擋、只回警告（偏離處置的
-「先納入、待修正」要把壞內容撈進來修）。草稿與四種狀態正交：這裡不看目標／來源是否一致。
+save_draft 擋第 1 層（人正在編輯，壞內容不該存）；adopt_draft 只擋解析不了的、其餘不擋只回
+警告（偏離處置的「先納入、待修正」要把壞內容撈進來修，撈進來要修得了，#459）。草稿與四種
+狀態正交：這裡不看目標／來源是否一致。
 """
 
 import pytest
@@ -13,12 +14,14 @@ import pytest
 from config_manager.core import drafts as drafts_module
 from config_manager.core.drafts import Checks, Stage, adopt_draft, discard, promote, save_draft
 from config_manager.core.errors import (
+    DraftError,
     DraftInvalid,
     DraftNotFound,
     OverrideRequired,
     PromoteInvalid,
     ReasonInvalid,
 )
+from config_manager.core.lintrc import FormatRules
 from config_manager.core.models import ConfigList, Defaults, FileEntry, Permissions
 from config_manager.core.rules import Rules, parse_rules
 
@@ -127,6 +130,35 @@ def test_save_blocks_what_adopt_merely_warns_about():
     stage, warnings = adopt_draft(Stage(), "mfz3k9q1", _BAD, "yaml")
 
     assert "mfz3k9q1" in stage.drafts and warnings
+
+
+# ── 解析不了的內容不能先納入（#459）──────────────────────────────────────────
+# 先納入照載的是解析得過的內容：解析不了就讀不出參數，欄位表沒有東西可以修。看的是解析器本身，
+# 不是 check() 的結果——yaml／toml／ini 的重複 key 解析器直接讀不了，`duplicate_key = "warn"`
+# 只降 check() 的嚴重度，降不了這個。
+
+_WARN_ON_DUPLICATES = Checks(lintrc=FormatRules(duplicate_key="warn"))
+_DUPLICATED_YAML = "count: 7\nspeed: 1.5\ncount: 8\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "fmt", "checks"),
+    [
+        pytest.param("count: [1, 2\nb: 3\n", "yaml", None, id="yaml-syntax"),
+        pytest.param(_DUPLICATED_YAML, "yaml", None, id="yaml-duplicate"),
+        pytest.param(_DUPLICATED_YAML, "yaml", _WARN_ON_DUPLICATES, id="yaml-duplicate-warn"),
+        pytest.param("a = 1\na = 2\n", "toml", None, id="toml-duplicate"),
+        pytest.param("[main]\na = 1\na = 2\n", "ini", None, id="ini-duplicate"),
+    ],
+)
+def test_adopting_content_that_cannot_be_parsed_loads_no_draft(text, fmt, checks):
+    stage, raised = Stage(), None
+    try:
+        stage, _ = adopt_draft(stage, "mfz3k9q1", text, fmt, checks)
+    except DraftError as error:  # 基底類別：修之前沒有新的錯誤型別，紅在斷言、不是收集錯誤
+        raised = error
+
+    assert (type(raised).__name__, len(stage.drafts)) == ("AdoptUnparsable", 0)
 
 
 # ── 第 2 層：schema（#39）────────────────────────────────────────────────────
