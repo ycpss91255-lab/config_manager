@@ -220,12 +220,12 @@ figures/w*.svg   →   HTML 元素   →   測試選取器
 |---|---|---|
 | 偏離橫幅 | `data-testid="drift-banner"` | 標題「偏離」，內文「目標內容與來源不同；僅憑差異無法判定原因，請比對兩邊及相關紀錄，再決定保留哪一邊。」——不斷言是介面外修改，也不斷言沒有變更紀錄與作者資訊（#345）；欄位表與差異檢視都有 |
 | 檢視差異 | `data-testid="panel-diff"` | 欄位表橫幅內；**按下先重讀單筆內容**（`GET /api/configs/{uid}`）再開差異檢視——差異表與處置確認框比的是現在的目標，不是打開區塊當時的（F32）；重讀失敗在橫幅內的 `panel-diff-error` 原樣顯示、不開差異檢視 |
-| 差異檢視 | `data-testid="diff-<uid>"` | 容器；`diff-summary` 說幾個參數不同；目標現況壞掉時顯示 `diff-target-error` |
+| 差異檢視 | `data-testid="diff-<uid>"` | 容器；`diff-summary` 說幾個參數不同；`raw` 不解析，`diff-summary` 改說沒有參數可以比對，不畫欄首與差異列（#455）；目標現況壞掉時顯示 `diff-target-error` |
 | 來源側 / 目標側 | `data-testid="diff-source"` / `"diff-target"` | 欄首：左 repo（唯一真實來源）、右 target（磁碟現況）——並排而非合併，使用者要判斷哪一邊是對的 |
 | 差異列 | `data-testid="diff-row-<參數路徑>"` | 每參數一列，帶 `data-change`（`same`／`changed`／`added`〔目標多出〕／`removed`〔目標缺少〕）；列內 `diff-source-value`／`diff-target-value`。與 W4 同一套列與顏色語言；**比對方式不同**：W4 兩邊都用後端從內容推斷、每個值各自的型別，也比型別（F10）；W5 左邊套人工指定的型別、右邊由頁面從值推斷，只比顯示出來的字。已知限制：人工指定成 double 的參數，W5 可能顯示 `720.0｜720` 這種假差異 |
 | 處置區 | `.resolve-actions`（差異檢視底部） | 三個出口並排，每個按鈕下方一行**後果說明**（A3：按下之前就說清楚）；失敗原樣顯示於 `resolve-error` |
 | 以來源覆蓋 | 文字「以來源覆蓋目標」（`resolve-overwrite`） | W6 二次確認 → `resolve {action: overwrite}`；成功→`promote-done` 橫幅、重掃、回欄位表 |
-| 納入來源 | 文字「將目標現況納入來源」（`resolve-adopt`） | **W6 二次確認（F13）**：內文「設定庫的來源會被改成目標現況…記一筆「採納現場調整」紀錄、作者是你；目標檔本身不變」＋草稿影響，`confirm-items` 逐項「<路徑>：來源 X → 現況 Y」；取消不送請求 → 確認後走完整驗證；**含非法值則被拒**（`resolve-error` 列行號／原因／建議並指去先納入待修正）；成功→`promote-done`、重掃、回欄位表 |
+| 納入來源 | 文字「將目標現況納入來源」（`resolve-adopt`） | **W6 二次確認（F13）**：內文「設定庫的來源會被改成目標現況…記一筆「採納現場調整」紀錄、作者是你；目標檔本身不變」＋草稿影響，`confirm-items` 逐項「<路徑>：來源 X → 現況 Y」（`raw` 沒有項目，內文另加一句：不能逐項列出差異、會把整份目標內容收進來，#455）；取消不送請求 → 確認後走完整驗證；**含非法值則被拒**（`resolve-error` 列行號／原因／建議並指去先納入待修正）；成功→`promote-done`、重掃、回欄位表 |
 | 先納入、待修正 | 文字「先納入、待修正」（`resolve-adopt-draft`） | W6 二次確認 → 目標現況載入草稿；回欄位表並在上方顯示 `adopt-draft-notice`（**含非法值則列出警告、進版前須改正**，見 TEST-PLAN T18／A3） |
 
 ---
