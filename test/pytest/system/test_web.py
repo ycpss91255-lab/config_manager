@@ -5934,10 +5934,10 @@ def test_the_adopt_draft_confirmation_of_a_raw_config_says_it_cannot_be_fixed_he
 
     body = _asked(page, "resolve-adopt-draft")["body"]
     assert (
-        ("非法值" in body, "改正" in body, "可以捨棄這份草稿" in body),
+        ("非法值" in body, "改正" in body, "可以捨棄這份草稿" in body, "解析不了" in body),
         ("raw" in body, "進版" in body, "捨棄變更" in body, "全部" in body),
         ("覆蓋既有草稿" in body, "來源與目標都先不動" in body),
-    ) == ((False, False, False), (True, True, True, True), (True, True))
+    ) == ((False, False, False, False), (True, True, True, True), (True, True))
 
 
 def test_the_diff_view_of_a_raw_config_does_not_go_back_to_a_table(open_page, repo):
@@ -5966,6 +5966,7 @@ def test_a_raw_draft_can_only_be_discarded_from_the_toolbar(open_page, repo):
     # 按鈕由另一張補（需求檔 §7.4.3「全域或單一 config」）；那時這一則與新字一起改。
     page, _ = _open_raw_diff(open_page, repo)
     _adopt_as_a_draft(page)
+    page.wait_for_selector(_draft_dot(_PARAM_UID), state="visible")
     in_panel = page.locator(f"[data-testid='panel-{_PARAM_UID}'] [data-testid='panel-discard']")
     offered = in_panel.count()
 
@@ -8461,6 +8462,34 @@ def test_the_help_page_says_a_raw_draft_can_only_be_promoted_or_discarded(open_p
     draft = next((c for c in choices if c.startswith("先納入、待修正")), "")
     said = ("raw" in draft, "改不了" in draft, "進版" in draft, "捨棄變更" in draft)
     assert (said, "全部" in draft) == ((True, True, True, True), True)
+
+# 176、177 原有的字逐字還在：raw 的句子是另加的，不是改寫原句（#461 修正要求 3）。原句以
+# main 3d51ca8 為準（176 含 #455、#456 加的半句，177 含 #459 加的那一句）；
+# 176 的句號移到 raw 那半句後面。
+_ADOPT_ITEM_BEFORE = (
+    "將目標現況納入來源：現場的修改是對的，把它收進系統。會先跳確認框：說明設定庫的來源會被"
+    "改成現況、逐項列出差異（格式是 raw 的不能逐項列，改說會把整份目標內容收進來；"
+    "目標現況解析不了的也不能逐項列，改說原因）、告訴你這份有沒有未進版草稿；"
+    "確認後內容要通過驗證才收得進來"
+)
+_DRAFT_ITEM_BEFORE = (
+    "先納入、待修正：現場的內容有不合規定的值，但想先收進來再慢慢修。它會變成一份草稿，"
+    "修好之後再進版。現場的內容解析不了（語法壞掉；yaml、toml、ini 有重複的 key）時不能先納入："
+    "系統讀不出參數，就沒有東西可以修，會說原因、不建立草稿；要讓目標回到來源的內容，"
+    "改用 以來源覆蓋目標。"
+)
+
+
+def test_the_help_page_keeps_the_existing_words_of_both_adopting_items(open_page, site):
+    help_page = _help_page(open_page, site)
+
+    choices = help_page.eval_on_selector_all(
+        "#drift > ol ul > li", "items => items.map(item => item.innerText)"
+    )
+    adopt = next((c for c in choices if c.startswith("將目標現況納入來源")), "")
+    draft = next((c for c in choices if c.startswith("先納入、待修正")), "")
+    kept = (adopt.startswith(_ADOPT_ITEM_BEFORE), draft.startswith(_DRAFT_ITEM_BEFORE))
+    assert kept == (True, True)
 
 
 # ── 開發者專屬操作的記號（#54）───────────────────────────────────────────────
