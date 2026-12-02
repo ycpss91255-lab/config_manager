@@ -2869,7 +2869,8 @@ async function selectChange(view, detail, change, node) {
 
 // 那一次改了什麼，以參數為單位（§7.6.2）：這一筆寫入之前（左）→ 之後（右），same／changed／
 // added（之前沒有）／removed（之後沒有）。前後兩邊的型別都由後端從各自的內容推斷（F10）：人工指定
-// 不算改了，內容裡的型別真的變了（整數變小數、數字變字串）照樣算。
+// 不算改了，內容裡的型別真的變了（整數變小數、數字變字串）照樣算。頂層是單一值時後端沒有那一格，
+// 由頁面照值判斷（valueType()）；5 與 5.0 讀進來是同一個數，分不出來（#466 的已知限制）。
 function renderDiff(target, version, detail, view, change) {
   target.dataset.sha = version.sha;
   const parts = [];
@@ -2987,8 +2988,13 @@ async function describeTargetBeforeRevert(detail) {
   const rows = paramDiff(fresh, { types: infer(fresh.target_values), values: fresh.target_values })
     .filter((row) => row.change !== "same");
   if (!rows.length) return { warning: "", note: "", drift: new Map() };
+  // 整份內容不同（頂層是單一值、或兩邊頂層形狀不同，#466）：項目照「目前 → 退回後」的參數列，整份那一列的
+  // 現況放不進去（例如目前 {}、退回 count: 1、目標整份是 5），所以在警告裡說出現況。
+  const whole = rows.find((row) => row.path === "");
   return {
-    warning: `⚠ 機器上這份檔目前和來源不同（有 ${rows.length} 個參數的現場修改），退版會把它一起蓋掉；要保留請先走偏離處置。`,
+    warning: whole
+      ? `⚠ 機器上這份檔目前和來源不同（整份內容有現場修改，現況是 ${whole.to}），退版會把它一起蓋掉；要保留請先走偏離處置。`
+      : `⚠ 機器上這份檔目前和來源不同（有 ${rows.length} 個參數的現場修改），退版會把它一起蓋掉；要保留請先走偏離處置。`,
     note: "",
     drift: new Map(rows.map((row) => [row.path, row.to === undefined ? "（無）" : row.to])),
   };
@@ -3016,7 +3022,7 @@ async function revertTo(view, detail, version, changes, button) {
       + " 以上是確認當下的快照，之後到執行之間若有人改動不在此列。",
     "退回此版本",
     changes.map((row) => {
-      const path = row.path.replace(/\\\./g, ".");
+      const path = pathLabel(row.path);
       const now = row.from === undefined ? "（無）" : row.from;
       const live = target.drift.has(row.path) ? ` ／ 現況 ${target.drift.get(row.path)}` : "";
       return `${path}：目前 ${now}${live} → 退回後 ${row.to === undefined ? "（無）" : row.to}`;
@@ -3186,23 +3192,88 @@ async function applyMissing(detail, errorEl) {
   }
 }
 
+// 一個值本身的型別（欄位表的型別名稱）。infer() 與頂層的比對共用：頂層沒有後端給的型別（types／
+// leaf_types 都不記空路徑），W4 比型別時頂層由這裡照值判斷——JSON 裡數字、字串、布林分得開；5.0 讀進來
+// 就是 5，分不出來（#466 的已知限制）。
+function valueType(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "list";
+  if (typeof value === "object") return "dict";
+  if (typeof value === "boolean") return "bool";
+  if (typeof value === "number") return Number.isInteger(value) ? "int" : "float";
+  return "string";
+}
+
+// 頂層的形狀：物件、陣列或單一值。沒有值（null）照舊當成空物件——null 不在 #466。
+function topShape(values) {
+  const value = values ?? {};
+  if (Array.isArray(value)) return "list";
+  return typeof value === "object" ? "dict" : "scalar";
+}
+
+// 頂層是陣列（#466）：照值走訪，每個值一列，路徑照欄位路徑的文法（元素 `[0]`、陣列裡的物件 `[0].k`：
+// core/schema_check.py 的 path_text；和後端 api/history.py 的 _leaf_types 同一種走法、同一套路徑）。
+// 型別表只拿來決定顯示（double 帶小數點，§7.5.2）。不經欄位表的 collectRows：它照型別表決定往下走，
+// 頁面的 infer() 對混合的清單取最後一個元素的型別，型別表說是清單、值卻不是時會丟例外（頂層是物件的
+// 清單本來就會，不在 #466）。
+function arrayLeaves(values, types) {
+  const out = [];
+  const walk = (value, path, typePath) => {
+    if (Array.isArray(value)) {
+      value.forEach((child, index) => walk(child, `${path}[${index}]`, `${typePath}[]`));
+    } else if (value && typeof value === "object") {
+      for (const [key, child] of Object.entries(value)) {
+        walk(child, `${path}.${escapeKey(key)}`, `${typePath}.${escapeKey(key)}`);
+      }
+    } else {
+      out.push({ path, value, type: types[typePath] || "unknown" });
+    }
+  };
+  values.forEach((child, index) => walk(child, `[${index}]`, "[]"));
+  return out;
+}
+
+// 一版內容攤成「路徑 → 顯示的字與型別」（#466）：頂層是物件照欄位表走訪（paramRows，照舊）；頂層是
+// 陣列見 arrayLeaves；頂層是單一值、或兩邊頂層形狀不同（`whole`）時整份是一列，路徑是空字串（頂層）。
+// `?? {}`：0、false、空字串是單一值，不是空物件。
+function contentLeaves(payload, byType, whole) {
+  const values = payload.values ?? {};
+  if (whole || topShape(values) === "scalar") {
+    const type = valueType(values);
+    return new Map([["", { text: displayValue(values, type), type }]]);
+  }
+  const types = payload.types || {};
+  const rows = Array.isArray(values)
+    ? arrayLeaves(values, types)
+    : paramRows({ types, values, draft_values: null }).filter((row) => !row.container);
+  return new Map(rows.map((row) => {
+    const type = byType ? (payload.leaf_types || {})[row.path] || row.type : row.type;
+    return [row.path, { text: displayValue(row.value, type), type }];
+  }));
+}
+
+// 差異列與確認框項目的名稱：路徑的跳脫還原；頂層（空路徑）那一列是整份內容（#466）。
+const WHOLE_CONTENT = "頂層（整份內容）";
+
+function pathLabel(path) {
+  return path === "" ? WHOLE_CONTENT : path.replace(/\\\./g, ".");
+}
+
 // 兩棵值樹以參數為單位比：same／changed／added（右邊有、左邊沒有）／removed（左邊有、右邊沒有）。
 // W4（這一筆之前 vs 之後、目前 vs 退回後）與 W5（來源 vs 目標）共用，顏色語言因此一致。
 // `byType`（W4，F10）：兩邊都帶後端從各自內容推斷的「每個值各自的型別」（`leaf_types`，鍵是實際
 // 路徑 `w[0]`），顯示與比對都用它——清單元素共用的合併型別（`w[]`）會把沒動的那格算成改了、也看不出
 // `1 → 1.0`。型別不同也算改了：數字 5 變成字串 "5" 顯示出來的字一樣，不比型別就看不出來；顯示時
 // 在值後面標出型別。W5 的左邊帶人工指定的型別，不比。
+// 頂層不是物件（yaml／json 整份是一個陣列或單一值，#466）：單一值整份是一列，路徑是空字串（頂層）、
+// 不拆字；頂層的型別後端沒有（types／leaf_types 都不記空路徑），由 valueType() 照值判斷。陣列的元素
+// 照欄位路徑列成 `[0]`、`[0].k`。兩邊頂層的形狀不同（物件、陣列、單一值互換）：整份換了樣子，拆成每個
+// 參數刪了或新增了，看的人會以為現場把參數刪光了、另一邊的值也看不到——兩邊各取整份、比成一列，
+// 形狀不同就算改了（即使顯示出來的字剛好一樣，例如字串 "{}" 對空物件）。
 function paramDiff(left, right, byType = false) {
-  const leaves = (payload) => new Map(
-    paramRows({ types: payload.types || {}, values: payload.values || {}, draft_values: null })
-      .filter((row) => !row.container)
-      .map((row) => {
-        const type = byType ? (payload.leaf_types || {})[row.path] || row.type : row.type;
-        return [row.path, { text: displayValue(row.value, type), type }];
-      }),
-  );
-  const older = leaves(left);
-  const current = leaves(right);
+  const whole = topShape(left.values) !== topShape(right.values);
+  const older = contentLeaves(left, byType, whole);
+  const current = contentLeaves(right, byType, whole);
   const paths = [...current.keys(), ...[...older.keys()].filter((path) => !current.has(path))];
   return paths.map((path) => {
     const before = older.get(path);
@@ -3210,7 +3281,7 @@ function paramDiff(left, right, byType = false) {
     let change = "same";
     if (before === undefined) change = "added";
     else if (after === undefined) change = "removed";
-    else if (before.text !== after.text || (byType && before.type !== after.type)) change = "changed";
+    else if (whole || before.text !== after.text || (byType && before.type !== after.type)) change = "changed";
     const retyped = byType && before && after && before.type !== after.type;
     const shown = (leaf) => leaf && (retyped ? `${leaf.text}（${TYPE_LABEL[leaf.type] || leaf.type}）` : leaf.text);
     return { path, from: shown(before), to: shown(after), change };
@@ -3219,7 +3290,7 @@ function paramDiff(left, right, byType = false) {
 
 function diffRow(row, fromTestid, toTestid, separator) {
   return element("li", { class: "diff-row", "data-testid": `diff-row-${row.path}`, "data-change": row.change }, [
-    element("span", { class: "diff-name", text: row.path.replace(/\\\./g, ".") }),
+    element("span", { class: "diff-name", text: pathLabel(row.path) }),
     element("span", { class: "diff-from", "data-testid": fromTestid, text: row.from === undefined ? "（無）" : row.from }),
     element("span", { text: separator }),
     element("span", { class: "diff-to", "data-testid": toTestid, text: row.to === undefined ? "（無）" : row.to }),
@@ -3348,6 +3419,7 @@ function resolveActions(detail, view) {
 // 採納的確認框內容（F13）：差異列和差異檢視同一套 `paramDiff`（來源 vs 磁碟現況）；草稿影響看樹上的草稿標記。
 // 現況讀不到或解析不了（`target_error`，#456）：沒有值可以比，照比會把來源的每個參數列成「現況 （無）」，
 // 像是現場刪光了。不列，改在警告段說列不出來與原因（和差異檢視同一句）；收不收得進來由後端驗，這裡不斷言。
+// 頂層不是物件時（#466）：頂層那一項寫「頂層（整份內容）」，不是路徑。
 function adoptConfirmation(detail) {
   const unreadable = Boolean(detail.target_error);
   const target = { types: infer(detail.target_values), values: detail.target_values };
@@ -3366,7 +3438,7 @@ function adoptConfirmation(detail) {
     "將目標現況納入來源？",
     `${gate}設定庫的來源會被改成目標現況：repo 會多一筆「採納現場調整」紀錄、作者是你；目標檔本身不變。${whole}${drafts}`,
     "納入來源",
-    rows.map((row) => `${row.path.replace(/\\\./g, ".")}：來源 ${row.from === undefined ? "（無）" : row.from}`
+    rows.map((row) => `${pathLabel(row.path)}：來源 ${row.from === undefined ? "（無）" : row.from}`
       + ` → 現況 ${row.to === undefined ? "（無）" : row.to}`),
     unreadable ? `⚠ 無法列出差異（${detail.target_error}）。` : "",
   ];
@@ -3457,11 +3529,12 @@ function adoptDraftHeadline(warnings, detail) {
 }
 
 // 目標現況沒有型別表（型別由來源推斷、不由前端猜）：只借來源的型別表走訪路徑，來源沒有的欄位
-// 以值的樣子給個粗略型別讓它顯示得出來——這裡只是「顯示」，不是判定。
+// 以值的樣子給個粗略型別讓它顯示得出來——這裡只是「顯示」，不是判定。頂層的型別另由 valueType() 照值
+// 判斷，W4 比型別時用（#466）。
 function infer(values) {
   const out = {};
   const walk = (value, path) => {
-    if (path) out[path] = value === null ? "null" : Array.isArray(value) ? "list" : typeof value === "object" ? "dict" : typeof value === "boolean" ? "bool" : typeof value === "number" ? (Number.isInteger(value) ? "int" : "float") : "string";
+    if (path) out[path] = valueType(value);
     if (value && typeof value === "object" && !Array.isArray(value)) {
       for (const [key, child] of Object.entries(value)) walk(child, path ? `${path}.${String(key).replace(/\./g, "\\.")}` : String(key).replace(/\./g, "\\."));
     } else if (Array.isArray(value)) {

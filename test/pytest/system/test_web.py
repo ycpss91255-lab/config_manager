@@ -6387,6 +6387,383 @@ def test_promoting_a_table_held_back_by_a_rule_keeps_the_backend_suggestion(open
     assert "填寫理由後儲存" in page.inner_text("[data-testid='promote-error']")
 
 
+# ── W5／W4：頂層不是物件時看得到兩邊的值（#466）──────────────────────────────────
+# yaml／json 整份是一個陣列或單一值、或兩邊頂層的形狀不同時，差異檢視、「將目標現況納入來源」的
+# 確認框、歷史（W4）與退版確認框都要看得到兩邊實際的值：單一值整份是一列（標「頂層（整份內容）」），
+# 不拆字；陣列照欄位路徑列元素（`[0]`、`[0].k`）；形狀不同時整份比成一列，不說成每個參數刪了或
+# 新增了；摘要的數字和列出來的一致。數字與字串照頂層是物件時的比法：差異檢視、納入確認框、退版看
+# 現況只比顯示出來的字，W4 與退版清單也比型別。前面幾則修之前紅，紅在斷言：等的都是修之前也會出現
+# 的元素，差異列與項目用計數與 all_inner_texts 讀、不等。倒數第二、三則是驗收以外加的（形狀不同就是
+# 不同；陣列元素照型別顯示小數點），最後一則是護欄——頂層是物件的清單元素照舊。
+
+_WHOLE = "頂層（整份內容）"  # 頂層那一列與那一項的名稱（main 的差異列與確認框項目裡沒有「頂層」）
+_DIFF_ROWS = f"{_DIFF} [data-testid^='diff-row-']"
+_HISTORY_ROWS = "[data-testid='history-diff'] [data-testid^='diff-row-']"
+# 歷史選一筆之後等這個：摘要只在這一筆有改時才出現，等它等的是要驗的結果本身（改壞時會等到逾時）；
+# 「退回會改什麼」那一行一定在。
+_SELECTED = "[data-testid='history-revert-effect']"
+
+
+def _diff_row(path: str) -> str:
+    return f"{_DIFF} [data-testid='diff-row-{path}']"
+
+
+def _diff_values(page, side: str, rows: str = _DIFF_ROWS) -> list:
+    """差異檢視裡那些列的來源值（side 是 source）或目標值（target）；沒有就是空清單，不等。"""
+    return page.locator(f"{rows} [data-testid='diff-{side}-value']").all_inner_texts()
+
+
+def _numbers(text: str) -> set:
+    """一段字裡出現的數字：摘要只核數字，不釘句子。"""
+    return set(re.findall(r"\d+", text))
+
+
+def _confirm_items(page) -> list:
+    """開著的確認框逐項列的每一項；沒有列就是空清單。"""
+    return page.locator("[data-testid='confirm-items']").get_by_role("listitem").all_inner_texts()
+
+
+def _in_history(page, testid: str) -> list:
+    """歷史差異區裡那個 testid 每一個元素的字；沒有就是空清單。"""
+    return page.locator(f"[data-testid='history-diff'] [data-testid='{testid}']").all_inner_texts()
+
+
+def _asked_to_revert(page) -> dict:
+    """按「退回此版本」、等確認框開好再讀（`_revert_confirmation` 不會自己等），讀完取消。按鈕停用
+    就不按、回空的內容——紅在斷言，不是等到逾時。"""
+    if not page.is_enabled("[data-testid='history-revert']"):
+        return {"items": [], "warning": "", "warning_visible": False}
+    page.click("[data-testid='history-revert']")
+    page.wait_for_selector(_OPEN_CONFIRM)
+    asked = {**_revert_confirmation(page), "items": _confirm_items(page)}
+    page.click("[data-testid='confirm-cancel']")
+    return asked
+
+
+def test_the_diff_view_of_a_single_number_lists_both_values_as_the_whole_content(open_page, repo):
+    _drift_in_root(repo, "5\n", "6\n")
+    page = _open_diff(open_page())
+
+    summary = _said_in_the_diff(page, "diff-summary")
+    assert (
+        "0 個參數不同" in summary,
+        _numbers(summary) <= {"1"},
+        page.locator(_DIFF_ROWS).count(),
+        _diff_values(page, "source"),
+        _diff_values(page, "target"),
+        _WHOLE in "\n".join(page.locator(_DIFF_ROWS).all_inner_texts()),
+    ) == (False, True, 1, ["5"], ["6"], True)
+
+
+def test_the_diff_view_of_a_single_boolean_lists_both_values_as_the_whole_content(open_page, repo):
+    _drift_in_root(repo, "true\n", "false\n")
+    page = _open_diff(open_page())
+
+    summary = _said_in_the_diff(page, "diff-summary")
+    assert (
+        "0 個參數不同" in summary,
+        _numbers(summary) <= {"1"},
+        page.locator(_DIFF_ROWS).count(),
+        _diff_values(page, "source"),
+        _diff_values(page, "target"),
+        _WHOLE in "\n".join(page.locator(_DIFF_ROWS).all_inner_texts()),
+    ) == (False, True, 1, ["true"], ["false"], True)
+
+
+def test_the_diff_view_of_a_single_string_is_one_row_not_one_per_character(open_page, repo):
+    _drift_in_root(repo, "ab\n", "ac\n")
+    page = _open_diff(open_page())
+
+    assert (
+        page.locator(_DIFF_ROWS).count(),
+        _diff_values(page, "source"),
+        _diff_values(page, "target"),
+        page.locator(_diff_row("0")).count() + page.locator(_diff_row("1")).count(),
+    ) == (1, ["ab"], ["ac"], 0)
+
+
+def test_the_diff_view_of_a_top_level_list_names_elements_like_the_parameter_table(open_page, repo):
+    # 不斷言 `[0]`：列不列出相同的值是 §7.7.1 的事。
+    _list_drift(repo, _LIST_CLEAN)
+    page = _open_diff(open_page())
+
+    assert (
+        page.locator(_diff_row("[1]") + "[data-change='changed']").count(),
+        page.locator(_diff_row("0")).count() + page.locator(_diff_row("1")).count(),
+    ) == (1, 0)
+
+
+def test_the_diff_view_of_objects_in_a_top_level_list_names_their_keys(open_page, repo):
+    _drift_in_root(repo, "- k: 1\n", "- k: 2\n")
+    page = _open_diff(open_page())
+
+    row = _diff_row("[0].k")
+    assert (
+        page.locator(row + "[data-change='changed']").count(),
+        _diff_values(page, "source", row),
+        _diff_values(page, "target", row),
+        page.locator(_diff_row("0")).count(),
+    ) == (1, ["1"], ["2"], 0)
+
+
+def test_adopting_a_single_number_lists_it_once_as_the_whole_content(open_page, repo):
+    _drift_in_root(repo, "5\n", "6\n")
+    page = _open_diff(open_page())
+
+    _asked(page, "resolve-adopt")
+
+    items = _confirm_items(page)
+    item = items[0] if items else ""
+    assert (len(items), "5" in item and "6" in item, _WHOLE in item) == (1, True, True)
+
+
+def test_adopting_a_top_level_list_lists_the_element_by_its_path(open_page, repo):
+    _list_drift(repo, _LIST_CLEAN)
+    page = _open_diff(open_page())
+
+    _asked(page, "resolve-adopt")
+
+    assert _confirm_items(page) == ["[1]：來源 b → 現況 c"]
+
+
+def test_a_config_turned_into_a_single_value_shows_both_whole_contents(open_page, repo):
+    _drift_in_root(repo, "count: 3\n", "5\n")
+    page = _open_diff(open_page())
+    sources, targets = _diff_values(page, "source"), _diff_values(page, "target")
+
+    items = _asked(page, "resolve-adopt")["items"]
+
+    assert (
+        "現況 （無）" in items,
+        "5" in items,
+        "（無）" in targets,
+        "5" in targets,
+        any("3" in value for value in sources),
+    ) == (False, True, False, True, True)
+
+
+def test_a_single_value_turned_into_a_config_shows_both_whole_contents(open_page, repo):
+    _drift_in_root(repo, "5\n", "count: 3\n")
+    page = _open_diff(open_page())
+    sources = _diff_values(page, "source")
+
+    items = _asked(page, "resolve-adopt")["items"]
+
+    assert ("來源 （無）" in items, "5" in items, "（無）" in sources, "5" in sources) == (
+        False, True, False, True,
+    )
+
+
+def test_a_top_level_list_turned_into_a_single_value_shows_both_whole_contents(open_page, repo):
+    _list_drift(repo, "5\n")
+    page = _open_diff(open_page())
+    targets = _diff_values(page, "target")
+
+    items = _asked(page, "resolve-adopt")["items"]
+
+    assert ("現況 （無）" in items, "5" in items, "（無）" in targets, "5" in targets) == (
+        False, True, False, True,
+    )
+
+
+def test_a_single_number_turned_string_is_the_same_in_the_diff_view_and_the_adopt_confirmation(
+    open_page, repo
+):
+    # 照頂層是物件時的比法：差異檢視與納入確認框只比顯示出來的字（修正要求 5）。
+    _drift_in_root(repo, "5\n", '"5"\n')
+    page = _open_diff(open_page())
+    summary = _said_in_the_diff(page, "diff-summary")
+    seen = (
+        _numbers(summary) <= {"0"},
+        page.locator(_diff_row("0")).count(),
+        page.locator(_DIFF_ROWS + "[data-change='same']").count(),
+    )
+
+    _asked(page, "resolve-adopt")
+
+    assert (*seen, len(_confirm_items(page))) == (True, 0, 1, 0)
+
+
+def test_a_single_number_turned_string_is_a_change_shown_with_both_types_in_the_history(
+    open_page, browse_root, api
+):
+    # 照頂層是物件時的比法：W4 也比型別，值後面標型別（4943 的寫法）。最後收進物件，區塊才有
+    # 「歷史」鈕。
+    entry = _history_via_api(api, browse_root, ["5\n"])
+    _adopt(api, entry, '"5"\n')
+    _adopt(api, entry, "count: 1\n")
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    _select(page, _entries(page)[-1], _SELECTED)  # 內容是 "5" 的那一筆採納現場調整
+
+    assert (
+        page.locator("[data-testid='history-diff'] [data-change='changed']").count(),
+        "（int）" in "\n".join(_in_history(page, "diff-from")),
+        "（string）" in "\n".join(_in_history(page, "diff-to")),
+    ) == (1, True, True)
+
+
+def test_reverting_a_single_number_to_a_string_lists_both_types_without_a_drift_warning(
+    open_page, browse_root, api
+):
+    # 先退回納入管理那一版（5），重開的歷史裡目前的來源就是 5；目標再改成 "5"：退版看現況只比字、
+    # 不出警告，退版清單比型別、兩邊標型別。
+    entry = _history_via_api(api, browse_root, ["5\n"])
+    _adopt(api, entry, '"5"\n')
+    _adopt(api, entry, "count: 1\n")
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+    _select_first_version(page)
+    page.click("[data-testid='history-revert']")
+    page.wait_for_selector(_OPEN_CONFIRM)
+    page.click("[data-testid='confirm-ok']")
+    page.wait_for_selector("[data-testid='history-notice']:not([hidden])")
+    page.wait_for_selector("[data-testid^='history-entry-']:has-text('退回舊版本')")  # 列表已重讀
+    pathlib.Path(entry["target"]).write_text('"5"\n', encoding="utf-8")
+    _select(page, _entries(page)[-1], "[data-testid='history-revert']")  # 內容是 "5" 的那一筆
+
+    asked = _asked_to_revert(page)
+
+    items = "\n".join(asked["items"])
+    assert ("（int）" in items, "（string）" in items, asked["warning_visible"]) == (
+        True, True, False,
+    )
+
+
+def test_revert_confirmation_warns_when_an_empty_config_became_a_single_value_on_the_machine(
+    open_page, browse_root, api
+):
+    entry = _history_via_api(api, browse_root, ["count: 0\n", "count: 1\n"])
+    _adopt(api, entry, "{}\n")
+    pathlib.Path(entry["target"]).write_text("5\n", encoding="utf-8")
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+    _select(page, _entries(page)[-1], _SELECTED)  # 內容是 count: 1 的那一筆
+
+    asked = _asked_to_revert(page)
+
+    said = asked["warning"] + "\n" + "\n".join(asked["items"])
+    assert ("機器上這份檔目前和來源不同" in asked["warning"], "5" in said) == (True, True)
+
+
+def test_revert_confirmation_shows_the_single_value_on_the_machine_instead_of_a_missing_one(
+    open_page, browse_root, api
+):
+    entry = _history_via_api(api, browse_root, ["count: 0\n", "count: 1\n", "count: 3\n"])
+    pathlib.Path(entry["target"]).write_text("5\n", encoding="utf-8")
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+    _select(page, _entries(page)[-1], _SELECTED)  # 內容是 count: 1 的那一筆
+
+    asked = _asked_to_revert(page)
+
+    items = "\n".join(asked["items"])
+    assert ("5" in asked["warning"] + "\n" + items, "現況 （無）" in items) == (True, False)
+
+
+def test_reverting_to_a_single_value_lists_it_as_the_whole_content(open_page, browse_root, api):
+    entry = _history_via_api(api, browse_root, ["count: 1\n"])
+    _adopt(api, entry, "5\n")
+    _adopt(api, entry, "count: 3\n")
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+    _select(page, _entries(page)[-1], _SELECTED)  # 內容是 5 的那一筆採納現場調整
+
+    items = _asked_to_revert(page)["items"]
+
+    with_five = [item for item in items if "5" in item]
+    assert (
+        bool(with_five),
+        "退回後 （無）" in "\n".join(items),
+        bool(with_five) and all(_WHOLE in item for item in with_five),
+    ) == (True, False, True)
+
+
+def test_a_change_from_a_single_value_to_a_config_shows_both_whole_contents_in_the_history(
+    open_page, browse_root, api
+):
+    entry = _history_via_api(api, browse_root, ["5\n"])
+    _adopt(api, entry, "count: 3\n")
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    _select(page, _entries(page)[0], _SELECTED)
+
+    before = _in_history(page, "diff-from")
+    with_five = [row for row in page.locator(_HISTORY_ROWS).all_inner_texts() if "5" in row]
+    differing = page.locator(_HISTORY_ROWS + ":not([data-change='same'])").count()
+    added_count = "[data-testid='history-diff'] [data-testid='diff-row-count'][data-change='added']"
+    assert (
+        any("5" in value for value in before),
+        "（無）" in before,
+        page.locator(added_count).count(),
+        _numbers(" ".join(_in_history(page, "history-diff-summary"))) == {str(differing)},
+        bool(with_five) and all(_WHOLE in row for row in with_five),
+    ) == (True, False, 0, True, True)
+
+
+def test_a_change_from_a_single_value_to_an_empty_config_is_not_called_unchanged(
+    open_page, browse_root, api
+):
+    entry = _history_via_api(api, browse_root, ["5\n"])
+    _adopt(api, entry, "{}\n")
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    # 不等摘要：修之前這一筆只有 history-diff-note，等摘要會逾時。
+    _select(page, _entries(page)[0], _SELECTED)
+
+    unchanged = (
+        "[data-testid='history-diff'] [data-testid='history-diff-note']:has-text('參數值沒變')"
+    )
+    assert (
+        page.locator(unchanged).count(),
+        any("5" in value for value in _in_history(page, "diff-from")),
+    ) == (0, True)
+
+
+def test_reverting_an_empty_config_to_a_single_value_has_something_to_revert(
+    open_page, browse_root, api
+):
+    entry = _history_via_api(api, browse_root, ["5\n"])
+    _adopt(api, entry, "{}\n")
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    _select_first_version(page)  # 納入管理那一筆，內容是 5
+
+    assert (
+        "沒有東西可退" in page.inner_text("[data-testid='history-revert-effect']"),
+        page.is_enabled("[data-testid='history-revert']"),
+    ) == (False, True)
+
+
+def test_a_string_that_reads_like_an_empty_config_still_differs_from_one(open_page, repo):
+    # 驗收以外（釘住修正要求 4）：形狀不同就是不同，即使兩邊顯示出來的字都是 {}。
+    _drift_in_root(repo, '"{}"\n', "{}\n")
+    page = _open_diff(open_page())
+    seen = (
+        _numbers(_said_in_the_diff(page, "diff-summary")) <= {"1"},
+        page.locator(_DIFF_ROWS + "[data-change='changed']").count(),
+    )
+
+    _asked(page, "resolve-adopt")
+
+    assert (*seen, len(_confirm_items(page))) == (True, 1, 1)
+
+
+def test_the_diff_view_of_a_top_level_list_shows_doubles_with_a_decimal_point(open_page, repo):
+    # 驗收以外（釘住修正要求 3 的顯示）：元素照型別表顯示，double 帶小數點（§7.5.2），和欄位表一樣。
+    _drift_in_root(repo, "- 1.0\n- 2.5\n", "- 1.0\n- 3.5\n")
+    page = _open_diff(open_page())
+
+    row = _diff_row("[0]")
+    assert (
+        page.locator(row + "[data-change='same']").count(),
+        _diff_values(page, "source", row),
+    ) == (1, ["1.0"])
+
+
+def test_a_list_inside_a_config_keeps_its_element_paths_in_the_diff_view(open_page, repo):
+    _drift_in_root(repo, "w: [a, b]\n", "w: [a, c]\n")
+    page = _open_diff(open_page())
+
+    assert page.locator(_diff_row("w[1]") + "[data-change='changed']").count() == 1
+
+
 # ── 處置與進版後回到的欄位表跟著回到一致（人工驗收 U27、U28 的回歸，F12）────────────
 # 成功之後頁面同時要清單（樹）與這一份的內容（回到的欄位表）。欄位表標頭的狀態與偏離橫幅讀的是
 # 清單；清單比內容晚回來時，欄位表照舊的清單畫成「偏離」，之後樹重畫也帶不到它。驗收環境份數多、
