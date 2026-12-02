@@ -12,8 +12,10 @@
 內容是改好的**文字**＋format：第 1 層驗證（core/validate）要靠它們。
 - `save_draft` **擋第 1 層**（error 級；warning 如 `1.10` 不擋）：人正在編輯，壞內容不該存。
 - `adopt_draft` **不擋、只回警告**：偏離處置的「先納入、待修正」要把目標現況撈進來修，
-  拒載等於叫人先用 vim 修好——那正是要避免的。兩者的分界就在這裡。**唯一的例外是內容本身
-  解析不了**（`AdoptUnparsable`，#459）：讀不出參數就沒有東西可以修，載入了也打不開。
+  拒載等於叫人先用 vim 修好——那正是要避免的。兩者的分界就在這裡。**例外有兩個**：內容本身
+  解析不了（`AdoptUnparsable`，#459）：讀不出參數就沒有東西可以修，載入了也打不開；這份在頁面上
+  沒有欄位表（`Checks.has_table` 為假：來源頂層不是物件）而內容有 error（`AdoptUneditable`，#465）：
+  撈進來也修不了。
 """
 
 from __future__ import annotations
@@ -22,9 +24,10 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import NamedTuple
+from typing import NamedTuple, NoReturn
 
 from config_manager.core.errors import (
+    AdoptUneditable,
     AdoptUnparsable,
     DraftInvalid,
     DraftNotFound,
@@ -96,6 +99,10 @@ class Checks:
     # 這次儲存的人（ADR-00000032）：成功才記進草稿的 saved_by／touched_by。放在這裡而不是另一個
     # 參數——儲存的介面已經五個參數，而「這次儲存帶來的東西」本來就在這個物件裡。
     owner: Owner | None = None
+    # 這份在頁面上有沒有欄位表（#465）：來源頂層是物件才有。沒有的（yaml／json 整份是一個陣列或
+    # 單一值）頁面上改不了、也填不了理由：先納入有 error 就不載入，進版被擋時的下一步是只捨棄
+    # 這一份。由呼叫端依來源判斷（核心層不讀檔），和 owner 同一個理由放在這裡。
+    has_table: bool = True
 
 
 @dataclass(frozen=True)
@@ -162,6 +169,10 @@ def adopt_draft(
 
     內容本身解析不了（語法壞掉，或 yaml／toml／ini 的重複 key，不論 `duplicate_key`）丟
     `AdoptUnparsable`、階段不變（#459）：看的是解析器本身，不是 `check()` 的嚴重度。
+
+    這份在頁面上沒有欄位表（`checks.has_table` 為假）而內容有 error（第 1、2 層）時丟
+    `AdoptUneditable`、階段不變（#465）：載入了也修不了。帶 `rule` 的是警告，照載。解析不了的
+    照上面那一條，說法只有一種。
     """
     checks = checks or Checks()
     broken = parse_problem(target_text, fmt)
@@ -175,6 +186,16 @@ def adopt_draft(
     found = check(
         target_text, fmt, rules=checks.rules, schema=checks.schema, lintrc=checks.lintrc
     )
+    errors = [p for p in found if p.severity == ERROR]
+    if errors and not checks.has_table:
+        first = errors[0]
+        raise AdoptUneditable(
+            f"目標現況沒通過驗證（{first.where}：{first.message}），沒有載入草稿。"
+            "這份的頂層不是物件（整份是一個陣列或單一值），頁面上沒有欄位表、改不了，"
+            "載入了也修不了；來源與目標都沒動。"
+            "下一步：要讓目標回到來源的內容，按「以來源覆蓋目標」（現場的修改會丟掉）",
+            errors,
+        )
     return _with(stage, Draft(uid, target_text, fmt), checks.owner), found
 
 
@@ -283,25 +304,44 @@ def promote(
 
 def _cleared(draft: Draft, entry: FileEntry, gate: Checks) -> list[str]:
     """一份草稿過不過得了進版的檢查。過得了回它略過的規則（`override(<規則>): <理由>`，
-    一條一行、不重複）；有硬擋的問題、或違反規則而草稿沒有理由，丟 `PromoteInvalid`。"""
+    一條一行、不重複）；有硬擋的問題、或違反規則而草稿沒有理由，丟 `PromoteInvalid`。
+    `gate.has_table` 為假（頁面上沒有欄位表，#465）時，訊息的下一步是只捨棄這一份。"""
     found = check(draft.text, draft.fmt, rules=gate.rules, schema=gate.schema, lintrc=gate.lintrc)
     label = f"「{entry.name}@{entry.hostname}」（{draft.uid}）"
     problems = [p for p in found if p.severity == ERROR]
     if problems:
         first = problems[0]
+        what = f"{first.where}沒通過驗證：{first.message}"
+        if not gate.has_table:
+            _refuse_without_a_table(label, what, "改不了", draft.uid, problems)
         raise PromoteInvalid(
-            f"{label}{first.where}沒通過驗證："
-            f"{first.message}，整批不進版。下一步：{first.suggestion}；修正後再進版",
+            f"{label}{what}，整批不進版。下一步：{first.suggestion}；修正後再進版",
             draft.uid,
             problems,
         )
     broken = [p for p in found if p.rule is not None]
     pending = [p for p in broken if p.rule not in draft.reasons]
     if pending:
+        what = f"違反了規則 {pending[0].rule}，而這份草稿沒有略過它的理由"
+        if not gate.has_table:
+            _refuse_without_a_table(label, what, "改不了、填不了理由", draft.uid, pending)
         raise PromoteInvalid(
-            f"{label}違反了規則 {pending[0].rule}，而這份草稿沒有略過它的理由，整批不進版。"
+            f"{label}{what}，整批不進版。"
             "下一步：開啟那份 config，調整數值或在儲存時填寫理由，再進版",
             draft.uid,
             pending,
         )
     return list(dict.fromkeys(f"override({p.rule}): {draft.reasons[str(p.rule)]}" for p in broken))
+
+
+def _refuse_without_a_table(
+    label: str, what: str, cannot: str, uid: str, problems: list[Problem]
+) -> NoReturn:
+    """頁面上沒有欄位表的那一份被擋（#465）：改不了、也填不了理由，介面裡做得到的只有只捨棄
+    這一份。"""
+    raise PromoteInvalid(
+        f"{label}{what}，整批不進版。這份的頂層不是物件，頁面上{cannot}。"
+        "下一步：按這份區塊裡的「捨棄變更」只捨棄這一份，再進版",
+        uid,
+        problems,
+    )
