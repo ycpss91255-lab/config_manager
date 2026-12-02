@@ -3299,9 +3299,12 @@ function adoptConfirmation(detail) {
   const whole = detail.format === "raw"
     ? "這份是 raw：系統不解析內容，不能逐項列出差異；會把整份目標內容收進來。"
     : "";
+  const gate = unreadable
+    ? "內容要通過後端的驗證才收得進來；沒通過就不納入，來源不變。收進來的話，"
+    : "";
   return [
     "將目標現況納入來源？",
-    `設定庫的來源會被改成目標現況：repo 會多一筆「採納現場調整」紀錄、作者是你；目標檔本身不變。${whole}${drafts}`,
+    `${gate}設定庫的來源會被改成目標現況：repo 會多一筆「採納現場調整」紀錄、作者是你；目標檔本身不變。${whole}${drafts}`,
     "納入來源",
     rows.map((row) => `${row.path.replace(/\\\./g, ".")}：來源 ${row.from === undefined ? "（無）" : row.from}`
       + ` → 現況 ${row.to === undefined ? "（無）" : row.to}`),
