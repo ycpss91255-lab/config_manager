@@ -21,6 +21,7 @@ _BOOL_YAML = "enabled: yes\n"
 _OCTAL_YAML = "mode: 0755\n"
 _SCI_YAML = "big: 1e3\n"
 _DUP_YAML = "a: 1\na: 2\n"
+_DUP_JSON = '{"a": 1, "a": 2}\n'
 _TRAIL_YAML = "a: 1   \n"
 _INDENT_YAML = "a:\n   b: 1\n"
 
@@ -93,13 +94,33 @@ def test_allowing_scientific_notation_accepts_1e3():
 
 
 def test_duplicate_keys_can_be_downgraded_to_a_warning_but_not_ignored():
-    warned = _rules('[yaml]\nduplicate_key = "warn"\n')
+    # 降得了的是解析得過的重複 key：json.loads 取後者。yaml／toml／ini 的解析器讀不了重複 key，
+    # 降不了（下一則，#460）。
+    warned = _rules('[json]\nduplicate_key = "warn"\n', fmt="json")
 
-    problems = check(_DUP_YAML, "yaml", lintrc=warned)
+    problems = check(_DUP_JSON, "json", lintrc=warned)
 
     assert [p.severity for p in problems] == [WARNING] and "重複" in problems[0].message
     with pytest.raises(LintrcInvalid, match="ignore"):
         parse_lintrc('[yaml]\nduplicate_key = "ignore"\n')
+
+
+@pytest.mark.parametrize(
+    ("text", "fmt", "lines"),
+    [
+        pytest.param("count: 7\nspeed: 1.5\ncount: 8\n", "yaml", (1, 3), id="yaml"),
+        pytest.param("a = 1\na = 2\n", "toml", (1, 2), id="toml"),
+        pytest.param("[main]\na = 1\na = 2\n", "ini", (2, 3), id="ini"),
+    ],
+)
+def test_a_duplicate_key_the_parser_cannot_read_stays_an_error_under_warn(text, fmt, lines):
+    # 內容本身解析不了：不論 duplicate_key 設成什麼都是 error，照樣列出全部行號（#460；設計
+    # §6.2 第 1 層硬擋「能否解析」、§0.4「不得將驗證失敗轉為警告後繼續」）。
+    warned = _rules(f'[{fmt}]\nduplicate_key = "warn"\n', fmt=fmt)
+
+    problems = check(text, fmt, lintrc=warned)
+
+    assert [(p.severity, p.lines) for p in problems] == [(ERROR, lines)]
 
 
 def test_trailing_whitespace_can_be_a_warning_or_ignored():
@@ -119,9 +140,10 @@ def test_the_indent_width_is_configurable_and_tabs_stay_forbidden():
 
 
 def test_toml_and_json_only_take_the_keys_that_mean_something_for_them():
-    rules = _rules('[toml]\nduplicate_key = "warn"\n', fmt="toml")
+    # toml 收得了的鍵照樣改變驗證行為；重複 key 解析不了、warn 降不了，見上面那一則（#460）。
+    rules = _rules('[toml]\ntrailing_whitespace = "warn"\n', fmt="toml")
 
-    assert _severities("a = 1\na = 2\n", "toml", lintrc=rules) == [WARNING]
+    assert _severities("a = 1 \n", "toml", lintrc=rules) == [WARNING]
     with pytest.raises(LintrcInvalid, match="boolean_literals"):
         parse_lintrc('[toml]\nboolean_literals = "any"\n')
 

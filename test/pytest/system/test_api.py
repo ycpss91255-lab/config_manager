@@ -6338,6 +6338,113 @@ def test_an_unusable_lintrc_blocks_saving_with_a_structured_error_naming_it(
         (pathlib.Path(repo) / ".lintrc.toml").unlink(missing_ok=True)
 
 
+# ── T9：duplicate_key 設成 warn 時，解析器讀不了的重複 key 不納入來源（#460）────────────
+# warn 只降解析得過的重複 key（json 取後者）；yaml／toml／ini 的解析器讀不了重複 key，內容本身解析
+# 不了，納入照樣被擋。每則用自己的服務與設定庫（`own_api`）：修之前納入會成功，把讀不了的來源寫進
+# 設定庫——那份只留在這一則自己的 tmp 目錄，不跟著共用的 `api` 跑到後面的規格。
+
+# 每格：(格式, (來源, 改過的目標), 重複的 key, 全部行號, 來源的值)。
+_WARNED_DUPLICATES = [
+    pytest.param(
+        ("yaml", (b"count: 1\n", b"count: 7\nspeed: 1.5\ncount: 8\n"), "count", [1, 3],
+         {"count": 1}),
+        id="yaml",
+    ),
+    pytest.param(("toml", (b"a = 1\n", b"a = 1\na = 2\n"), "a", [1, 2], {"a": 1}), id="toml"),
+    pytest.param(
+        ("ini", (b"[main]\na = 1\n", b"[main]\na = 1\na = 2\n"), "a", [2, 3],
+         {"main": {"a": "1"}}),
+        id="ini",
+    ),
+]
+
+
+def _drifted_under_warn(api, sources, repo, fmt, texts):
+    """納管一份（`texts` 是 (來源, 改過的目標)），這一則自己的設定庫把 `[<fmt>]` 的 duplicate_key
+    設成 warn，再在介面外改目標。"""
+    content, edited = texts
+    entry = _onboard_as(api, sources, f"dupkey_warn.{fmt}", content, fmt)
+    _write_lintrc(repo, f'[{fmt}]\nduplicate_key = "warn"\n')
+    pathlib.Path(entry["target"]).write_bytes(edited)
+    return entry
+
+
+def _refusal_detail(api, uid, action):
+    """送一次偏離處置，回 (狀態碼, detail)；成功時 detail 是空的 dict。不用 pytest.raises：修之前
+    照樣成功，紅在斷言（同 `_resolved`，這裡另要 `file`）。"""
+    try:
+        _post(api, f"/api/configs/{uid}/resolve", {"action": action})
+    except urllib.error.HTTPError as error:
+        return error.code, _detail(error)
+    return 200, {}
+
+
+def _values_or_status(api, uid):
+    """單筆內容的 `values`；讀不了時回狀態碼（修之前納入成功、來源讀不了就是 500）。"""
+    try:
+        return _get(api, f"/api/configs/{uid}")["values"]
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+@pytest.mark.parametrize("case", _WARNED_DUPLICATES)
+def test_a_duplicate_key_the_parser_cannot_read_is_not_adopted_even_under_warn(
+    own_api, fresh_sources, fresh_repo, case
+):
+    # 422：訊息說出 key、`problems` 列出全部行號、`file` 是那一份的目標，下一步不指去先納入（解析
+    # 不了，#459 的字）；來源複本一個位元組都沒變、沒有 adopt 紀錄、單筆內容照常回來源的值。
+    fmt, texts, key, lines, values = case
+    entry = _drifted_under_warn(own_api, fresh_sources, fresh_repo, fmt, texts)
+
+    code, detail = _refusal_detail(own_api, entry["uid"], "adopt")
+
+    message = str(detail.get("message", ""))
+    problem = (detail.get("problems") or [{}])[0]
+    assert (
+        code,
+        f"「{key}」" in message,
+        problem.get("lines"),
+        detail.get("file"),
+        "先納入、待修正" in message,
+        (pathlib.Path(fresh_repo) / entry["source"]).read_bytes(),
+        _history(own_api, entry["uid"], "adopt"),
+        _values_or_status(own_api, entry["uid"]),
+    ) == (_UNPROCESSABLE, True, lines, entry["target"], False, texts[0], [], values)
+
+
+def test_a_duplicate_key_target_is_not_loaded_into_a_draft_even_under_warn(
+    own_api, fresh_sources, fresh_repo
+):
+    # 護欄（修之前就綠，#459 擋的）：要把重複 key 放進階段只有先納入這條路（儲存草稿以來源複本為底
+    # 套改動，做不出重複 key），而它在 warn 時也被擋——所以這種內容到不了進版。
+    content, edited = b"count: 1\n", b"count: 7\nspeed: 1.5\ncount: 8\n"
+    entry = _drifted_under_warn(own_api, fresh_sources, fresh_repo, "yaml", (content, edited))
+    before = _get(own_api, "/api/drafts")["count"]
+
+    code, _, _ = _resolved(own_api, entry["uid"], "adopt_draft")
+
+    assert (
+        code,
+        _get(own_api, "/api/drafts")["count"] - before,
+        (pathlib.Path(fresh_repo) / entry["source"]).read_bytes(),
+    ) == (_UNPROCESSABLE, 0, content)
+
+
+def test_a_json_duplicate_key_is_still_adopted_under_warn(own_api, fresh_sources, fresh_repo):
+    # 護欄（修之前就綠）：json.loads 取後者、解析得過，warn 照舊只是警告，納入照樣成功。
+    entry = _drifted_under_warn(
+        own_api, fresh_sources, fresh_repo, "json", (b'{"a": 1}\n', b'{"a": 1, "a": 2}\n')
+    )
+
+    code, _ = _refusal_detail(own_api, entry["uid"], "adopt")
+
+    assert (
+        code,
+        [change["kind"] for change in _history(own_api, entry["uid"], "adopt")],
+        _get(own_api, f"/api/configs/{entry['uid']}")["values"],
+    ) == (200, ["adopt"], {"a": 2})
+
+
 # ── T9：整個清單替換（陣列編輯的後端，#46）────────────────────────────────────
 
 

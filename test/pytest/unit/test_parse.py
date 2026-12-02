@@ -164,6 +164,22 @@ def test_ini_syntax_error_raises_with_line_number():
     assert caught.value.line is not None
 
 
+@pytest.mark.parametrize(
+    ("text", "fmt"),
+    [
+        pytest.param("count: 7\nspeed: 1.5\ncount: 8\n", "yaml", id="yaml"),
+        pytest.param("a = 1\na = 2\n", "toml", id="toml"),
+        pytest.param("[main]\na = 1\na = 2\n", "ini", id="ini"),
+    ],
+)
+def test_parsing_a_duplicate_key_in_yaml_toml_or_ini_raises_a_syntax_error(text, fmt):
+    # 這三個解析器遇到同一層的重複 key 直接拋錯，所以內容本身解析不了；json.loads 取後者、
+    # 解析得過（`test_editing_a_duplicated_json_key_changes_the_occurrence_values_reads`）。
+    # `duplicate_key = "warn"` 只對解析得過的重複 key 有意義，前提就是這一條（#460）。
+    with pytest.raises(SyntaxParse):
+        parse(text, fmt)
+
+
 def test_parser_is_chosen_by_format_argument_not_by_content():
     # 同一份文字，format 欄位決定用哪一支解析器——不由副檔名或內容推斷（#8）。
     text = "a: 1\n"
