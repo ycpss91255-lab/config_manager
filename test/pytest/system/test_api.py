@@ -4041,6 +4041,94 @@ def test_config_detail_reports_a_missing_or_broken_target_without_failing(api, s
     assert (missing["target_values"], missing["target_error"]) == (None, None)
 
 
+# ── T9：單筆內容帶兩邊每個值各自的型別（#469）──────────────────────────────────
+# 差異檢視、納入確認框、退版看現況據此比：來源與目標每個值各自的型別（leaf_types、
+# target_leaf_types，清單元素不合併）與目標的合併型別（target_types，決定往下走的結構），都由後端
+# 從各自的內容推斷、不套人工指定。頁面拿到 JSON 之後分不出 1.0 和 1，只能由後端給。用 .get() 讀：
+# 修之前沒有這幾個欄位，紅在斷言、不是 KeyError；沒有目標時要的是 {}，寫成 not 會讓 null 假綠。
+
+
+def test_config_detail_carries_each_value_s_own_type_on_both_sides(api, sources_root):
+    _clear_drafts(api)
+    source = b"count: 1\nspeed: 1\nw: [1, [3]]\n"
+    entry = _onboard(api, sources_root, "detail_leaf_types.yaml", source)
+    pathlib.Path(entry["target"]).write_bytes(b"count: 9\nspeed: 1.0\nw: [1, [2]]\n")
+
+    detail = _get(api, f"/api/configs/{entry['uid']}")
+
+    each = {"w": "list", "w[0]": "int", "w[1]": "list", "w[1][0]": "int"}
+    assert (
+        detail.get("target_types"),
+        detail.get("target_leaf_types"),
+        detail.get("leaf_types"),
+    ) == (
+        {"count": "int", "speed": "float", "w": "list", "w[]": "unknown", "w[][]": "int"},
+        {"count": "int", "speed": "float", **each},
+        {"count": "int", "speed": "int", **each},
+    )
+
+
+def test_config_detail_has_no_target_types_when_the_target_is_broken_or_missing(
+    api, sources_root
+):
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "detail_types_bad.yaml", b"count: 1\n")
+    pathlib.Path(entry["target"]).write_bytes(b"count: [1, 2\n")  # 語法壞掉
+
+    broken = _get(api, f"/api/configs/{entry['uid']}")
+    pathlib.Path(entry["target"]).unlink()
+    missing = _get(api, f"/api/configs/{entry['uid']}")
+
+    assert (
+        broken.get("target_types"),
+        broken.get("target_leaf_types"),
+        missing.get("target_types"),
+        missing.get("target_leaf_types"),
+    ) == ({}, {}, {}, {})
+
+
+def test_config_detail_has_no_target_types_when_the_target_cannot_be_read(api, sources_root):
+    entry, target = _onboarded_with_fifo_target(api, sources_root, "detail_types_fifo.yaml")
+
+    try:
+        detail = _get(api, f"/api/configs/{entry['uid']}")
+    finally:
+        _release_fifo_reader(str(target))
+
+    assert (detail.get("target_types"), detail.get("target_leaf_types")) == ({}, {})
+
+
+def test_config_detail_of_a_raw_config_has_no_types_for_either_side(api, sources_root):
+    # raw 不解析：兩邊都沒有型別可給（和 types 空、values 為 null 同一個理由，§7.5.4）。
+    raw = b"whatever: [not parsed\n"
+    entry = _onboard_as(api, sources_root, "detail_types_raw.conf", raw, "raw")
+
+    detail = _get(api, f"/api/configs/{entry['uid']}")
+
+    assert (
+        detail.get("leaf_types"),
+        detail.get("target_types"),
+        detail.get("target_leaf_types"),
+    ) == ({}, {}, {})
+
+
+def test_the_types_compared_with_the_target_ignore_a_manual_type(api, sources_root):
+    # 人工指定只蓋欄位表用的 types；比較用的三種型別都照內容推斷（比照 F10：W4 兩邊都不套）。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "detail_types_manual.yaml", b"height: 720\n")
+    _specify(api, entry["uid"], "height", "float")
+
+    detail = _get(api, f"/api/configs/{entry['uid']}")
+
+    inferred = {"height": "int"}
+    assert (
+        detail["types"]["height"],
+        detail.get("leaf_types"),
+        detail.get("target_types"),
+        detail.get("target_leaf_types"),
+    ) == ("float", inferred, inferred, inferred)
+
+
 # ── T9：搜尋（GET /api/search，#32）─────────────────────────────────────────────
 
 
