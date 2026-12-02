@@ -3227,10 +3227,10 @@ function diffRow(row, fromTestid, toTestid, separator) {
 }
 
 function openDiffView(detail) {
-  // raw 的區塊沒有欄位表（#461）：按下回到的是寫著「沒有欄位表」的那一塊。
+  // raw 與頂層不是物件的區塊沒有欄位表（#461、#465）：按下回到的是寫著「沒有欄位表」的那一塊。
   const back = element("button", {
     type: "button", "data-testid": "diff-back",
-    text: detail.format === "raw" ? "返回這份 config" : "返回欄位表",
+    text: hasTable(detail) ? "返回欄位表" : "返回這份 config",
   });
   back.addEventListener("click", () => openPanel(detail.uid));
   const view = element("section", { class: "panel", "data-testid": `diff-${detail.uid}` }, [
@@ -3305,10 +3305,20 @@ const RESOLVE_OPTIONS = [
     // raw 沒有非法值、不會解析不了，區塊沒有欄位表也沒有只捨棄這一份的按鈕（#461）：只說做得到的——
     // 工具列的捨棄變更（清全部草稿）與進版。
     rawWhy: "這份是 raw：不檢查內容，整份載入草稿；頁面上改不了，只能進版或捨棄全部草稿；來源與目標都先不動。",
+    // 頂層不是物件的那一份（#465）沒有欄位表：改不了，所以有錯不載入、沒錯的只能進版或只捨棄這一份。
+    noTableWhy: "這份的頂層不是物件，頁面上改不了：有錯不會載入；沒錯的載入草稿後只能進版或只捨棄這一份；"
+      + "來源與目標都先不動。",
     confirm: (detail) => (detail.format === "raw" ? [
       "先納入、待修正？",
       "目標現況會整份載入為這份 config 的草稿（覆蓋既有草稿）。這份是 raw：不檢查內容，草稿在頁面上改不了；"
         + "不要了只能按工具列的「捨棄變更」（會清掉全部草稿），要收進來源按工具列的「進版」。來源與目標都先不動。",
+      "先納入",
+    ] : !hasTable(detail) ? [
+      "先納入、待修正？",
+      "目標現況會載入為這份 config 的草稿（覆蓋既有草稿）。這份的頂層不是物件，頁面上改不了："
+        + "內容有錯（解析不了，或語法、寫法、schema 沒過）不會載入，會說原因；違反規則的會載入，"
+        + "但頁面上填不了理由，進版會被擋。來源與目標都先不動；不要了可以捨棄這份草稿"
+        + "（按這份區塊裡的「捨棄變更」，只捨棄這一份）。",
       "先納入",
     ] : [
       "先納入、待修正？",
@@ -3327,7 +3337,9 @@ function resolveActions(detail, view) {
   const options = RESOLVE_OPTIONS.map((option) => {
     const button = element("button", { type: "button", "data-testid": option.testid, text: option.label });
     button.addEventListener("click", () => resolveDrift(detail, option, view, error, button));
-    const why = detail.format === "raw" && option.rawWhy ? option.rawWhy : option.why;
+    // raw → rawWhy；頂層不是物件（沒有欄位表）→ noTableWhy（只有先納入有，#465）；其餘照舊。
+    const why = detail.format === "raw" && option.rawWhy ? option.rawWhy
+      : !hasTable(detail) && option.noTableWhy ? option.noTableWhy : option.why;
     return element("div", { class: "resolve-option" }, [button, element("span", { class: "why", text: why })]);
   });
   return element("div", {}, [error, element("div", { class: "resolve-actions editing-only" }, options)]);
