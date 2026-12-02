@@ -2988,8 +2988,13 @@ async function describeTargetBeforeRevert(detail) {
   const rows = paramDiff(fresh, { types: infer(fresh.target_values), values: fresh.target_values })
     .filter((row) => row.change !== "same");
   if (!rows.length) return { warning: "", note: "", drift: new Map() };
+  // 整份內容不同（頂層是單一值、或兩邊頂層形狀不同，#466）：項目照「目前 → 退回後」的參數列，整份那一列的
+  // 現況放不進去（例如目前 {}、退回 count: 1、目標整份是 5），所以在警告裡說出現況。
+  const whole = rows.find((row) => row.path === "");
   return {
-    warning: `⚠ 機器上這份檔目前和來源不同（有 ${rows.length} 個參數的現場修改），退版會把它一起蓋掉；要保留請先走偏離處置。`,
+    warning: whole
+      ? `⚠ 機器上這份檔目前和來源不同（整份內容有現場修改，現況是 ${whole.to}），退版會把它一起蓋掉；要保留請先走偏離處置。`
+      : `⚠ 機器上這份檔目前和來源不同（有 ${rows.length} 個參數的現場修改），退版會把它一起蓋掉；要保留請先走偏離處置。`,
     note: "",
     drift: new Map(rows.map((row) => [row.path, row.to === undefined ? "（無）" : row.to])),
   };
@@ -3229,11 +3234,11 @@ function arrayLeaves(values, types) {
 }
 
 // 一版內容攤成「路徑 → 顯示的字與型別」（#466）：頂層是物件照欄位表走訪（paramRows，照舊）；頂層是
-// 陣列見 arrayLeaves；頂層是單一值時整份是一列，路徑是空字串（頂層）。`?? {}`：0、false、空字串是
-// 單一值，不是空物件。
-function contentLeaves(payload, byType) {
+// 陣列見 arrayLeaves；頂層是單一值、或兩邊頂層形狀不同（`whole`）時整份是一列，路徑是空字串（頂層）。
+// `?? {}`：0、false、空字串是單一值，不是空物件。
+function contentLeaves(payload, byType, whole) {
   const values = payload.values ?? {};
-  if (topShape(values) === "scalar") {
+  if (whole || topShape(values) === "scalar") {
     const type = valueType(values);
     return new Map([["", { text: displayValue(values, type), type }]]);
   }
@@ -3262,10 +3267,13 @@ function pathLabel(path) {
 // 在值後面標出型別。W5 的左邊帶人工指定的型別，不比。
 // 頂層不是物件（yaml／json 整份是一個陣列或單一值，#466）：單一值整份是一列，路徑是空字串（頂層）、
 // 不拆字；頂層的型別後端沒有（types／leaf_types 都不記空路徑），由 valueType() 照值判斷。陣列的元素
-// 照欄位路徑列成 `[0]`、`[0].k`。
+// 照欄位路徑列成 `[0]`、`[0].k`。兩邊頂層的形狀不同（物件、陣列、單一值互換）：整份換了樣子，拆成每個
+// 參數刪了或新增了，看的人會以為現場把參數刪光了、另一邊的值也看不到——兩邊各取整份、比成一列，
+// 形狀不同就算改了（即使顯示出來的字剛好一樣，例如字串 "{}" 對空物件）。
 function paramDiff(left, right, byType = false) {
-  const older = contentLeaves(left, byType);
-  const current = contentLeaves(right, byType);
+  const whole = topShape(left.values) !== topShape(right.values);
+  const older = contentLeaves(left, byType, whole);
+  const current = contentLeaves(right, byType, whole);
   const paths = [...current.keys(), ...[...older.keys()].filter((path) => !current.has(path))];
   return paths.map((path) => {
     const before = older.get(path);
@@ -3273,7 +3281,7 @@ function paramDiff(left, right, byType = false) {
     let change = "same";
     if (before === undefined) change = "added";
     else if (after === undefined) change = "removed";
-    else if (before.text !== after.text || (byType && before.type !== after.type)) change = "changed";
+    else if (whole || before.text !== after.text || (byType && before.type !== after.type)) change = "changed";
     const retyped = byType && before && after && before.type !== after.type;
     const shown = (leaf) => leaf && (retyped ? `${leaf.text}（${TYPE_LABEL[leaf.type] || leaf.type}）` : leaf.text);
     return { path, from: shown(before), to: shown(after), change };
