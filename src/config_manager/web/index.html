@@ -3258,6 +3258,8 @@ const RESOLVE_OPTIONS = [
   {
     action: "adopt", label: "將目標現況納入來源", testid: "resolve-adopt",
     why: "現場改動是有效的調整：走完整驗證後成為來源、記一筆採納紀錄；含非法值會被拒。",
+    // raw 不經任何檢查（§3.4）：不說會驗證、會拒，免得像有在把關（#461）。
+    rawWhy: "這份是 raw：不經任何檢查，確認後整份目標內容成為來源、記一筆採納紀錄。",
     // F13（10/31 定案 D1）：採納會改設定庫的來源，和覆蓋、先納入一樣先確認——內文說會改什麼、
     // 這份有沒有草稿；項目逐項列「來源 → 現況」（和差異檢視同一套比對）。
     confirm: (detail) => adoptConfirmation(detail),
@@ -3265,6 +3267,9 @@ const RESOLVE_OPTIONS = [
   {
     action: "adopt_draft", label: "先納入、待修正", testid: "resolve-adopt-draft",
     why: "現場改動含非法值但不該丟：載入草稿供修正，進版前須改正；來源與目標都先不動。",
+    // raw 沒有非法值、不會解析不了，區塊沒有欄位表也沒有只捨棄這一份的按鈕（#461）：只說做得到的——
+    // 工具列的捨棄變更（清全部草稿）與進版。
+    rawWhy: "這份是 raw：不檢查內容，整份載入草稿；頁面上改不了，只能進版或捨棄全部草稿；來源與目標都先不動。",
     confirm: [
       "先納入、待修正？",
       "目標現況會載入為這份 config 的草稿（覆蓋既有草稿），非法值以警告標示，進版前須改正。"
@@ -3282,7 +3287,8 @@ function resolveActions(detail, view) {
   const options = RESOLVE_OPTIONS.map((option) => {
     const button = element("button", { type: "button", "data-testid": option.testid, text: option.label });
     button.addEventListener("click", () => resolveDrift(detail, option, view, error, button));
-    return element("div", { class: "resolve-option" }, [button, element("span", { class: "why", text: option.why })]);
+    const why = detail.format === "raw" && option.rawWhy ? option.rawWhy : option.why;
+    return element("div", { class: "resolve-option" }, [button, element("span", { class: "why", text: why })]);
   });
   return element("div", {}, [error, element("div", { class: "resolve-actions editing-only" }, options)]);
 }
