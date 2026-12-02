@@ -13,6 +13,11 @@
 configobj 遇重複直接拋錯、只帶第二次出現的行；json.loads 更是靜默取後者。所以這裡自己做
 一次依格式範圍（yaml 同一父層、toml 同一表、json 同一物件、ini 同一區段）的原始掃描。
 
+也因為那三個解析器讀不了重複 key，yaml／toml／ini 有重複 key 時內容本身解析不了：這時不論
+`.lintrc.toml` 的 `duplicate_key` 設成什麼都是 error——系統自己讀不了的內容不能寫進來源（#460；
+設計 §6.2 第 1 層硬擋「能否解析」、§0.4「不得將驗證失敗轉為警告後繼續」）。`warn` 只對解析得過的
+重複 key（json 取後者）有降級的效果。
+
 逐行掃描是刻意選的鈍工具（與 core/inference 同一個理由）：行號只有原文拿得到。
 只按 `\n` 切行（不用 str.splitlines()），行號才與解析器和編輯器一致（#257）。
 
@@ -59,8 +64,11 @@ def check(
         parse(text, fmt)
     except SyntaxParse as error:
         # 解析不下去就沒有值可以驗。若原因正是重複 key，回掃描結果（全部行號）而非只指一行
-        # 的解析錯誤；其餘語法錯誤照回，行號沿用解析器的。
-        return duplicates or [Problem(error.line, error.message, error.suggestion)]
+        # 的解析錯誤；其餘語法錯誤照回，行號沿用解析器的。解析不了的一律是 error，不照
+        # duplicate_key 降成警告：內容本身讀不了，降了就會放行寫進來源（#460）。
+        return _duplicate_keys(lines, fmt, "error") or [
+            Problem(error.line, error.message, error.suggestion)
+        ]
 
     problems = _trailing_whitespace(lines, settings.trailing_whitespace)
     problems += duplicates
