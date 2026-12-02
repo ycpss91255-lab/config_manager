@@ -5878,6 +5878,144 @@ def test_the_other_two_outlets_keep_their_words_for_an_unparsable_target(open_pa
     ]
 
 
+# ── W5：格式是 raw 的那一份，處置的說明、先納入與返回鈕（#461）─────────────────────
+# raw 不經任何檢查，區塊沒有欄位表、沒有「儲存」，也沒有只捨棄這一份的按鈕：處置的字不能說會驗證、
+# 可以修正、可以儲存（§3.4「使用者看得到自己放棄了什麼，而不是以為有在把關」）。只看 `.why`：按鈕
+# 本身的字「先納入、待修正」就有「修正」。前四則修之前紅；後五則是護欄——raw 的草稿進得了版、只能從
+# 工具列捨棄（新字的依據），別的格式的字逐字不變。
+
+_NOT_PROMISED = ("完整驗證", "非法值", "修正", "改正")
+
+
+def _why(page, outlet: str) -> str:
+    """差異檢視裡那個處置按鈕底下的說明；沒有就是空字串——紅在斷言，不是等到逾時。"""
+    option = f"{_DIFF} .resolve-option:has([data-testid='{outlet}']) .why"
+    return "\n".join(page.locator(option).all_inner_texts())
+
+
+def _adopt_as_a_draft(page) -> str:
+    """按「先納入、待修正」並確認 → 等 `adopt-draft-notice` → 回它的字。"""
+    page.click("[data-testid='resolve-adopt-draft']")
+    page.wait_for_selector(_OPEN_CONFIRM)
+    page.click("[data-testid='confirm-ok']")
+    page.wait_for_selector("[data-testid='adopt-draft-notice']", state="visible")
+    return page.inner_text("[data-testid='adopt-draft-notice']")
+
+
+def test_the_outlets_of_a_raw_config_do_not_promise_validation_or_fixing(open_page, repo):
+    page, _ = _open_raw_diff(open_page, repo)
+
+    said = [
+        (*(word in why for word in _NOT_PROMISED), "raw" in why)
+        for why in (_why(page, "resolve-adopt"), _why(page, "resolve-adopt-draft"))
+    ]
+    assert said == [(False, False, False, False, True)] * 2
+
+
+def test_adopting_a_raw_config_as_a_draft_does_not_ask_for_saving(open_page, repo):
+    page, target = _open_raw_diff(open_page, repo)
+
+    notice = _adopt_as_a_draft(page)
+
+    source = (repo / "files" / "a.yaml").read_text(encoding="utf-8")
+    assert (
+        ("儲存" in notice, "沒有發現問題" in notice),
+        ("raw" in notice, "進版" in notice, "捨棄變更" in notice),
+        page.is_visible(_draft_dot(_PARAM_UID)),
+        source,
+        target.read_text(encoding="utf-8"),
+    ) == ((False, False), (True, True, True), True, _RAW_SOURCE, _RAW_ON_SITE)
+
+
+def test_the_adopt_draft_confirmation_of_a_raw_config_says_it_cannot_be_fixed_here(
+    open_page, repo
+):
+    page, _ = _open_raw_diff(open_page, repo)
+
+    body = _asked(page, "resolve-adopt-draft")["body"]
+    assert (
+        ("非法值" in body, "改正" in body, "可以捨棄這份草稿" in body),
+        ("raw" in body, "進版" in body, "捨棄變更" in body, "全部" in body),
+        ("覆蓋既有草稿" in body, "來源與目標都先不動" in body),
+    ) == ((False, False, False), (True, True, True, True), (True, True))
+
+
+def test_the_diff_view_of_a_raw_config_does_not_go_back_to_a_table(open_page, repo):
+    page, _ = _open_raw_diff(open_page, repo)
+
+    back = _said_in_the_diff(page, "diff-back")
+    page.click(f"{_DIFF} [data-testid='diff-back']")
+    page.wait_for_selector(f"[data-testid='panel-{_PARAM_UID}']", state="visible")
+    returned = page.is_visible("[data-testid='panel-unstructured']")
+    assert ("欄位表" in back, "返回" in back, returned) == (False, True, True)
+
+
+def test_a_raw_draft_adopted_from_the_target_is_promoted_whole(open_page, repo):
+    page, target = _open_raw_diff(open_page, repo)
+    _adopt_as_a_draft(page)
+
+    page.click("[data-testid='promote-all']")
+    page.wait_for_selector("[data-testid='promote-done']", state="visible")
+
+    source = (repo / "files" / "a.yaml").read_text(encoding="utf-8")
+    assert (source, target.read_text(encoding="utf-8")) == (_RAW_ON_SITE, _RAW_ON_SITE)
+
+
+def test_a_raw_draft_can_only_be_discarded_from_the_toolbar(open_page, repo):
+    # 區塊沒有只捨棄這一份的按鈕，工具列的「捨棄變更」清得掉（清的是全部草稿）。只捨棄這一份的
+    # 按鈕由另一張補（需求檔 §7.4.3「全域或單一 config」）；那時這一則與新字一起改。
+    page, _ = _open_raw_diff(open_page, repo)
+    _adopt_as_a_draft(page)
+    in_panel = page.locator(f"[data-testid='panel-{_PARAM_UID}'] [data-testid='panel-discard']")
+    offered = in_panel.count()
+
+    page.click("[data-testid='discard-all']")
+    page.wait_for_selector(_OPEN_CONFIRM)
+    page.click("[data-testid='confirm-ok']")
+    page.wait_for_selector(_draft_dot(_PARAM_UID), state="detached")
+
+    assert (offered, page.query_selector(_draft_dot(_PARAM_UID))) == (0, None)
+
+
+def test_the_resolve_texts_of_a_parsed_config_keep_their_words(open_page, repo):
+    _drift_in_root(repo, "count: 3\n", "count: 9\n")
+    page = _open_diff(open_page())
+
+    assert [
+        _said_in_the_diff(page, "diff-back"),
+        _why(page, "resolve-adopt"),
+        _why(page, "resolve-adopt-draft"),
+    ] == [
+        "返回欄位表",
+        "現場改動是有效的調整：走完整驗證後成為來源、記一筆採納紀錄；含非法值會被拒。",
+        "現場改動含非法值但不該丟：載入草稿供修正，進版前須改正；來源與目標都先不動。",
+    ]
+
+
+def test_the_adopt_draft_confirmation_of_a_parsed_config_keeps_its_words(open_page, repo):
+    _drift_in_root(repo, "count: 3\n", "count: 9\n")
+    page = _open_diff(open_page())
+
+    assert _asked(page, "resolve-adopt-draft") == {
+        "body": "目標現況會載入為這份 config 的草稿（覆蓋既有草稿），非法值以警告標示，"
+        "進版前須改正。內容解析不了的（語法壞掉；yaml、toml、ini 有重複的 key）不會載入，"
+        "會說原因。來源與目標都先不動；不要了可以捨棄這份草稿。",
+        "warning": "",
+        "items": "",
+    }
+
+
+def test_adopting_a_parsed_config_without_problems_as_a_draft_keeps_its_notice(
+    open_page, repo
+):
+    _drift_in_root(repo, "count: 3\n", "count: 9\n")
+    page = _open_diff(open_page())
+
+    notice = _adopt_as_a_draft(page)
+
+    assert notice == "目標現況已載入為草稿，沒有發現問題；儲存或進版即可。"
+
+
 # ── 處置與進版後回到的欄位表跟著回到一致（人工驗收 U27、U28 的回歸，F12）────────────
 # 成功之後頁面同時要清單（樹）與這一份的內容（回到的欄位表）。欄位表標頭的狀態與偏離橫幅讀的是
 # 清單；清單比內容晚回來時，欄位表照舊的清單畫成「偏離」，之後樹重畫也帶不到它。驗收環境份數多、
@@ -8298,6 +8436,30 @@ def test_the_help_page_says_adopting_an_unparsable_target_gives_the_reason_inste
         "目標現況解析不了的也不能逐項列，改說原因）、告訴你這份有沒有未進版草稿；"
         "確認後內容要通過驗證才收得進來。"
     )
+
+
+# 說明頁「處置偏離」的納入與先納入對 raw 怎麼說（#461）。
+
+
+def test_the_help_page_says_adopting_a_raw_config_skips_validation(open_page, site):
+    help_page = _help_page(open_page, site)
+
+    choices = help_page.eval_on_selector_all(
+        "#drift > ol ul > li", "items => items.map(item => item.innerText)"
+    )
+    adopt = next((c for c in choices if c.startswith("將目標現況納入來源")), "")
+    assert ("不經驗證" in adopt, "整份收進來" in adopt) == (True, True)
+
+
+def test_the_help_page_says_a_raw_draft_can_only_be_promoted_or_discarded(open_page, site):
+    help_page = _help_page(open_page, site)
+
+    choices = help_page.eval_on_selector_all(
+        "#drift > ol ul > li", "items => items.map(item => item.innerText)"
+    )
+    draft = next((c for c in choices if c.startswith("先納入、待修正")), "")
+    said = ("raw" in draft, "改不了" in draft, "進版" in draft, "捨棄變更" in draft)
+    assert (said, "全部" in draft) == ((True, True, True, True), True)
 
 
 # ── 開發者專屬操作的記號（#54）───────────────────────────────────────────────
