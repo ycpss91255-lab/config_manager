@@ -6399,6 +6399,9 @@ def test_promoting_a_table_held_back_by_a_rule_keeps_the_backend_suggestion(open
 _WHOLE = "頂層（整份內容）"  # 頂層那一列與那一項的名稱（main 的差異列與確認框項目裡沒有「頂層」）
 _DIFF_ROWS = f"{_DIFF} [data-testid^='diff-row-']"
 _HISTORY_ROWS = "[data-testid='history-diff'] [data-testid^='diff-row-']"
+# 歷史選一筆之後等這個：摘要只在這一筆有改時才出現，等它等的是要驗的結果本身（改壞時會等到逾時）；
+# 「退回會改什麼」那一行一定在。
+_SELECTED = "[data-testid='history-revert-effect']"
 
 
 def _diff_row(path: str) -> str:
@@ -6591,7 +6594,7 @@ def test_a_single_number_turned_string_is_a_change_shown_with_both_types_in_the_
     _adopt(api, entry, "count: 1\n")
     page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
 
-    _select(page, _entries(page)[-1])  # 內容是 "5" 的那一筆採納現場調整
+    _select(page, _entries(page)[-1], _SELECTED)  # 內容是 "5" 的那一筆採納現場調整
 
     assert (
         page.locator("[data-testid='history-diff'] [data-change='changed']").count(),
@@ -6633,7 +6636,7 @@ def test_revert_confirmation_warns_when_an_empty_config_became_a_single_value_on
     _adopt(api, entry, "{}\n")
     pathlib.Path(entry["target"]).write_text("5\n", encoding="utf-8")
     page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
-    _select(page, _entries(page)[-1])  # 內容是 count: 1 的那一筆
+    _select(page, _entries(page)[-1], _SELECTED)  # 內容是 count: 1 的那一筆
 
     asked = _asked_to_revert(page)
 
@@ -6647,7 +6650,7 @@ def test_revert_confirmation_shows_the_single_value_on_the_machine_instead_of_a_
     entry = _history_via_api(api, browse_root, ["count: 0\n", "count: 1\n", "count: 3\n"])
     pathlib.Path(entry["target"]).write_text("5\n", encoding="utf-8")
     page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
-    _select(page, _entries(page)[-1])  # 內容是 count: 1 的那一筆
+    _select(page, _entries(page)[-1], _SELECTED)  # 內容是 count: 1 的那一筆
 
     asked = _asked_to_revert(page)
 
@@ -6660,7 +6663,7 @@ def test_reverting_to_a_single_value_lists_it_as_the_whole_content(open_page, br
     _adopt(api, entry, "5\n")
     _adopt(api, entry, "count: 3\n")
     page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
-    _select(page, _entries(page)[-1])  # 內容是 5 的那一筆採納現場調整
+    _select(page, _entries(page)[-1], _SELECTED)  # 內容是 5 的那一筆採納現場調整
 
     items = _asked_to_revert(page)["items"]
 
@@ -6679,7 +6682,7 @@ def test_a_change_from_a_single_value_to_a_config_shows_both_whole_contents_in_t
     _adopt(api, entry, "count: 3\n")
     page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
 
-    _select(page, _entries(page)[0])
+    _select(page, _entries(page)[0], _SELECTED)
 
     before = _in_history(page, "diff-from")
     with_five = [row for row in page.locator(_HISTORY_ROWS).all_inner_texts() if "5" in row]
@@ -6702,7 +6705,7 @@ def test_a_change_from_a_single_value_to_an_empty_config_is_not_called_unchanged
     page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
 
     # 不等摘要：修之前這一筆只有 history-diff-note，等摘要會逾時。
-    _select(page, _entries(page)[0], "[data-testid='history-revert-effect']")
+    _select(page, _entries(page)[0], _SELECTED)
 
     unchanged = (
         "[data-testid='history-diff'] [data-testid='history-diff-note']:has-text('參數值沒變')"
