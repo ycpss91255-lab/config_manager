@@ -826,6 +826,11 @@ function setDrafts(uids) {
   promoteButton.textContent = `進版 (${draftUids.size})`;
   promoteButton.disabled = draftUids.size === 0;
   discardAllButton.disabled = draftUids.size === 0;
+  // 沒有欄位表的區塊裡只捨棄這一份的「捨棄變更」跟著草稿清單走（#465）：開頁時草稿清單沒有被等，
+  // 區塊可能先回來。欄位表那一支的照舊看 draft_values。
+  for (const button of document.querySelectorAll("[data-follows-drafts='true']")) {
+    button.hidden = !draftUids.has(button.closest("[data-uid]").dataset.uid);
+  }
 }
 
 // 每份草稿是誰存的（ADR-00000032）：uid → {sha, saved_by, touched_by}。後端回 GET／POST／DELETE
@@ -1632,6 +1637,26 @@ function restorePanelPosition(panel, position) {
   if (control && !control.hidden) control.focus({ preventScroll: true });
 }
 
+// 這份在頁面上有沒有欄位表：raw 與頂層不是物件（整份是一個陣列或單一值）的沒有（§7.5.4 的未結構化）。
+// 後端 `has_table()` 看的是同一件事（#465）。
+function hasTable(detail) {
+  return detail.format !== "raw" && Boolean(detail.values) && typeof detail.values === "object"
+    && !Array.isArray(detail.values);
+}
+
+// 沒有欄位表的區塊裡只捨棄這一份的「捨棄變更」（#465，§7.4.3「全域或單一 config」）：經先納入也會有
+// 草稿，不能只靠工具列那顆清全部。有沒有草稿看草稿清單（setDrafts 會跟著改）——raw 的 draft_values
+// 永遠是 null、單一值的 0／false 也會被當成沒有。
+function unstructuredDiscard(detail) {
+  const button = element("button", {
+    type: "button", class: "editing-only", "data-testid": "panel-discard", "data-follows-drafts": "true",
+    text: "捨棄變更",
+  });
+  button.hidden = !draftUids.has(detail.uid);
+  button.addEventListener("click", () => discardDrafts(detail.uid, detail.name, button));
+  return button;
+}
+
 function panelNode(detail) {
   const row = rows.find((item) => item.uid === detail.uid);
   const state = row ? (row.error ? "錯誤" : STATE_TEXT[row.state] || row.state) : "";
@@ -1716,8 +1741,7 @@ function panelNode(detail) {
       element("pre", { text: detail.schema_error }),
     ]));
   }
-  const structured = detail.values && typeof detail.values === "object" && !Array.isArray(detail.values);
-  if (detail.format === "raw" || !structured) {
+  if (!hasTable(detail)) {
     // §7.5.4：沒有結構就明說「未結構化」——使用者看得到自己失去了型別保護（不變式 2）。
     panel.appendChild(element("p", {
       class: "notice", "data-testid": "panel-unstructured",
@@ -1725,6 +1749,7 @@ function panelNode(detail) {
         ? "raw：只版控、不解析——這份 config 沒有欄位表（未結構化）。"
         : "這份 config 的頂層不是物件，無法以欄位表呈現（未結構化）。",
     }));
+    panel.appendChild(element("div", { class: "panel-actions" }, [unstructuredDiscard(detail)]));
     return panel;
   }
   // 儲存＝存為草稿：不記錄、不寫出（§7.4.3、T18）。驗證未過時停用；沒有任何改動也停用。

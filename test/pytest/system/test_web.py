@@ -5879,11 +5879,12 @@ def test_the_other_two_outlets_keep_their_words_for_an_unparsable_target(open_pa
 
 
 # ── W5：格式是 raw 的那一份，處置的說明、先納入與返回鈕（#461）─────────────────────
-# raw 不經任何檢查，區塊沒有欄位表、沒有「儲存」，也沒有只捨棄這一份的按鈕：處置的字不能說會驗證、
-# 可以修正、可以儲存（§3.4「使用者看得到自己放棄了什麼，而不是以為有在把關」）。只看 `.why`：按鈕
-# 本身的字「先納入、待修正」就有「修正」。前四則修之前紅；後五則是護欄——raw 的草稿進得了版、只能從
-# 工具列捨棄（新字的依據），別的格式的字逐字不變。「別的格式」用的是頂層是物件的內容（`count: 3`）；
-# 最後兩則也當 #465 的新護欄：頂層是物件時，先納入的確認框與沒有問題時的提示逐字不變。
+# raw 不經任何檢查，區塊沒有欄位表、沒有「儲存」：處置的字不能說會驗證、可以修正、可以儲存（§3.4
+# 「使用者看得到自己放棄了什麼，而不是以為有在把關」）。只看 `.why`：按鈕本身的字「先納入、待修正」
+# 就有「修正」。前四則修之前紅；後五則是護欄——raw 的草稿進得了版、工具列捨棄得掉（新字的依據；
+# 區塊裡只捨棄這一份的按鈕是 #465 補的，見下一節），別的格式的字逐字不變。「別的格式」用的是頂層是
+# 物件的內容（`count: 3`）；最後兩則也當 #465 的新護欄：頂層是物件時，先納入的確認框與沒有問題時的
+# 提示逐字不變。
 
 _NOT_PROMISED = ("完整驗證", "非法值", "修正", "改正")
 
@@ -5962,21 +5963,21 @@ def test_a_raw_draft_adopted_from_the_target_is_promoted_whole(open_page, repo):
     assert (source, target.read_text(encoding="utf-8")) == (_RAW_ON_SITE, _RAW_ON_SITE)
 
 
-def test_a_raw_draft_can_only_be_discarded_from_the_toolbar(open_page, repo):
-    # 區塊沒有只捨棄這一份的按鈕，工具列的「捨棄變更」清得掉（清的是全部草稿）。只捨棄這一份的
-    # 按鈕由另一張補（需求檔 §7.4.3「全域或單一 config」）；那時這一則與新字一起改。
+def test_a_raw_draft_can_also_be_discarded_from_the_toolbar(open_page, repo):
+    # 工具列的「捨棄變更」清得掉（清的是全部草稿）。#461 時區塊沒有只捨棄這一份的按鈕，這一則原名
+    # `..._can_only_be_discarded_from_the_toolbar`、另斷言區塊裡 `panel-discard` 有 0 個；#465 補了
+    # 那顆按鈕（需求檔 §7.4.3「全域或單一 config」），區塊裡有 1 個改由
+    # `test_discarding_a_raw_config_alone_leaves_the_other_draft` 斷言，這一則只留工具列那一半。
     page, _ = _open_raw_diff(open_page, repo)
     _adopt_as_a_draft(page)
     page.wait_for_selector(_draft_dot(_PARAM_UID), state="visible")
-    in_panel = page.locator(f"[data-testid='panel-{_PARAM_UID}'] [data-testid='panel-discard']")
-    offered = in_panel.count()
 
     page.click("[data-testid='discard-all']")
     page.wait_for_selector(_OPEN_CONFIRM)
     page.click("[data-testid='confirm-ok']")
     page.wait_for_selector(_draft_dot(_PARAM_UID), state="detached")
 
-    assert (offered, page.query_selector(_draft_dot(_PARAM_UID))) == (0, None)
+    assert page.query_selector(_draft_dot(_PARAM_UID)) is None
 
 
 def test_the_resolve_texts_of_a_parsed_config_keep_their_words(open_page, repo):
