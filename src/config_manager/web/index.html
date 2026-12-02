@@ -3196,7 +3196,11 @@ function diffRow(row, fromTestid, toTestid, separator) {
 }
 
 function openDiffView(detail) {
-  const back = element("button", { type: "button", "data-testid": "diff-back", text: "返回欄位表" });
+  // raw 的區塊沒有欄位表（#461）：按下回到的是寫著「沒有欄位表」的那一塊。
+  const back = element("button", {
+    type: "button", "data-testid": "diff-back",
+    text: detail.format === "raw" ? "返回這份 config" : "返回欄位表",
+  });
   back.addEventListener("click", () => openPanel(detail.uid));
   const view = element("section", { class: "panel", "data-testid": `diff-${detail.uid}` }, [
     element("div", { class: "panel-head" }, [
@@ -3258,6 +3262,8 @@ const RESOLVE_OPTIONS = [
   {
     action: "adopt", label: "將目標現況納入來源", testid: "resolve-adopt",
     why: "現場改動是有效的調整：走完整驗證後成為來源、記一筆採納紀錄；含非法值會被拒。",
+    // raw 不經任何檢查（§3.4）：不說會驗證、會拒，免得像有在把關（#461）。
+    rawWhy: "這份是 raw：不經任何檢查，確認後整份目標內容成為來源、記一筆採納紀錄。",
     // F13（10/31 定案 D1）：採納會改設定庫的來源，和覆蓋、先納入一樣先確認——內文說會改什麼、
     // 這份有沒有草稿；項目逐項列「來源 → 現況」（和差異檢視同一套比對）。
     confirm: (detail) => adoptConfirmation(detail),
@@ -3265,14 +3271,22 @@ const RESOLVE_OPTIONS = [
   {
     action: "adopt_draft", label: "先納入、待修正", testid: "resolve-adopt-draft",
     why: "現場改動含非法值但不該丟：載入草稿供修正，進版前須改正；來源與目標都先不動。",
-    confirm: [
+    // raw 沒有非法值、不會解析不了，區塊沒有欄位表也沒有只捨棄這一份的按鈕（#461）：只說做得到的——
+    // 工具列的捨棄變更（清全部草稿）與進版。
+    rawWhy: "這份是 raw：不檢查內容，整份載入草稿；頁面上改不了，只能進版或捨棄全部草稿；來源與目標都先不動。",
+    confirm: (detail) => (detail.format === "raw" ? [
+      "先納入、待修正？",
+      "目標現況會整份載入為這份 config 的草稿（覆蓋既有草稿）。這份是 raw：不檢查內容，草稿在頁面上改不了；"
+        + "不要了只能按工具列的「捨棄變更」（會清掉全部草稿），要收進來源按工具列的「進版」。來源與目標都先不動。",
+      "先納入",
+    ] : [
       "先納入、待修正？",
       "目標現況會載入為這份 config 的草稿（覆蓋既有草稿），非法值以警告標示，進版前須改正。"
         // 解析不了的內容讀不出參數、修不了，後端不載入、會說原因（#459）。
         + "內容解析不了的（語法壞掉；yaml、toml、ini 有重複的 key）不會載入，會說原因。"
         + "來源與目標都先不動；不要了可以捨棄這份草稿。",
       "先納入",
-    ],
+    ]),
   },
 ];
 
@@ -3282,7 +3296,8 @@ function resolveActions(detail, view) {
   const options = RESOLVE_OPTIONS.map((option) => {
     const button = element("button", { type: "button", "data-testid": option.testid, text: option.label });
     button.addEventListener("click", () => resolveDrift(detail, option, view, error, button));
-    return element("div", { class: "resolve-option" }, [button, element("span", { class: "why", text: option.why })]);
+    const why = detail.format === "raw" && option.rawWhy ? option.rawWhy : option.why;
+    return element("div", { class: "resolve-option" }, [button, element("span", { class: "why", text: why })]);
   });
   return element("div", {}, [error, element("div", { class: "resolve-actions editing-only" }, options)]);
 }
@@ -3341,7 +3356,7 @@ async function resolveDrift(detail, option, view, errorEl, button) {
       if (option.action === "adopt_draft") {
         applyDraftsView(payload);
         // 來源與目標都沒動，狀態本來就仍是偏離，不必重掃；等欄位表換上，finally 才放開處置按鈕
-        await openPanel(detail.uid, adoptDraftNotice(payload.warnings));
+        await openPanel(detail.uid, adoptDraftNotice(payload.warnings, detail.format === "raw"));
         return;
       }
       promoteDoneEl.textContent = (option.action === "overwrite"
@@ -3362,14 +3377,18 @@ async function resolveDrift(detail, option, view, errorEl, button) {
   });
 }
 
-function adoptDraftNotice(warnings) {
+// raw 不檢查內容、區塊沒有「儲存」（#461）：不說「沒有發現問題」，只說做得到的——工具列的捨棄變更與進版。
+function adoptDraftNotice(warnings, raw = false) {
   const notice = element("div", {
     class: warnings.length ? "notice error" : "notice", "data-testid": "adopt-draft-notice",
   }, [
     element("strong", {
       text: warnings.length
         ? `目標現況已載入為草稿，含 ${warnings.length} 個問題——進版前須改正（整批進版會被擋）。`
-        : "目標現況已載入為草稿，沒有發現問題；儲存或進版即可。",
+        : raw
+          ? "目標現況已整份載入為草稿（raw 不檢查內容）。頁面上改不了：不要了只能按工具列的「捨棄變更」"
+            + "（會清掉全部草稿），要收進來源按工具列的「進版」。"
+          : "目標現況已載入為草稿，沒有發現問題；儲存或進版即可。",
     }),
   ]);
   if (warnings.length) {
