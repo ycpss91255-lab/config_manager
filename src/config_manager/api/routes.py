@@ -25,7 +25,12 @@ from config_manager.api.host_name import register_host_name
 from config_manager.api.checks import checks_for
 from config_manager.api.drafts import register_drafts
 from config_manager.api.drift import register_drift
-from config_manager.api.history import register_history, require_entry, source_unreadable
+from config_manager.api.history import (
+    leaf_types,
+    register_history,
+    require_entry,
+    source_unreadable,
+)
 from config_manager.api.left_behind import register_left_behind
 from config_manager.api.schema import register_schema, schema_view
 from config_manager.api.browser import ticket_of
@@ -492,6 +497,12 @@ def _config_detail(
     另回 `target_values`（target 磁碟現況解析後的值樹，#30）：差異檢視據此把來源與現況以參數為
     單位並排；target 不存在→null；讀不到／不是 UTF-8／解析不了→null 並在 `target_error` 說原因
     （現況壞掉是要呈現的事實、不是 500）。
+    另回比對用的三種型別（#469），都從各自的內容推斷、**不套人工指定**（人工指定只蓋欄位表用的
+    `types`）：`leaf_types`（來源每個值各自的型別，鍵是頁面列的實際路徑、清單元素不合併，同歷史
+    一版）、`target_types`（目標的合併型別，和 `types` 同一個推斷，只拿來決定往下走的結構）、
+    `target_leaf_types`（目標每個值各自的型別）。差異檢視、納入確認框、退版看現況據此比——頁面拿到
+    JSON 之後分不出 `1.0` 和 `1`，型別只能由後端給。沒有可推斷的目標（不存在、讀不到、解析不了、
+    `raw`）→兩種目標型別是空表；`raw` 的 `leaf_types` 也是空表。
     另回 `constraints`（欄位路徑→schema 的範圍／步進／列舉選項／字串長度／說明，#40、F6）：
     欄位表據此設輸入框；
     `manual_types`（欄位路徑→人工指定的型別，#285）：`types` 裡那幾個欄位已蓋成指定的型別；
@@ -515,16 +526,19 @@ def _config_detail(
         "manual_types": {},
         "schema_error": None,
         "types": {},
+        "leaf_types": {},
         "values": None,
         "draft_values": None,
         "draft_overrides": {},
         "draft_warnings": [],
         "target_values": None,
         "target_error": None,
+        "target_types": {},
+        "target_leaf_types": {},
     }
     if entry.format == "raw":
         return detail
-    detail["target_values"], detail["target_error"] = _target_values(entry)
+    detail.update(_target_view(entry))
     detail.update(schema_view(repo, entry))
     manual = cast(dict[str, str], detail["manual_types"])
     try:
@@ -532,6 +546,8 @@ def _config_detail(
         inferred = infer_types(data)
         # 人工指定優先於推斷（#285）；指定過、但這份內容已經沒有的欄位不憑空多出一列。
         detail["types"] = {**inferred, **{p: t for p, t in manual.items() if p in inferred}}
+        # 比對用的不套人工指定（#469）：比的是兩份內容本身，和歷史一版同一套（F10）。
+        detail["leaf_types"] = leaf_types(data)
         detail["values"] = data
         draft = stage_box["stage"].drafts.get(uid)
         if draft is not None:
@@ -554,19 +570,38 @@ def _config_detail(
     return detail
 
 
-def _target_values(entry: FileEntry) -> tuple[object, str | None]:
-    """target 現況的值樹；不存在→(None, None)；讀不到／解析不了→(None, 原因)。
+def _target_view(entry: FileEntry) -> dict[str, object]:
+    """target 現況的 `target_values`（值樹）、`target_error`、`target_types`（合併型別）與
+    `target_leaf_types`（每個值各自的型別，#469）。型別照目標自己的內容推斷、不套人工指定。
+    不存在→值 null、型別空表；讀不到／解析不了→值 null、型別空表、`target_error` 說原因。
 
     不走白名單：target 是清單檔裡的絕對路徑，比對與寫出都不靠白名單（§7.9、scan 亦然）——
     白名單管的是納管與瀏覽可以碰哪些目錄，不是已納管目標在哪。
     """
+    view: dict[str, object] = {
+        "target_values": None,
+        "target_error": None,
+        "target_types": {},
+        "target_leaf_types": {},
+    }
     try:
         content = read_target(entry.target)  # 守門的讀取（F14）：不卡、不跟連結、有上限
         if content is None:
-            return None, None
-        return values(parse(content.decode("utf-8"), entry.format)), None
+            return view
+        data = values(parse(content.decode("utf-8"), entry.format))
     except (TargetReadError, OSError, UnicodeDecodeError, SyntaxParse, RecursionError) as error:
-        return None, f"目標現況讀不到或解析不了：{error}"
+        view["target_error"] = f"目標現況讀不到或解析不了：{error}"
+        return view
+    try:
+        types, each = infer_types(data), leaf_types(data)
+    except RecursionError:
+        # 推斷也會遞迴（同 inspect）：解析得過、巢狀深到推斷爆掉時照實說巢狀太深，不說成解析不了。
+        view["target_error"] = (
+            "目標現況巢狀太深，無法分析它的型別。下一步：確認它不是刻意構造的深層巢狀"
+        )
+        return view
+    view.update(target_values=data, target_types=types, target_leaf_types=each)
+    return view
 
 
 def _add_allowed_root(

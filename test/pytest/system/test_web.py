@@ -6764,6 +6764,329 @@ def test_a_list_inside_a_config_keeps_its_element_paths_in_the_diff_view(open_pa
     assert page.locator(_diff_row("w[1]") + "[data-change='changed']").count() == 1
 
 
+# ── W5：差異檢視、納入確認框、退版看現況照後端給的每個值各自的型別比（#469）─────────────────
+# 三處拿來源和目標現況比時，兩邊的型別都由後端從各自的內容推斷（單筆內容的 leaf_types、
+# target_types、target_leaf_types），不由頁面從 JSON 值猜、也不套人工指定；仍只比顯示出來的字。
+# 修之前目標那一邊是頁面猜的（清單取最後一個元素的型別、1.0 讀進來就是 1），來源那一邊又套人工
+# 指定：混合型別的清單讓比對丟例外或列錯，兩邊都是 1.0 卻顯示 1.0｜1。前 18 則修之前紅，紅在斷言：
+# 等的都是修之前也會出現的元素（差異檢視或 panel-diff-error、確認框或 history-revert-error），差異列
+# 用計數與 all_inner_texts 讀、不等。最後 5 則是護欄（修之前就綠）：真的 1 ↔ 1.0 要看得出來，
+# 仍只比字。
+
+_SHOWN_DIFF_ERROR = "[data-testid='panel-diff-error']:not([hidden])"
+_REVERT_ERROR = "[data-testid='history-revert-error']"
+_W_NOT_SAME = f"{_DIFF} [data-testid^='diff-row-w'][data-change]:not([data-change='same'])"
+
+
+def _diff_or_error(page):
+    """打開區塊、按「檢視差異」，等差異檢視或 panel-diff-error 其中一個出現——修之前比對丟例外時
+    差異檢視不會出現，只等它會等到逾時。"""
+    _open_panel(page)
+    page.click("[data-testid='panel-diff']")
+    page.wait_for_selector(f"{_DIFF}, {_SHOWN_DIFF_ERROR}")
+    return page
+
+
+def _revert_or_error(page) -> tuple:
+    """選「納入管理」那一版、按「退回此版本」，等確認框或 history-revert-error 其中一個出現——
+    修之前比對丟例外時確認框不會開。回（開著的確認框數, history-revert-error 數, 確認框的內容），
+    確認框開著就取消。"""
+    _select_first_version(page)
+    page.click("[data-testid='history-revert']")
+    page.wait_for_selector(f"{_OPEN_CONFIRM}, {_REVERT_ERROR}")
+    opened = page.locator(_OPEN_CONFIRM).count()
+    asked = _revert_confirmation(page)
+    if opened:
+        page.click("[data-testid='confirm-cancel']")
+    return opened, page.locator(_REVERT_ERROR).count(), asked
+
+
+def _manual_double(api, browse_root, contents: list) -> dict:
+    """依序寫進歷史之後，把 height 人工指定成 double（比照只改人工指定的那則 W4 規格）。"""
+    entry = _history_via_api(api, browse_root, contents)
+    specify = {"path": "height", "type": "float"}
+    _api_json(api, "POST", f"/api/configs/{entry['uid']}/types", specify)
+    return entry
+
+
+def _height_in_the_diff(page, uid: str) -> str:
+    """不是 _PARAM_UID 的那一份：雙擊樹上那筆、等區塊，再開差異檢視；回 height 那一列的選取器。"""
+    page.wait_for_selector("[data-testid='config-tree']", state="visible")
+    page.dblclick(f"[data-testid='tree-item-{uid}']")
+    page.wait_for_selector(f"[data-testid='panel-{uid}']", state="visible")
+    _diff_of(page, uid)
+    return f"[data-testid='diff-{uid}'] [data-testid='diff-row-height']"
+
+
+def test_the_diff_view_opens_when_a_list_ends_with_a_list(open_page, repo):
+    _drift_in_root(repo, "count: 3\nw: [1, [3]]\n", "count: 9\nw: [1, [2]]\n")
+    page = _diff_or_error(open_page())
+
+    row = _diff_row("w[1]")
+    assert (
+        page.locator(_DIFF).count(),
+        page.locator(_SHOWN_DIFF_ERROR).count(),
+        page.locator(row + "[data-change='changed']").count(),
+        _diff_values(page, "source", row),
+        _diff_values(page, "target", row),
+    ) == (1, 0, 1, ["[3]"], ["[2]"])
+
+
+def test_reverting_a_config_whose_list_ends_with_a_list_opens_the_confirmation_in_sync(
+    open_page, browse_root, api
+):
+    # 第二版只改 count（_history_via_api 只寫「鍵: 整數」），w 照舊；目標與來源一致。
+    entry = _history_via_api(api, browse_root, ["count: 1\nw: [1, [2]]\n", "count: 2\n"])
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    opened, failed, asked = _revert_or_error(page)
+
+    assert (opened, failed, asked["warning_visible"]) == (1, 0, False)
+
+
+def test_reverting_a_config_whose_list_ends_with_a_list_warns_about_the_change_on_the_machine(
+    open_page, browse_root, api
+):
+    entry = _history_via_api(api, browse_root, ["count: 1\nw: [1, [2]]\n", "count: 2\n"])
+    pathlib.Path(entry["target"]).write_text("count: 2\nw: [1, [3]]\n", encoding="utf-8")
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    opened, failed, asked = _revert_or_error(page)
+
+    assert (opened, failed, "有 1 個參數的現場修改" in asked["warning"]) == (1, 0, True)
+
+
+def test_the_diff_view_lays_out_the_target_by_its_own_structure(open_page, repo):
+    # 擋的是右邊照來源的 types 往下走的寫法：那樣目標 w[0] 的 2 會被當成清單。
+    _drift_in_root(repo, "count: 3\nw: [[1], [2]]\n", "count: 3\nw: [2, [2]]\n")
+    page = _diff_or_error(open_page())
+
+    assert (
+        page.locator(_DIFF).count(),
+        page.locator(_SHOWN_DIFF_ERROR).count(),
+        _diff_values(page, "target", _diff_row("w[0]")),
+    ) == (1, 0, ["2"])
+
+
+def test_an_unchanged_list_ending_with_an_object_is_not_listed_as_changed(open_page, repo):
+    _drift_in_root(repo, "count: 3\nw: [1, {a: 1}]\n", "count: 9\nw: [1, {a: 1}]\n")
+    page = _open_diff(open_page())
+    seen = (
+        "1 個參數不同" in _said_in_the_diff(page, "diff-summary"),
+        page.locator(_W_NOT_SAME).count(),
+    )
+
+    _asked(page, "resolve-adopt")
+
+    assert (*seen, len(_confirm_items(page))) == (True, 0, 1)
+
+
+def test_an_unchanged_list_starting_with_a_falsy_value_is_not_listed_as_changed(open_page, repo):
+    _drift_in_root(repo, "count: 3\nw: [0, [2]]\n", "count: 9\nw: [0, [2]]\n")
+    page = _open_diff(open_page())
+
+    assert (
+        page.locator(_W_NOT_SAME).count(),
+        page.locator(_diff_row("w[0]") + "[data-change='same']").count(),
+        page.locator(_diff_row("w[1]") + "[data-change='same']").count(),
+    ) == (0, 1, 1)
+
+
+def test_a_decimal_written_like_an_integer_is_the_same_on_both_sides(open_page, repo):
+    _drift_in_root(repo, "count: 3\nspeed: 1.0\n", "count: 9\nspeed: 1.0\n")
+    page = _open_diff(open_page())
+    seen = (
+        page.locator(_diff_row("speed") + "[data-change='same']").count(),
+        "1 個參數不同" in _said_in_the_diff(page, "diff-summary"),
+    )
+
+    _asked(page, "resolve-adopt")
+
+    assert (*seen, _confirm_items(page)) == (1, True, ["count：來源 3 → 現況 9"])
+
+
+def test_revert_confirmation_has_no_drift_warning_for_a_decimal_written_like_an_integer(
+    open_page, browse_root, api
+):
+    entry = _history_via_api(api, browse_root, ["count: 1\nspeed: 1.0\n", "count: 2\n"])
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    asked = _open_first_version_revert(page)
+    page.click("[data-testid='confirm-cancel']")
+
+    said = (asked["warning_visible"], "現場修改" in (asked["warning"] or ""))
+    assert said == (False, False)
+
+
+def test_a_list_element_written_like_an_integer_decimal_is_the_same_on_both_sides(
+    open_page, repo
+):
+    _drift_in_root(repo, "count: 3\nw: [0.5, 1.0]\n", "count: 9\nw: [0.5, 1.0]\n")
+    page = _open_diff(open_page())
+
+    assert page.locator(_diff_row("w[1]") + "[data-change='same']").count() == 1
+
+
+def test_an_integer_in_a_list_with_decimals_is_the_same_on_both_sides(open_page, repo):
+    _drift_in_root(repo, "count: 3\nw: [0.5, 2]\n", "count: 9\nw: [0.5, 2]\n")
+    page = _open_diff(open_page())
+
+    assert page.locator(_diff_row("w[1]") + "[data-change='same']").count() == 1
+
+
+def test_an_untouched_list_element_is_not_listed_when_another_changes(open_page, repo):
+    # 擋的是只把頁面猜的型別換成目標的合併型別、或兩邊都用合併型別顯示的修法：w[] 合併成 double，
+    # 沒動的 w[0] 會變成 1｜1.0。
+    _drift_in_root(repo, "count: 3\nw: [1, 2]\n", "count: 3\nw: [1, 2.5]\n")
+    page = _open_diff(open_page())
+    untouched = page.locator(_diff_row("w[0]") + "[data-change='same']").count()
+
+    _asked(page, "resolve-adopt")
+
+    assert (untouched, _confirm_items(page)) == (1, ["w[1]：來源 2 → 現況 2.5"])
+
+
+def test_revert_confirmation_counts_only_the_list_element_changed_on_the_machine(
+    open_page, browse_root, api
+):
+    entry = _history_via_api(api, browse_root, ["count: 1\nw: [1, 2]\n", "count: 2\n"])
+    pathlib.Path(entry["target"]).write_text("count: 2\nw: [1, 2.5]\n", encoding="utf-8")
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    asked = _open_first_version_revert(page)
+    page.click("[data-testid='confirm-cancel']")
+
+    assert "有 1 個參數的現場修改" in asked["warning"]
+
+
+def test_an_integer_turned_decimal_on_the_machine_is_a_change_in_the_diff_view(open_page, repo):
+    _drift_in_root(repo, "count: 3\nspeed: 1\n", "count: 3\nspeed: 1.0\n")
+    page = _open_diff(open_page())
+
+    assert page.locator(_diff_row("speed") + "[data-change='changed']").count() == 1
+
+
+def test_a_list_element_turned_decimal_on_the_machine_is_a_change_in_the_diff_view(
+    open_page, repo
+):
+    _drift_in_root(repo, "count: 3\nw: [1, 2]\n", "count: 3\nw: [1, 2.0]\n")
+    page = _open_diff(open_page())
+
+    assert page.locator(_diff_row("w[1]") + "[data-change='changed']").count() == 1
+
+
+def test_a_manual_double_is_not_a_difference_when_both_sides_hold_the_same_integer(
+    open_page, browse_root, api
+):
+    entry = _manual_double(api, browse_root, ["count: 3\nheight: 720\n"])
+    pathlib.Path(entry["target"]).write_text("count: 9\nheight: 720\n", encoding="utf-8")
+    page = open_page(identity=_REMEMBERED)
+    row = _height_in_the_diff(page, entry["uid"])
+
+    assert (
+        page.locator(row + "[data-change='same']").count(),
+        _diff_values(page, "source", row),
+        _diff_values(page, "target", row),
+    ) == (1, ["720"], ["720"])
+
+
+def test_a_manual_double_shows_which_side_turned_decimal(open_page, browse_root, api):
+    entry = _manual_double(api, browse_root, ["count: 3\nheight: 720\n"])
+    pathlib.Path(entry["target"]).write_text("count: 9\nheight: 720.0\n", encoding="utf-8")
+    page = open_page(identity=_REMEMBERED)
+    row = _height_in_the_diff(page, entry["uid"])
+
+    assert (
+        page.locator(row + "[data-change='changed']").count(),
+        _diff_values(page, "source", row),
+        _diff_values(page, "target", row),
+    ) == (1, ["720"], ["720.0"])
+
+
+def test_revert_confirmation_has_no_drift_warning_for_a_manual_double_in_sync(
+    open_page, browse_root, api
+):
+    entry = _manual_double(api, browse_root, ["count: 3\nheight: 720\n", "count: 4\n"])
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    asked = _open_first_version_revert(page)
+    page.click("[data-testid='confirm-cancel']")
+
+    assert asked["warning_visible"] is False
+
+
+def test_the_diff_view_of_a_top_level_list_compares_each_element_by_its_own_type(
+    open_page, repo
+):
+    _drift_in_root(repo, "- 0.5\n- 1.0\n- 3\n", "- 0.5\n- 1.0\n- 4\n")
+    page = _open_diff(open_page())
+
+    last = _diff_row("[2]")
+    assert (
+        page.locator(_diff_row("[1]") + "[data-change='same']").count(),
+        _diff_values(page, "source", last),
+        _diff_values(page, "target", last),
+    ) == (1, ["3"], ["4"])
+
+
+def test_a_decimal_turned_integer_on_the_machine_is_still_a_change(open_page, repo):
+    # 護欄：真的 1.0 → 1 要看得出來（§7.5.2）；擋的是借來源的型別表顯示目標的修法。
+    _drift_in_root(repo, "count: 3\nspeed: 1.0\n", "count: 3\nspeed: 1\n")
+    page = _open_diff(open_page())
+
+    row = _diff_row("speed")
+    assert (
+        page.locator(row + "[data-change='changed']").count(),
+        _diff_values(page, "source", row),
+        _diff_values(page, "target", row),
+    ) == (1, ["1.0"], ["1"])
+
+
+def test_a_list_element_turned_integer_on_the_machine_is_still_a_change(open_page, repo):
+    # 護欄：擋的是兩邊都用合併型別顯示的修法（w[] 是 double，兩邊都會顯示 1.0）。
+    _drift_in_root(repo, "count: 3\nw: [0.5, 1.0]\n", "count: 3\nw: [0.5, 1]\n")
+    page = _open_diff(open_page())
+
+    row = _diff_row("w[1]")
+    assert (
+        page.locator(row + "[data-change='changed']").count(),
+        _diff_values(page, "source", row),
+        _diff_values(page, "target", row),
+    ) == (1, ["1.0"], ["1"])
+
+
+def test_turning_one_list_element_decimal_leaves_the_other_the_same(open_page, repo):
+    # 護欄：照合併型別顯示的話，沒動的 w[0] 會變成 1｜1.0 的假差異。
+    _drift_in_root(repo, "count: 3\nw: [1, 2]\n", "count: 3\nw: [1, 2.0]\n")
+    page = _open_diff(open_page())
+
+    assert page.locator(_diff_row("w[0]") + "[data-change='same']").count() == 1
+
+
+def test_the_diff_view_still_compares_only_the_shown_text(open_page, repo):
+    # 護欄：W5 只比顯示出來的字（5 與 "5" 相同、不標型別）；擋的是沿用 W4 也比型別的寫法。
+    _drift(repo, "count: 5\n", 'count: "5"\n')
+    page = _open_diff(open_page())
+
+    row = _diff_row("count")
+    assert (
+        page.locator(row + "[data-change='same']").count(),
+        _diff_values(page, "source", row),
+        _diff_values(page, "target", row),
+    ) == (1, ["5"], ["5"])
+
+
+def test_revert_confirmation_still_compares_only_the_shown_text(open_page, browse_root, api):
+    entry = _history_via_api(api, browse_root, ["count: 1\n", "count: 5\n"])
+    pathlib.Path(entry["target"]).write_text('count: "5"\n', encoding="utf-8")
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    asked = _open_first_version_revert(page)
+    page.click("[data-testid='confirm-cancel']")
+
+    assert asked["warning_visible"] is False
+
+
 # ── 處置與進版後回到的欄位表跟著回到一致（人工驗收 U27、U28 的回歸，F12）────────────
 # 成功之後頁面同時要清單（樹）與這一份的內容（回到的欄位表）。欄位表標頭的狀態與偏離橫幅讀的是
 # 清單；清單比內容晚回來時，欄位表照舊的清單畫成「偏離」，之後樹重畫也帶不到它。驗收環境份數多、

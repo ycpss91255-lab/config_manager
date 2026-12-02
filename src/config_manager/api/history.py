@@ -160,14 +160,15 @@ def _parsed(text: str, entry: FileEntry) -> object:
 
 def _typed(data: object) -> dict[str, object]:
     """一版內容給頁面比較用的三樣：推斷的型別（欄位表的寫法）、值、每個值各自的型別。"""
-    return {"types": infer_types(data), "values": data, "leaf_types": _leaf_types(data)}
+    return {"types": infer_types(data), "values": data, "leaf_types": leaf_types(data)}
 
 
-def _leaf_types(data: object) -> dict[str, str]:
+def leaf_types(data: object) -> dict[str, str]:
     r"""每個值各自的型別，鍵是頁面列的實際路徑：key 裡的 `.` 跳脫成 `\.`、清單元素是 `[索引]`。
 
     型別名稱沿用 `infer_types`（一次只問一個值），所以和欄位表的說法一致；不同的只是清單元素
-    不合併——`[1, 2.5]` 的第 0 格是 int、第 1 格是 float（F10）。
+    不合併——`[1, 2.5]` 的第 0 格是 int、第 1 格是 float（F10）。單筆內容也用它給來源與目標現況
+    比對（#469），規則只有這一份。
     """
     out: dict[str, str] = {}
 
