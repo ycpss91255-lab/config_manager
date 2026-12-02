@@ -3901,7 +3901,7 @@ def test_adopting_an_unparsable_target_does_not_point_to_the_draft_route(
 
 def test_adopting_a_json_target_with_a_duplicate_key_as_a_draft_still_loads_it(api, sources_root):
     # 護欄（修之前就綠）：json.loads 對重複 key 取後者、解析得過，先納入照舊載入；擋的只有
-    # 解析不了的。
+    # 解析不了的（來源頂層是物件時；頂層不是物件的另見 #465 那一節）。
     _clear_drafts(api)
     entry = _onboard_as(
         api, sources_root, "adopt_draft_duplicate.json", b'{"count": 1}\n', "json"
@@ -6443,6 +6443,313 @@ def test_a_json_duplicate_key_is_still_adopted_under_warn(own_api, fresh_sources
         [change["kind"] for change in _history(own_api, entry["uid"], "adopt")],
         _get(own_api, f"/api/configs/{entry['uid']}")["values"],
     ) == (200, ["adopt"], {"a": 2})
+
+
+# ── T9：頂層不是物件的設定檔，先納入有錯不載入（#465）────────────────────────────────
+# 來源整份是一個陣列或單一值（yaml／json）時，區塊沒有欄位表、頁面上改不了：目標有第 1、2 層的 error
+# 就不載入草稿（看的是來源，不是目標）；帶 `rule` 的照載（第 3 層只警告）。被拒與進版被擋時的下一步
+# 只寫介面裡做得到的（以來源覆蓋目標、只捨棄這一份），不叫人去儲存、填理由。後面幾則護欄：頂層是
+# 物件的字、後端的 `problems`、解析不了時的訊息照舊。改清單檔、schema、規則或 .lintrc.toml 的幾則在
+# CM_SYSTEM_BASE_URL 有設時跳過（照既有寫法）。
+
+_LIST_SOURCE = b"- a\n- b\n"
+# 第 1 行結尾一個空白：預設 trailing_whitespace = "error"。
+_LIST_WITH_A_TRAILING_SPACE = b"- a \n- b\n"
+_ABSENT_FIELD_SUGGESTION = "請開發者修正規則檔，或補上這個欄位；要照樣儲存就填寫理由"
+
+
+def _adopted_as_a_draft(api, uid):
+    """按一次「先納入、待修正」，回 (狀態碼, 訊息, 草稿份數的增加)。修之前會載入一份，量完
+    就清掉。"""
+    before = _get(api, "/api/drafts")["count"]
+    code, said, _ = _resolved(api, uid, "adopt_draft")
+    added = _get(api, "/api/drafts")["count"] - before
+    _clear_drafts(api)
+    return code, said, added
+
+
+def _promoted(api):
+    """進版一次，回 (狀態碼, 訊息, 問題清單)；成功時訊息是空字串、清單是空的（不用 pytest.raises，
+    紅在斷言）。"""
+    try:
+        _post(api, "/api/promote", {})
+    except urllib.error.HTTPError as error:
+        detail = _detail(error)
+        if isinstance(detail, dict):
+            return error.code, str(detail.get("message", "")), list(detail.get("problems", []))
+        return error.code, str(detail), []
+    return 200, "", []
+
+
+def _list_breaking_a_rule(api, sources_root, repo, name):
+    """納管一份陣列、替它寫規則——規則用到的欄位陣列裡沒有（`_absent()` 那一種），目標改成沒有第 1 層
+    問題的 `- a`／`- c`（有 error 時納入回的是 422，不是 409）。"""
+    entry = _drifted(api, sources_root, name, _LIST_SOURCE, b"- a\n- c\n")
+    _write_rules(repo, entry["uid"], _LO_BELOW_HI)
+    return entry
+
+
+def test_adopting_a_top_level_list_with_an_error_as_a_draft_is_refused_and_nothing_changes(
+    api, sources_root
+):
+    # 422：訊息說出問題本身、這份在頁面上改不了，與介面裡做得到的下一步；草稿份數、來源與目標
+    # 都不變。
+    entry = _drifted(
+        api, sources_root, "nonobject_trailing.yaml", _LIST_SOURCE, _LIST_WITH_A_TRAILING_SPACE
+    )
+
+    code, said, added = _adopted_as_a_draft(api, entry["uid"])
+
+    assert (
+        code,
+        "結尾有多餘的空白" in said,
+        "改不了" in said,
+        "以來源覆蓋目標" in said,
+        added,
+        _get(api, f"/api/configs/{entry['uid']}")["values"],
+        pathlib.Path(entry["target"]).read_bytes(),
+    ) == (_UNPROCESSABLE, True, True, True, 0, ["a", "b"], _LIST_WITH_A_TRAILING_SPACE)
+
+
+def test_adopting_a_single_json_value_with_an_error_as_a_draft_is_refused(api, sources_root):
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, "nonobject_value.json", b"1\n", "json")
+    pathlib.Path(entry["target"]).write_bytes(b"1 \n")
+
+    code, _, added = _adopted_as_a_draft(api, entry["uid"])
+
+    assert (code, added) == (_UNPROCESSABLE, 0)
+
+
+def test_whether_adopting_as_a_draft_is_refused_follows_the_source(api, sources_root):
+    # 來源是陣列、目標是物件（行尾一個空白）：區塊畫不畫欄位表看的是來源，擋不擋也看來源。
+    entry = _drifted(api, sources_root, "nonobject_to_mapping.yaml", _LIST_SOURCE, b"a: 1 \n")
+
+    code, _, added = _adopted_as_a_draft(api, entry["uid"])
+
+    assert (code, added) == (_UNPROCESSABLE, 0)
+
+
+def test_adopting_a_top_level_list_that_breaks_its_schema_as_a_draft_is_refused(
+    api, sources_root, repo
+):
+    # 第 2 層：schema 要求元素是整數，目標沒有第 1 層的問題、只是不符 schema。「產生 schema」
+    # 對頂層不是物件的會拒（422），所以清單檔與 schema 檔直接寫進設定庫（前例：改清單檔再還原、
+    # 直接改寫 schema 檔），結束時還原。
+    if os.environ.get("CM_SYSTEM_BASE_URL"):
+        pytest.skip("需就地改 config-repo 裡的清單檔與 schema 檔")
+    entry = _drifted(api, sources_root, "nonobject_schema.yaml", b"- 1\n- 2\n", b"- a\n- b\n")
+    uid = entry["uid"]
+    root = pathlib.Path(repo)
+    listing = root / "config-list.toml"
+    original = listing.read_text(encoding="utf-8")
+    schema = root / ".schemas" / f"{uid}.json"
+    schema.parent.mkdir(exist_ok=True)
+    schema.write_text(json.dumps({"type": "array", "items": {"type": "integer"}}), encoding="utf-8")
+    pointed, found = re.subn(
+        rf'(\buid\s*=\s*"{uid}"\n)', rf'\1schema = ".schemas/{uid}.json"\n', original
+    )
+    try:
+        if found != 1:
+            pytest.fail(f"清單檔裡找不到 uid {uid} 那一筆，掛不上 schema")
+        listing.write_text(pointed, encoding="utf-8")
+        code, _, added = _adopted_as_a_draft(api, uid)
+    finally:
+        listing.write_text(original, encoding="utf-8")
+        schema.unlink(missing_ok=True)
+
+    assert (code, added) == (_UNPROCESSABLE, 0)
+
+
+def test_adopting_a_top_level_list_with_an_error_does_not_point_to_the_draft_route(
+    api, sources_root
+):
+    # 將目標現況納入來源：照舊 422；先納入對這種內容的 error 也擋，所以不再建議它。
+    entry = _drifted(
+        api, sources_root, "nonobject_adopt.yaml", _LIST_SOURCE, _LIST_WITH_A_TRAILING_SPACE
+    )
+
+    code, said, _ = _resolved(api, entry["uid"], "adopt")
+
+    assert (code, "先納入、待修正" in said) == (_UNPROCESSABLE, False)
+
+
+def test_adopting_a_top_level_list_that_breaks_a_rule_says_no_reason_can_be_given_on_the_page(
+    api, sources_root, repo
+):
+    # 409：這種區塊沒有理由欄，不說「在儲存時填寫略過的理由」。
+    if os.environ.get("CM_SYSTEM_BASE_URL"):
+        pytest.skip("需就地寫 config-repo 裡的規則檔")
+    entry = _list_breaking_a_rule(api, sources_root, repo, "nonobject_rule_adopt.yaml")
+
+    code, said, _ = _resolved(api, entry["uid"], "adopt")
+
+    assert (code, "儲存" in said, "填不了理由" in said) == (_CONFLICT, False, True)
+
+
+def test_promoting_a_top_level_list_held_back_by_a_rule_points_to_discarding_it_alone(
+    api, sources_root, repo
+):
+    # 帶 `rule` 的照載；進版被擋時，下一步不是「在儲存時填寫理由」，是只捨棄這一份。
+    if os.environ.get("CM_SYSTEM_BASE_URL"):
+        pytest.skip("需就地寫 config-repo 裡的規則檔")
+    entry = _list_breaking_a_rule(api, sources_root, repo, "nonobject_rule_promote.yaml")
+    _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt_draft"})
+
+    _, said, _ = _promoted(api)
+
+    _clear_drafts(api)
+    assert ("儲存" in said, "只捨棄這一份" in said) == (False, True)
+
+
+def test_promoting_a_top_level_list_with_an_error_points_to_discarding_it_alone(
+    api, sources_root, repo
+):
+    # 先納入時 .lintrc.toml 把尾隨空白降成警告（照載）；之後拿掉這個檔、預設又是 error，進版被擋在
+    # 第 1 層。這一份頁面上改不了，下一步不是「修正後再進版」。
+    if os.environ.get("CM_SYSTEM_BASE_URL"):
+        pytest.skip("需就地寫 config-repo 裡的 .lintrc.toml")
+    entry = _drifted(
+        api, sources_root, "nonobject_lintrc.yaml", _LIST_SOURCE, _LIST_WITH_A_TRAILING_SPACE
+    )
+    lintrc = pathlib.Path(repo) / ".lintrc.toml"
+    _write_lintrc(repo, '[yaml]\ntrailing_whitespace = "warn"\n')
+    try:
+        _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt_draft"})
+        lintrc.unlink()
+        _, said, _ = _promoted(api)
+    finally:
+        lintrc.unlink(missing_ok=True)
+        _clear_drafts(api)
+
+    assert ("修正後再進版" in said, "只捨棄這一份" in said) == (False, True)
+
+
+def test_adopting_a_json_duplicate_key_into_a_single_value_as_a_draft_is_refused(api, sources_root):
+    # json.loads 取後者、解析得過，但 duplicate_key 預設是 error：這種內容的 error 一樣不載入——
+    # 訊息是這一節那一種（問題本身＋頁面上改不了），不是 #459 的解析不了。
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, "nonobject_duplicate.json", b"1\n", "json")
+    pathlib.Path(entry["target"]).write_bytes(b'{"a": 1, "a": 2}\n')
+
+    code, _, added = _adopted_as_a_draft(api, entry["uid"])
+
+    assert (code, added) == (_UNPROCESSABLE, 0)
+
+
+def test_an_unparsable_target_gets_the_same_refusal_whatever_the_shape_of_the_source(
+    api, sources_root
+):
+    # 護欄（修之前就綠）：解析不了的照 #459 擋，訊息只有一種——不因來源是陣列換另一種說法。
+    refusals = []
+    for name, content in (
+        ("nonobject_unparsable_mapping.yaml", b"count: 1\n"),
+        ("nonobject_unparsable_list.yaml", _LIST_SOURCE),
+    ):
+        entry = _drifted(api, sources_root, name, content, b"- [a\n")
+        code, said, _ = _adopted_as_a_draft(api, entry["uid"])
+        refusals.append((code, said))
+
+    assert (refusals[0][0], refusals[1] == refusals[0]) == (_UNPROCESSABLE, True)
+
+
+def test_promoting_a_top_level_list_held_back_by_a_rule_is_refused(api, sources_root, repo):
+    # 護欄（修之前就綠）：帶 `rule` 的照載，但頁面上填不了理由，進版照舊被擋。
+    if os.environ.get("CM_SYSTEM_BASE_URL"):
+        pytest.skip("需就地寫 config-repo 裡的規則檔")
+    entry = _list_breaking_a_rule(api, sources_root, repo, "nonobject_rule_held.yaml")
+    _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt_draft"})
+
+    code, _, _ = _promoted(api)
+
+    _clear_drafts(api)
+    assert code == _UNPROCESSABLE
+
+
+def _label(api, uid):
+    detail = _get(api, f"/api/configs/{uid}")
+    return f"「{detail['name']}@{detail['hostname']}」（{uid}）"
+
+
+def _adopt_refused_for_a_rule(api, sources_root, repo):
+    _clear_drafts(api)
+    entry = _with_rules(api, sources_root, repo, "table_rule_adopt.yaml", _LO_BELOW_HI)
+    pathlib.Path(entry["target"]).write_bytes(b"lo: 9\nhi: 5\n")
+    _, said, problems = _resolved(api, entry["uid"], "adopt")
+    broken = problems[0]["message"] if problems else ""
+    return said, (
+        f"目標現況違反了規則 lo-below-hi（{broken}），不直接納入來源。"
+        "下一步：改走「先納入、待修正」把現況載入草稿，調整數值或在儲存時填寫略過的理由，再進版"
+    )
+
+
+def _promote_refused_for_an_error(api, sources_root, repo):
+    entry = _drifted(api, sources_root, "table_error_promote.yaml", b"count: 1\n", b"count: 7 \n")
+    lintrc = pathlib.Path(repo) / ".lintrc.toml"
+    _write_lintrc(repo, '[yaml]\ntrailing_whitespace = "warn"\n')
+    try:
+        _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt_draft"})
+        lintrc.unlink()
+        _, said, _ = _promoted(api)
+    finally:
+        lintrc.unlink(missing_ok=True)
+        _clear_drafts(api)
+    return said, (
+        f"{_label(api, entry['uid'])}第 1 行沒通過驗證：第 1 行結尾有多餘的空白，整批不進版。"
+        "下一步：刪掉行尾的空白或 Tab；修正後再進版"
+    )
+
+
+def _promote_refused_for_a_rule(api, sources_root, repo):
+    _clear_drafts(api)
+    entry = _with_rules(api, sources_root, repo, "table_rule_promote.yaml", _LO_BELOW_HI)
+    pathlib.Path(entry["target"]).write_bytes(b"lo: 9\nhi: 5\n")
+    _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt_draft"})
+    _, said, _ = _promoted(api)
+    _clear_drafts(api)
+    return said, (
+        f"{_label(api, entry['uid'])}違反了規則 lo-below-hi，而這份草稿沒有略過它的理由，"
+        "整批不進版。"
+        "下一步：開啟那份 config，調整數值或在儲存時填寫理由，再進版"
+    )
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        pytest.param(_adopt_refused_for_a_rule, id="adopt-rule"),
+        pytest.param(_promote_refused_for_an_error, id="promote-error"),
+        pytest.param(_promote_refused_for_a_rule, id="promote-rule"),
+    ],
+)
+def test_a_config_with_a_table_keeps_the_words_of_its_refusals(api, sources_root, repo, refused):
+    # 護欄（修之前就綠）：頂層是物件的 409 與進版被擋的兩句照舊（修正要求 8），字以 main 2e7275c
+    # 為準。
+    if os.environ.get("CM_SYSTEM_BASE_URL"):
+        pytest.skip("需就地寫 config-repo 裡的規則檔與 .lintrc.toml")
+
+    said, expected = refused(api, sources_root, repo)
+
+    assert said == expected
+
+
+@pytest.mark.parametrize("action", ["adopt", "promote"])
+def test_the_suggestions_for_a_top_level_list_stay_as_the_backend_wrote_them(
+    api, sources_root, repo, action
+):
+    # 護欄（修之前就綠）：帶 `rule` 的建議換成實話是頁面的事，後端的 `problems` 不變（`_absent()`
+    # 的字）。
+    if os.environ.get("CM_SYSTEM_BASE_URL"):
+        pytest.skip("需就地寫 config-repo 裡的規則檔")
+    entry = _list_breaking_a_rule(api, sources_root, repo, f"nonobject_rule_said_{action}.yaml")
+    if action == "adopt":
+        _, _, problems = _resolved(api, entry["uid"], "adopt")
+    else:
+        _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt_draft"})
+        _, _, problems = _promoted(api)
+        _clear_drafts(api)
+
+    assert [problem.get("suggestion") for problem in problems] == [_ABSENT_FIELD_SUGGESTION]
 
 
 # ── T9：整個清單替換（陣列編輯的後端，#46）────────────────────────────────────
