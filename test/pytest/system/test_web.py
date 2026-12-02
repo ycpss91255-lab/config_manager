@@ -5882,7 +5882,8 @@ def test_the_other_two_outlets_keep_their_words_for_an_unparsable_target(open_pa
 # raw 不經任何檢查，區塊沒有欄位表、沒有「儲存」，也沒有只捨棄這一份的按鈕：處置的字不能說會驗證、
 # 可以修正、可以儲存（§3.4「使用者看得到自己放棄了什麼，而不是以為有在把關」）。只看 `.why`：按鈕
 # 本身的字「先納入、待修正」就有「修正」。前四則修之前紅；後五則是護欄——raw 的草稿進得了版、只能從
-# 工具列捨棄（新字的依據），別的格式的字逐字不變。
+# 工具列捨棄（新字的依據），別的格式的字逐字不變。「別的格式」用的是頂層是物件的內容（`count: 3`）；
+# 最後兩則也當 #465 的新護欄：頂層是物件時，先納入的確認框與沒有問題時的提示逐字不變。
 
 _NOT_PROMISED = ("完整驗證", "非法值", "修正", "改正")
 
@@ -6015,6 +6016,371 @@ def test_adopting_a_parsed_config_without_problems_as_a_draft_keeps_its_notice(
     notice = _adopt_as_a_draft(page)
 
     assert notice == "目標現況已載入為草稿，沒有發現問題；儲存或進版即可。"
+
+
+# ── W5：頂層不是物件的先納入、只捨棄這一份（#465）────────────────────────────────
+# 來源整份是一個陣列或單一值（yaml／json）時，區塊沒有欄位表、頁面上改不了：先納入有錯不載入、
+# 在差異檢視說原因；載入之後的提示與兩個錯誤區不叫人「儲存」，說出改不了、進版會不會被擋、
+# 可以只捨棄這一份；按鈕說明、確認框、返回鈕不說做不到的事。沒有欄位表的區塊（這種內容與 raw）
+# 有草稿時，區塊裡有只捨棄這一份的「捨棄變更」。前面幾則修之前紅，紅在斷言（按鈕先數、兩種結局
+# 都等得到）；最後幾則是護欄——這種內容進得了版、頂層是物件的照舊。頂層是物件時先納入的確認框與
+# 沒有問題時的提示逐字不變，由上面 #461 的最後兩則看（同一個情境：`count: 3` → `count: 9`，
+# 逐字比 main 2e7275c 的字）。
+
+_LIST_SOURCE = "- a\n- b\n"
+_LIST_CLEAN = "- a\n- c\n"  # 沒有第 1 層的問題
+_PANEL_DISCARD = f"[data-testid='panel-{_PARAM_UID}'] [data-testid='panel-discard']"
+
+
+def _list_drift(repo, target_text: str, rules: str = ""):
+    """一份 yaml 陣列（uid mfz3k9q1，目標在白名單根 targets/ 底下）在介面外被改成 target_text；給了
+    rules 就替它寫規則檔。回目標路徑。"""
+    target = _drift_in_root(repo, _LIST_SOURCE, target_text)
+    if rules:
+        (repo / ".rules").mkdir(exist_ok=True)
+        (repo / ".rules" / f"{_PARAM_UID}.toml").write_text(rules, encoding="utf-8")
+    return target
+
+
+def _offered(page) -> tuple:
+    """區塊裡只捨棄這一份的「捨棄變更」：(個數, 看不看得到)。沒有就是 (0, False)，不等。"""
+    found = page.locator(_PANEL_DISCARD)
+    count = found.count()
+    return count, count == 1 and found.is_visible()
+
+
+def _discard_this_one_alone(page, api) -> tuple:
+    """按區塊裡的「捨棄變更」並確認，等它看不到（重開區塊沒有被等），回 (按之前的 `_offered`, 剩下
+    的草稿 uid)。沒有按鈕就不按——紅在斷言，不是等到逾時。"""
+    offered = _offered(page)
+    if offered[0]:
+        page.click(_PANEL_DISCARD)
+        page.wait_for_selector(_OPEN_CONFIRM)
+        page.click("[data-testid='confirm-ok']")
+        page.wait_for_selector(_PANEL_DISCARD, state="hidden")
+    return offered, [draft["uid"] for draft in _api_json(api, "GET", "/api/drafts")["drafts"]]
+
+
+def _adopt_the_first_of_two(page) -> None:
+    """兩份（a 偏離、b 一致）：b 經頁面存成草稿，a 打開差異檢視先納入。"""
+    _save_draft_for(page, _SECOND_UID, "count", "4")
+    page.dblclick(f"[data-testid='tree-item-{_PARAM_UID}']")
+    page.click(f"[data-testid='panel-{_PARAM_UID}'] [data-testid='panel-diff']")
+    page.wait_for_selector(_DIFF, state="visible")
+    _adopt_as_a_draft(page)
+
+
+def test_adopting_a_top_level_list_with_an_error_as_a_draft_says_why_in_the_diff_view(
+    open_page, repo
+):
+    _list_drift(repo, "- a \n- b\n")  # 第 1 行結尾一個空白
+    page = _open_diff(open_page())
+
+    page.click("[data-testid='resolve-adopt-draft']")
+    page.wait_for_selector(_OPEN_CONFIRM)
+    page.click("[data-testid='confirm-ok']")
+    # 修之前出現的是先納入的提示；兩種結局都等得到，紅在斷言、不是逾時。
+    page.wait_for_selector(
+        "[data-testid='resolve-error']:visible, [data-testid='adopt-draft-notice']"
+    )
+
+    shown = page.locator("[data-testid='resolve-error']:visible")
+    said = shown.inner_text() if shown.count() else ""
+    assert (
+        "結尾有多餘的空白" in said,
+        "改不了" in said,
+        page.locator(_draft_dot(_PARAM_UID)).count(),
+    ) == (True, True, 0)
+
+
+def test_adopting_a_clean_top_level_list_as_a_draft_does_not_ask_for_saving(open_page, repo):
+    _list_drift(repo, _LIST_CLEAN)
+    page = _open_diff(open_page())
+
+    notice = _adopt_as_a_draft(page)
+
+    assert (
+        "儲存" in notice,
+        "頁面上改不了" in notice,
+        "進版不會被擋" in notice,
+        "只捨棄這一份" in notice,
+    ) == (False, True, True, True)
+
+
+def test_adopting_a_top_level_list_with_only_warnings_does_not_say_promotion_is_blocked(
+    open_page, repo
+):
+    # `1.10` 是不帶 `rule` 的警告，進版不擋；後端那一條的字照舊列出。
+    _list_drift(repo, "- 1.10\n- b\n")
+    page = _open_diff(open_page())
+
+    notice = _adopt_as_a_draft(page)
+
+    assert (
+        "整批進版會被擋" in notice,
+        "頁面上改不了" in notice,
+        "進版不會被擋" in notice,
+        "只捨棄這一份" in notice,
+        "尾隨零的小數" in notice,
+    ) == (False, True, True, True, True)
+
+
+def test_adopting_a_top_level_list_that_breaks_a_rule_says_it_can_only_be_discarded(
+    open_page, repo
+):
+    # 規則用到的欄位陣列裡沒有（`_absent()` 那一種）：照載，但頁面上填不了理由、進版會被擋。
+    _list_drift(repo, _LIST_CLEAN, _LO_BELOW_HI)
+    page = _open_diff(open_page())
+
+    notice = _adopt_as_a_draft(page)
+
+    assert (
+        "儲存" in notice,
+        "頁面上改不了" in notice,
+        "填不了理由" in notice,
+        "擋住整批進版" in notice,
+        "只捨棄這一份" in notice,
+    ) == (False, True, True, True, True)
+
+
+def test_refusing_to_adopt_a_top_level_list_for_a_rule_does_not_ask_for_saving(open_page, repo):
+    _list_drift(repo, _LIST_CLEAN, _LO_BELOW_HI)
+    page = _open_diff(open_page())
+
+    _adopt_and_confirm(page)
+
+    page.wait_for_selector("[data-testid='resolve-error']", state="visible")
+    said = page.inner_text("[data-testid='resolve-error']")
+    assert ("儲存" in said, "lo-below-hi" in said) == (False, True)
+
+
+def _promote_a_list_breaking_a_rule(open_page, repo, close_first: bool) -> str:
+    """一份陣列違反規則、先納入（照載），再按工具列的「進版」（只有自己的草稿，不經確認框）→
+    `promote-error` 的字。`close_first` 時先把區塊關掉。"""
+    _list_drift(repo, _LIST_CLEAN, _LO_BELOW_HI)
+    page = _open_diff(open_page())
+    _adopt_as_a_draft(page)
+    if close_first:
+        page.click(f"[data-testid='panel-{_PARAM_UID}'] [data-testid='panel-close']")
+        page.wait_for_selector(f"[data-testid='panel-{_PARAM_UID}']", state="detached")
+    page.click("[data-testid='promote-all']")
+    page.wait_for_selector("[data-testid='promote-error']", state="visible")
+    return page.inner_text("[data-testid='promote-error']")
+
+
+def test_promoting_a_top_level_list_held_back_by_a_rule_does_not_ask_for_saving(open_page, repo):
+    said = _promote_a_list_breaking_a_rule(open_page, repo, close_first=False)
+
+    assert ("儲存" in said, "lo-below-hi" in said) == (False, True)
+
+
+def test_promoting_a_top_level_list_with_its_panel_closed_does_not_ask_for_saving(
+    open_page, repo
+):
+    said = _promote_a_list_breaking_a_rule(open_page, repo, close_first=True)
+
+    assert ("儲存" in said, "lo-below-hi" in said) == (False, True)
+
+
+def test_a_top_level_list_adopted_as_a_draft_can_be_discarded_alone(open_page, repo):
+    _list_drift(repo, _LIST_CLEAN)
+    page = _open_diff(open_page())
+
+    _adopt_as_a_draft(page)
+
+    assert _offered(page) == (1, True)
+
+
+def test_a_single_json_value_adopted_as_a_draft_can_be_discarded_alone(open_page, repo):
+    # 草稿的值是 0（假值）：有沒有草稿看草稿清單，不看 `draft_values`。
+    _listing_with(repo, "1", fmt="json")
+    (repo / "deployed" / "p.json").write_text("0", encoding="utf-8")
+    page = _open_diff(open_page())
+
+    _adopt_as_a_draft(page)
+
+    assert _offered(page) == (1, True)
+
+
+def test_the_discard_button_of_a_top_level_list_follows_the_drafts_after_a_reload(
+    open_page, repo
+):
+    # 開頁時草稿清單沒有被等：區塊可能比草稿清單先回來，按鈕要跟著草稿清單出現。
+    _list_drift(repo, _LIST_CLEAN)
+    page = _open_diff(open_page())
+    _adopt_as_a_draft(page)
+
+    page.reload()
+    page.wait_for_selector("[data-testid='config-tree']", state="visible")
+    page.dblclick(f"[data-testid='tree-item-{_PARAM_UID}']")
+    page.wait_for_selector(f"[data-testid='panel-{_PARAM_UID}']", state="visible")
+    page.wait_for_selector(_draft_dot(_PARAM_UID), state="visible")
+
+    assert _offered(page) == (1, True)
+
+
+def test_discarding_a_top_level_list_alone_leaves_the_other_draft(open_page, repo, api):
+    targets = _listing_many(repo, {"a": _LIST_SOURCE, "b": "count: 3\n"})
+    targets["a"].write_text(_LIST_CLEAN, encoding="utf-8")
+    page = _enter_identity(open_page())
+    _adopt_the_first_of_two(page)
+
+    offered, left = _discard_this_one_alone(page, api)
+
+    assert (offered, left) == ((1, True), [_SECOND_UID])
+
+
+def test_discarding_a_raw_config_alone_leaves_the_other_draft(open_page, repo, api):
+    # 只把第一份換成 raw（`_LIST_HEADER` 沒有 "yaml"，第一個出現的就是 a 那一筆）。
+    targets = _listing_many(repo, {"a": _RAW_SOURCE, "b": "count: 3\n"})
+    listing = repo / "config-list.toml"
+    listing.write_text(
+        listing.read_text(encoding="utf-8").replace('"yaml"', '"raw"', 1), encoding="utf-8"
+    )
+    targets["a"].write_text(_RAW_ON_SITE, encoding="utf-8")
+    page = _enter_identity(open_page())
+    page.dblclick(f"[data-testid='tree-item-{_PARAM_UID}']")
+    page.wait_for_selector(f"[data-testid='panel-unvalidated-{_PARAM_UID}']", state="visible")
+    _adopt_the_first_of_two(page)
+
+    offered, left = _discard_this_one_alone(page, api)
+
+    assert (offered, left) == ((1, True), [_SECOND_UID])
+
+
+def test_the_adopt_draft_outlet_of_a_top_level_list_says_it_cannot_be_fixed_on_the_page(
+    open_page, repo
+):
+    _list_drift(repo, _LIST_CLEAN)
+    page = _open_diff(open_page())
+
+    said = page.inner_text(_DIFF)
+
+    assert (
+        "含非法值但不該丟" in said,
+        "供修正" in said,
+        "進版前須改正" in said,
+        "改不了" in said,
+        "有錯不會載入" in said,
+    ) == (False, False, False, True, True)
+
+
+def test_the_adopt_draft_confirmation_of_a_top_level_list_drops_the_promise_of_fixing(
+    open_page, repo
+):
+    _list_drift(repo, _LIST_CLEAN)
+    page = _open_diff(open_page())
+
+    body = _asked(page, "resolve-adopt-draft")["body"]
+
+    assert (
+        "非法值以警告標示" in body,
+        "進版前須改正" in body,
+        "不要了可以捨棄這份草稿" in body,
+    ) == (False, False, True)
+
+
+def test_the_diff_view_of_a_top_level_list_does_not_go_back_to_a_table(open_page, repo):
+    _list_drift(repo, _LIST_CLEAN)
+    page = _open_diff(open_page())
+
+    back = page.locator(f"{_DIFF} [data-testid='diff-back']")
+
+    assert (back.count(), "欄位表" in "\n".join(back.all_inner_texts())) == (1, False)
+
+
+def test_the_adopt_draft_texts_of_a_raw_config_say_it_can_be_discarded_alone(open_page, repo):
+    # #461 寫的是不要了只能按工具列的「捨棄變更」（清全部）；區塊有了只捨棄這一份的按鈕，三處都
+    # 說得出。
+    page, _ = _open_raw_diff(open_page, repo)
+    why = _why(page, "resolve-adopt-draft")
+
+    body = _asked(page, "resolve-adopt-draft")["body"]
+    page.click("[data-testid='confirm-ok']")
+    page.wait_for_selector("[data-testid='adopt-draft-notice']", state="visible")
+    notice = page.inner_text("[data-testid='adopt-draft-notice']")
+
+    assert ["只捨棄這一份" in text for text in (why, body, notice)] == [True] * 3
+
+
+@pytest.mark.parametrize(
+    ("content", "fmt"),
+    [
+        pytest.param("whatever: [not parsed\n", "raw", id="raw"),
+        pytest.param(_LIST_SOURCE, "yaml", id="list"),
+        pytest.param("1", "json", id="value"),
+    ],
+)
+def test_a_config_without_a_table_and_without_a_draft_offers_no_discard(
+    open_page, repo, content, fmt
+):
+    _listing_with(repo, content, fmt=fmt)
+    page = _open_panel(open_page())
+    page.wait_for_selector("[data-testid='panel-unstructured']", state="visible")
+
+    assert not page.locator(_PANEL_DISCARD).is_visible()
+
+
+def _promote_adopted(page) -> None:
+    page.click("[data-testid='promote-all']")
+    # 只等橫幅出現會被畫面上的舊訊息滿足（見 4379 起的註解）：明確等「已進版」。
+    page.wait_for_selector("[data-testid='promote-done']:has-text('已進版')")
+
+
+def test_a_clean_top_level_list_adopted_as_a_draft_is_promoted_as_it_is(open_page, repo):
+    target = _list_drift(repo, _LIST_CLEAN)
+    page = _open_diff(open_page())
+    _adopt_as_a_draft(page)
+
+    _promote_adopted(page)
+
+    source = (repo / "files" / "a.yaml").read_text(encoding="utf-8")
+    assert (source, target.read_text(encoding="utf-8")) == (_LIST_CLEAN, _LIST_CLEAN)
+
+
+def test_a_top_level_list_with_only_warnings_adopted_as_a_draft_is_promoted(open_page, repo):
+    # 不帶 `rule` 的警告不擋進版——提示說「進版不會被擋」的依據。
+    _list_drift(repo, "- 1.10\n- b\n")
+    page = _open_diff(open_page())
+    _adopt_as_a_draft(page)
+
+    _promote_adopted(page)
+
+    assert (repo / "files" / "a.yaml").read_text(encoding="utf-8") == "- 1.10\n- b\n"
+
+
+def _a_table_breaking_a_comparison_rule(open_page, repo):
+    """頂層是物件、比較型規則（`lo` 大於 `hi`）：建議是「…填寫理由後儲存」。打開差異檢視。"""
+    _listing_with_rules(repo, "lo: 1\nhi: 5\n", _LO_BELOW_HI)
+    (repo / "targets" / "p.yaml").write_text("lo: 9\nhi: 5\n", encoding="utf-8")
+    return _open_diff(open_page())
+
+
+def test_a_draft_adopted_into_a_table_keeps_the_backend_suggestion_for_a_rule(open_page, repo):
+    page = _a_table_breaking_a_comparison_rule(open_page, repo)
+
+    notice = _adopt_as_a_draft(page)
+
+    assert "填寫理由後儲存" in notice
+
+
+def test_refusing_to_adopt_into_a_table_for_a_rule_keeps_the_backend_suggestion(open_page, repo):
+    page = _a_table_breaking_a_comparison_rule(open_page, repo)
+
+    _adopt_and_confirm(page)
+
+    page.wait_for_selector("[data-testid='resolve-error']", state="visible")
+    assert "填寫理由後儲存" in page.inner_text("[data-testid='resolve-error']")
+
+
+def test_promoting_a_table_held_back_by_a_rule_keeps_the_backend_suggestion(open_page, repo):
+    page = _a_table_breaking_a_comparison_rule(open_page, repo)
+    _adopt_as_a_draft(page)
+
+    page.click("[data-testid='promote-all']")
+
+    page.wait_for_selector("[data-testid='promote-error']", state="visible")
+    assert "填寫理由後儲存" in page.inner_text("[data-testid='promote-error']")
 
 
 # ── 處置與進版後回到的欄位表跟著回到一致（人工驗收 U27、U28 的回歸，F12）────────────
@@ -8490,6 +8856,36 @@ def test_the_help_page_keeps_the_existing_words_of_both_adopting_items(open_page
     draft = next((c for c in choices if c.startswith("先納入、待修正")), "")
     kept = (adopt.startswith(_ADOPT_ITEM_BEFORE), draft.startswith(_DRAFT_ITEM_BEFORE))
     assert kept == (True, True)
+
+
+# 說明頁「處置偏離」的先納入那一項：頂層不是物件的那一份依結果怎樣、raw 的草稿可以只捨棄這一份
+# （#465）。
+
+
+def test_the_help_page_says_what_adopting_a_top_level_list_as_a_draft_leads_to(open_page, site):
+    help_page = _help_page(open_page, site)
+
+    choices = help_page.eval_on_selector_all(
+        "#drift > ol ul > li", "items => items.map(item => item.innerText)"
+    )
+    draft = next((c for c in choices if c.startswith("先納入、待修正")), "")
+    assert (
+        "頂層不是物件" in draft,
+        "有錯的不能先納入" in draft,
+        "可以進版或只捨棄這一份" in draft,
+        "只能捨棄這一份" in draft,
+    ) == (True, True, True, True)
+
+
+def test_the_help_page_says_a_raw_draft_can_be_discarded_alone(open_page, site):
+    help_page = _help_page(open_page, site)
+
+    choices = help_page.eval_on_selector_all(
+        "#drift > ol ul > li", "items => items.map(item => item.innerText)"
+    )
+    draft = next((c for c in choices if c.startswith("先納入、待修正")), "")
+    # raw 的句子在那一項最後（原句之後）：只看「格式是 raw」之後那一段。
+    assert "只捨棄這一份" in draft.partition("格式是 raw")[2]
 
 
 # ── 開發者專屬操作的記號（#54）───────────────────────────────────────────────
