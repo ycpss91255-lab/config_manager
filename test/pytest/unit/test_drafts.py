@@ -5,7 +5,8 @@
 那正是結構上的保證。內容是改好的文字＋format（第 1 層驗證要靠它）。
 
 save_draft 擋第 1 層（人正在編輯，壞內容不該存）；adopt_draft 只擋解析不了的、其餘不擋只回
-警告（偏離處置的「先納入、待修正」要把壞內容撈進來修，撈進來要修得了，#459）。草稿與四種
+警告（偏離處置的「先納入、待修正」要把壞內容撈進來修，撈進來要修得了，#459）。例外：頁面上
+沒有欄位表的那一份（`Checks.has_table` 為假）有 error 也擋，撈進來也修不了（#465）。草稿與四種
 狀態正交：這裡不看目標／來源是否一致。
 """
 
@@ -385,6 +386,53 @@ def test_a_rule_added_after_the_draft_was_saved_blocks_promotion_until_a_reason_
 
     assert (exc.value.uid, exc.value.problems[0].rule) == ("aaaaaaa1", "min-below-max")
     assert "理由" in str(exc.value)
+
+
+# ── 頁面上沒有欄位表的那一份（#465）─────────────────────────────────────────────
+# 來源頂層不是物件（yaml／json 整份是一個陣列或單一值）時區塊沒有欄位表，頁面上改不了、也填不了
+# 理由：先納入有 error（第 1、2 層）就不載入；帶 `rule` 的是警告，照載；進版被擋時的下一步是只捨棄
+# 這一份。呼叫端以 `Checks.has_table` 告訴核心層（核心層不讀來源）。這幾則在 main 上是呼叫簽章不符
+# （`Checks` 沒有這個欄位），不是規格層級的紅；紅取自 T9。
+
+
+def test_adopting_content_with_errors_into_a_config_without_a_table_loads_no_draft():
+    stage, raised = Stage(), None
+    try:
+        stage, _ = adopt_draft(stage, "mfz3k9q1", "- a \n- b\n", "yaml", Checks(has_table=False))
+    except DraftError as error:
+        raised = error
+
+    assert (type(raised).__name__, len(stage.drafts)) == ("AdoptUneditable", 0)
+
+
+def test_adopting_rule_warnings_into_a_config_without_a_table_still_loads_them():
+    # 第 3 層只警告（§6.2「Semantic 層不宜硬擋」）：規則用到的欄位陣列裡沒有，照載、回帶 rule
+    # 的警告。
+    checks = Checks(rules=_MIN_BELOW_MAX, has_table=False)
+
+    stage, warnings = adopt_draft(Stage(), "aaaaaaa1", "- 1\n", "yaml", checks)
+
+    assert ("aaaaaaa1" in stage.drafts, [w.rule for w in warnings]) == (True, ["min-below-max"])
+
+
+@pytest.mark.parametrize(
+    ("text", "rules"),
+    [
+        pytest.param("- a \n- b\n", None, id="error"),
+        pytest.param("- 1\n", _MIN_BELOW_MAX, id="rule"),
+    ],
+)
+def test_a_config_without_a_table_blocked_at_promotion_points_to_discarding_it_alone(text, rules):
+    # 載入時有欄位表（或 .lintrc.toml、規則之後才改）、進版時那一份沒有：下一步不叫人修正或儲存時
+    # 填理由，是只捨棄這一份。
+    stage, _ = adopt_draft(Stage(), "aaaaaaa1", text, "yaml")
+    gate = {"aaaaaaa1": Checks(rules=rules, has_table=False)}
+
+    with pytest.raises(PromoteInvalid) as exc:
+        promote(stage, _config_list(_entry("aaaaaaa1", "a")), gate)
+
+    said = str(exc.value)
+    assert ("只捨棄這一份" in said, "修正後再進版" in said, "儲存" in said) == (True, False, False)
 
 
 # ── 草稿記主人（ADR-00000032，第 5 批 F22）─────────────────────────────────────

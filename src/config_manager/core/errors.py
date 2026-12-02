@@ -285,7 +285,7 @@ class DraftInvalid(DraftError):
 
     `problems` 是 core/validate 回的問題清單（各帶行號與建議），端點原樣回給介面逐條標示。
     adopt_draft 不拋這個——它把壞內容載入並回警告（偏離處置要把它撈進來修）；內容本身解析不了的
-    丟 `AdoptUnparsable`（#459）。
+    丟 `AdoptUnparsable`（#459），頁面上沒有欄位表的那一份有 error 時丟 `AdoptUneditable`（#465）。
     """
 
     def __init__(self, message: str, problems: Sequence[Problem]) -> None:
@@ -299,6 +299,19 @@ class AdoptUnparsable(DraftError):
 
     解析不了就讀不出參數，欄位表沒有東西可以修（ADR-00000013），載入了也打不開。`problems` 是解析器
     那一句（行號、原因、建議）；端點把它和訊息原樣回給介面。
+    """
+
+    def __init__(self, message: str, problems: Sequence[Problem]) -> None:
+        super().__init__(message)
+        self.problems = tuple(problems)
+
+
+class AdoptUneditable(DraftError):
+    """「先納入、待修正」的目標現況有第 1、2 層的 error，而這份在頁面上沒有欄位表（來源頂層不是
+    物件：整份是一個陣列或單一值），草稿**沒有**載入（#465）。
+
+    沒有欄位表就改不了，載入了也修不了，只會擋住整批進版。`problems` 是那幾個 error（行號、原因、
+    建議）；端點把它和訊息原樣回給介面，形狀同 `AdoptUnparsable`。
     """
 
     def __init__(self, message: str, problems: Sequence[Problem]) -> None:

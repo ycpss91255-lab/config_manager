@@ -12,7 +12,7 @@ from dataclasses import replace
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
-from config_manager.api.checks import checks_for
+from config_manager.api.checks import checks_for, source_has_table
 from config_manager.api.history import require_entry, source_unreadable
 from config_manager.api.browser import ticket_of
 from config_manager.api.left_behind import write_failures
@@ -240,8 +240,9 @@ def _promote_all(
     config_list = read_config_list(repo)
     # 進版時依**此刻**的 schema 與規則重驗（#39／#41）：草稿存下之後 schema 被收緊、或規則才
     # 加上而草稿沒有略過它的理由，都在這裡被擋。
+    # 另帶這份在頁面上有沒有欄位表（#465）：沒有的那一份被擋時，下一步說只捨棄這一份。
     checks = {
-        entry.uid: checks_for(repo, entry)
+        entry.uid: replace(checks_for(repo, entry), has_table=source_has_table(repo, entry))
         for entry in config_list.files
         if entry.uid in stage.drafts
     }
