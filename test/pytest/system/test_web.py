@@ -5659,6 +5659,177 @@ def test_a_target_that_cannot_be_parsed_keeps_its_reason_in_the_diff_view(open_p
     ) == (True, True, "")
 
 
+# ── W5：目標現況解析不了時的納入確認框（#456）──────────────────────────────────
+# 語法壞掉、不是 UTF-8 的目標沒有值可以比：確認框不能把來源的每個參數列成「現況 （無）」
+# （像是現場刪光了），改說列不出來與原因。後五則是護欄：後端擋下、取消、解析得了的與 raw 的
+# 確認框、另外兩個處置的確認框。
+
+_BROKEN_ON_SITE = "count: [1, 2\n"
+_OPEN_CONFIRM = "[data-testid='confirm-dialog'][open]"
+_CLOSED_CONFIRM = "[data-testid='confirm-dialog']:not([open])"
+
+
+def _asked(page, outlet: str) -> dict:
+    """按下那個處置 → 確認框的內文、警告段、項目；沒顯示的那一段是空字串。"""
+    page.click(f"[data-testid='{outlet}']")
+    page.wait_for_selector(_OPEN_CONFIRM)
+    shown = {}
+    for name in ("body", "warning", "items"):
+        part = page.locator(f"[data-testid='confirm-{name}']")
+        shown[name] = part.inner_text() if part.is_visible() else ""
+    return shown
+
+
+def _cancel_the_confirmation(page) -> None:
+    page.click("[data-testid='confirm-cancel']")
+    page.wait_for_selector(_CLOSED_CONFIRM, state="attached")
+
+
+def _reason_in_the_diff(page) -> str:
+    return page.inner_text(f"{_DIFF} [data-testid='diff-target-error'] pre")
+
+
+def test_adopting_an_unparsable_target_does_not_list_the_parameters_as_missing(open_page, repo):
+    _drift_in_root(repo, "count: 3\n", _BROKEN_ON_SITE)
+    page = _open_diff(open_page())
+
+    asked = _asked(page, "resolve-adopt")
+
+    assert (asked["items"], "（無）" in asked["body"] + asked["warning"]) == ("", False)
+
+
+def test_adopting_an_unparsable_target_gives_the_same_reason_as_the_diff_view(open_page, repo):
+    # 原因裡有解析器的「<stream end>」：整句照字面顯示，不會被當成 HTML 吃掉。
+    _drift_in_root(repo, "count: 3\n", _BROKEN_ON_SITE)
+    page = _open_diff(open_page())
+    reason = _reason_in_the_diff(page)
+
+    warning = _asked(page, "resolve-adopt")["warning"]
+
+    assert (
+        "讀不到或解析不了" in reason and "<stream end>" in reason,  # 空的原因不算
+        "無法列出差異" in warning,
+        reason in warning,
+    ) == (True, True, True)
+
+
+def test_adopting_an_unparsable_target_says_it_only_comes_in_after_validation(open_page, repo):
+    # 只說一直成立的：不說一定會被拒絕（到按確認之間目標可能被修好），也不建議改走先納入。
+    _drift_in_root(repo, "count: 3\n", _BROKEN_ON_SITE)
+    page = _open_diff(open_page())
+
+    asked = _asked(page, "resolve-adopt")
+
+    body = asked["body"]
+    said = (
+        "內容要通過後端的驗證才收得進來" in body,
+        "沒通過就不納入，來源不變" in body,
+        "收進來的話，設定庫的來源會被改成目標現況" in body,
+        "這份目前沒有未進版草稿。" in body,
+    )
+    unwanted = [word for word in ("拒絕", "先納入") if word in body + asked["warning"]]
+    assert (said, unwanted) == ((True, True, True, True), [])
+
+
+def test_adopting_a_target_that_is_not_utf8_gives_the_reason_not_missing_values(open_page, repo):
+    target = _drift_in_root(repo, "count: 3\n", "")
+    target.write_bytes(b"count: \xff\xfe\n")
+    page = _open_diff(open_page())
+    reason = _reason_in_the_diff(page)
+
+    asked = _asked(page, "resolve-adopt")
+
+    assert (
+        "'utf-8' codec" in reason, asked["items"], reason in asked["warning"]
+    ) == (True, "", True)
+
+
+def test_confirming_the_adoption_of_an_unparsable_target_is_refused_and_keeps_the_source(
+    open_page, repo
+):
+    target = _drift_in_root(repo, "count: 3\n", _BROKEN_ON_SITE)
+    page = _open_diff(open_page())
+
+    _adopt_and_confirm(page)
+
+    page.wait_for_selector("[data-testid='resolve-error']", state="visible")
+    error = page.inner_text("[data-testid='resolve-error']")
+    source = (repo / "files" / "a.yaml").read_text(encoding="utf-8")
+    assert (
+        "沒通過驗證" in error and "語法錯誤" in error,
+        page.is_hidden("[data-testid='promote-done']"),
+        (source, target.read_text(encoding="utf-8")),
+    ) == (True, True, ("count: 3\n", _BROKEN_ON_SITE))
+
+
+def test_cancelling_the_adoption_of_an_unparsable_target_changes_nothing(open_page, repo):
+    target = _drift_in_root(repo, "count: 3\n", _BROKEN_ON_SITE)
+    page = _open_diff(open_page())
+    posted = []
+
+    def note(request):
+        if request.url.endswith("/resolve"):
+            posted.append(request.url)
+
+    page.on("request", note)
+
+    _asked(page, "resolve-adopt")
+    _cancel_the_confirmation(page)
+    _rescan(page)  # 等一個來回：取消之後若還是送了，那一發這時已經記到
+
+    source = (repo / "files" / "a.yaml").read_text(encoding="utf-8")
+    assert (posted, source, target.read_text(encoding="utf-8")) == (
+        [], "count: 3\n", _BROKEN_ON_SITE,
+    )
+    assert page.is_hidden("[data-testid='promote-done']")
+
+
+def test_the_adopt_confirmation_of_a_parsed_config_shows_no_warning(open_page, repo):
+    _drift_in_root(repo, "count: 3\n", "count: 9\n")
+    page = _open_diff(open_page())
+
+    assert _asked(page, "resolve-adopt")["warning"] == ""
+
+
+def test_the_adopt_confirmation_of_a_raw_config_keeps_its_words(open_page, repo):
+    page, _ = _open_raw_diff(open_page, repo)
+
+    assert _asked(page, "resolve-adopt") == {
+        "body": "設定庫的來源會被改成目標現況：repo 會多一筆「採納現場調整」紀錄、作者是你；"
+        "目標檔本身不變。這份是 raw：系統不解析內容，不能逐項列出差異；會把整份目標內容收進來。"
+        "這份目前沒有未進版草稿。",
+        "warning": "",
+        "items": "",
+    }
+
+
+def test_the_other_two_outlets_keep_their_words_for_an_unparsable_target(open_page, repo):
+    # 先開過納入的確認框再取消：它的警告段不能留在接著開的確認框裡。
+    _drift_in_root(repo, "count: 3\n", _BROKEN_ON_SITE)
+    page = _open_diff(open_page())
+    _asked(page, "resolve-adopt")
+    _cancel_the_confirmation(page)
+
+    asked = []
+    for outlet in ("resolve-overwrite", "resolve-adopt-draft"):
+        asked.append(_asked(page, outlet))
+        _cancel_the_confirmation(page)
+
+    quiet = {"warning": "", "items": ""}
+    assert asked == [
+        {
+            "body": "目標檔案會被 repo 的來源覆蓋，現場的修改全部丟掉，無法復原；"
+            "會記一筆變更紀錄。",
+            **quiet,
+        },
+        {
+            "body": "目標現況會載入為這份 config 的草稿（覆蓋既有草稿），非法值以警告標示，"
+            "進版前須改正。來源與目標都先不動；不要了可以捨棄這份草稿。",
+            **quiet,
+        },
+    ]
+
+
 # ── 處置與進版後回到的欄位表跟著回到一致（人工驗收 U27、U28 的回歸，F12）────────────
 # 成功之後頁面同時要清單（樹）與這一份的內容（回到的欄位表）。欄位表標頭的狀態與偏離橫幅讀的是
 # 清單；清單比內容晚回來時，欄位表照舊的清單畫成「偏離」，之後樹重畫也帶不到它。驗收環境份數多、
@@ -8044,6 +8215,24 @@ def test_the_help_page_says_adopting_a_raw_config_lists_no_changes(open_page, si
     assert (
         "raw" in adopt, "不能逐項列" in adopt, "整份目標內容" in adopt
     ) == (True, True, True)
+
+
+def test_the_help_page_says_adopting_an_unparsable_target_gives_the_reason_instead(
+    open_page, site
+):
+    # #456：只在括號裡加半句；那一項其他的字（含 raw 那半句）一字不變，所以整句比。
+    help_page = _help_page(open_page, site)
+
+    choices = help_page.eval_on_selector_all(
+        "#drift > ol ul > li", "items => items.map(item => item.innerText)"
+    )
+    adopt = next((c for c in choices if c.startswith("將目標現況納入來源")), "")
+    assert adopt == (
+        "將目標現況納入來源：現場的修改是對的，把它收進系統。會先跳確認框：說明設定庫的來源會被"
+        "改成現況、逐項列出差異（格式是 raw 的不能逐項列，改說會把整份目標內容收進來；"
+        "目標現況解析不了的也不能逐項列，改說原因）、告訴你這份有沒有未進版草稿；"
+        "確認後內容要通過驗證才收得進來。"
+    )
 
 
 # ── 開發者專屬操作的記號（#54）───────────────────────────────────────────────
