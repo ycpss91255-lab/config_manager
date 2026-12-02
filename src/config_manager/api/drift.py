@@ -118,7 +118,7 @@ def _resolve(repo: str, me: Owner, editing: Editing, uid: str, action: str) -> d
         checks = replace(
             checks_for(repo, entry), owner=me, has_table=has_table(source_text, entry.format)
         )
-        return _adopt_into_draft(editing.stage_box, entry, target_text, checks)
+        return _adopt_into_draft(editing.stage_box, entry, target_text, checks, me)
     roots = root_prefixes(repo)
     try:
         # 納入來源的回滾錯誤另記「未還原」、回物件格式的 500（#345）。
@@ -153,12 +153,12 @@ def _in_sync(entry: FileEntry) -> HTTPException:
 
 
 def _adopt_into_draft(
-    stage_box: dict[str, Stage], entry: FileEntry, target_text: str, checks: Checks
+    stage_box: dict[str, Stage], entry: FileEntry, target_text: str, checks: Checks, me: Owner
 ) -> dict[str, object]:
     """先納入、待修正：內容照載，每個問題當警告回去；進版前須改正（T18）。不碰 repo、不碰 target，
     所以不收起任何「未還原」（`left_behind_cleared` 恆為空）。內容本身解析不了→422、不載入（#459），
     和納入被拒同形；這份在頁面上沒有欄位表而內容有 error→同一個 422 形狀（#465）。`checks` 已帶
-    這次的人與 `has_table`。"""
+    這次的人與 `has_table`；`me` 是回草稿清單時相對的那個人（標 mine）。"""
     try:
         stage, warnings = adopt_draft(
             stage_box["stage"], entry.uid, target_text, entry.format, checks
