@@ -1,7 +1,8 @@
 """api/checks — 一份 config 此刻要過的檢查（schema 與規則），以及變更紀錄裡的略過標記。
 
 儲存草稿、進版、偏離處置都要同一組檢查：第 2 層的 schema（#39）與第 3 層的規則（#41）。集中
-在這裡讀，三個呼叫端就不會各讀各的、漏掉其中一層。
+在這裡讀，三個呼叫端就不會各讀各的、漏掉其中一層。另有這份在頁面上有沒有欄位表（`has_table`，
+#465）：先納入擋不擋、被擋時的下一步怎麼說，依它而定。
 """
 
 from __future__ import annotations
@@ -10,9 +11,12 @@ import re
 from collections.abc import Mapping
 
 from config_manager.core.drafts import Checks
+from config_manager.core.errors import SyntaxParse
 from config_manager.core.models import FileEntry
 from config_manager.core.lintrc import rules_for
+from config_manager.core.parse import parse, values
 from config_manager.io.lintrc import read_lintrc
+from config_manager.io.parsers import read_source
 from config_manager.io.rules import read_rules
 from config_manager.io.schema import read_schema
 
@@ -39,6 +43,28 @@ def checks_for(
         reasons=reasons or {},
         lintrc=rules_for(read_lintrc(repo), entry.format, entry.source),
     )
+
+
+def has_table(source_text: str, fmt: str) -> bool:
+    """這份在頁面上有沒有欄位表（#465）：來源解析得過、而且頂層是物件（頁面 `hasTable()` 與
+    `io/schema.py` 的骨架看的是同一件事）。raw 不解析，沒有。
+
+    來源解析不了時回 True：那一份的單筆內容本來就讀不出來（500，由讀來源的地方說原因），這裡不另造
+    一種說法，擋不擋與訊息照舊。
+    """
+    try:
+        return isinstance(values(parse(source_text, fmt)), Mapping)
+    except (SyntaxParse, RecursionError):
+        return True
+
+
+def source_has_table(repo: str, entry: FileEntry) -> bool:
+    """`entry` 那份的來源複本在頁面上有沒有欄位表（`has_table`）。讀不到時回 True，理由同上。"""
+    try:
+        text = read_source(repo, entry.source, entry.format)
+    except (OSError, UnicodeDecodeError):
+        return True
+    return has_table(text, entry.format)
 
 
 def overrides_in(body: str) -> list[dict[str, str]]:

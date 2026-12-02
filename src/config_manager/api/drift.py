@@ -2,7 +2,8 @@
 
 三個處置出口一支端點（`POST /api/configs/{uid}/resolve`，§3.5.3 的 resolve 動作）：
 `overwrite`（以來源覆蓋目標）、`adopt`（將目標現況納入來源，走完整驗證）、`adopt_draft`
-（先納入、待修正：目標現況載入草稿，含非法值只警告；內容本身解析不了→422、不載入，#459）。
+（先納入、待修正：目標現況載入草稿，含非法值只警告；內容本身解析不了→422、不載入，#459；
+這份在頁面上沒有欄位表〔來源頂層不是物件〕而內容有 error→422、不載入，#465）。
 另有 `rewrite`（以來源重新寫出，#345）：只給帶「未還原」、內容與來源一致的那一份。
 未部署的寫出修復是 `POST …/apply`。
 不自動處置：這裡每一條都是人按了之後才跑。寫出目標的出口整個成功時回 `left_behind_cleared`（這次
@@ -18,13 +19,13 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
 from config_manager.api.history import require_entry
-from config_manager.api.checks import checks_for
+from config_manager.api.checks import checks_for, has_table
 from config_manager.api.browser import ticket_of
 from config_manager.api.left_behind import write_failures
 from config_manager.api.lock import Editing, owner_of
 from config_manager.api.shapes import as_problem, drafts_view
-from config_manager.core.drafts import Owner, Stage, adopt_draft
-from config_manager.core.errors import AdoptUnparsable
+from config_manager.core.drafts import Checks, Owner, Stage, adopt_draft
+from config_manager.core.errors import AdoptUneditable, AdoptUnparsable
 from config_manager.core.models import FileEntry, Permissions
 from config_manager.core.validate import ERROR, check, parse_problem
 from config_manager.io.allowed_roots import root_prefixes
@@ -112,8 +113,12 @@ def _resolve(repo: str, me: Owner, editing: Editing, uid: str, action: str) -> d
         return _rewrite(repo, me, editing, uid, target_text == source_text)
     if target_text == source_text:
         raise _in_sync(entry)
+    # 這份在頁面上有沒有欄位表（#465）看的是來源：沒有的先納入有 error 就擋、被拒時不指去先納入。
     if action == "adopt_draft":
-        return _adopt_into_draft(repo, me, editing.stage_box, entry, target_text)
+        checks = replace(
+            checks_for(repo, entry), owner=me, has_table=has_table(source_text, entry.format)
+        )
+        return _adopt_into_draft(editing.stage_box, entry, target_text, checks)
     roots = root_prefixes(repo)
     try:
         # 納入來源的回滾錯誤另記「未還原」、回物件格式的 500（#345）。
@@ -121,7 +126,7 @@ def _resolve(repo: str, me: Owner, editing: Editing, uid: str, action: str) -> d
             if action == "overwrite":
                 overwrite(repo, entry, permissions, me.label, roots)
             else:
-                _reject_invalid(repo, entry, target_text)
+                _reject_invalid(repo, entry, target_text, has_table(source_text, entry.format))
                 apply_promotions(repo, [adoption(entry, permissions, target_text)], me.label, roots)
     except TargetReadError as error:
         # 以來源覆蓋／採納前拍現場就發現目標不是一般檔案：拒絕整個動作、目標與 repo 都沒動（F14）。
@@ -148,18 +153,19 @@ def _in_sync(entry: FileEntry) -> HTTPException:
 
 
 def _adopt_into_draft(
-    repo: str, me: Owner, stage_box: dict[str, Stage], entry: FileEntry, target_text: str
+    stage_box: dict[str, Stage], entry: FileEntry, target_text: str, checks: Checks
 ) -> dict[str, object]:
     """先納入、待修正：內容照載，每個問題當警告回去；進版前須改正（T18）。不碰 repo、不碰 target，
     所以不收起任何「未還原」（`left_behind_cleared` 恆為空）。內容本身解析不了→422、不載入（#459），
-    和納入被拒同形。"""
+    和納入被拒同形；這份在頁面上沒有欄位表而內容有 error→同一個 422 形狀（#465）。`checks` 已帶
+    這次的人與 `has_table`。"""
     try:
         stage, warnings = adopt_draft(
-            stage_box["stage"], entry.uid, target_text, entry.format,
-            replace(checks_for(repo, entry), owner=me),
+            stage_box["stage"], entry.uid, target_text, entry.format, checks
         )
-    except AdoptUnparsable as error:
-        # 讀不出參數就沒有東西可以修，存下來也打不開：不存，介面原樣顯示在 resolve-error（#459）。
+    except (AdoptUnparsable, AdoptUneditable) as error:
+        # 讀不出參數、或頁面上改不了（#465），存下來也修不了：不存，介面原樣顯示在
+        # resolve-error（#459）。
         raise HTTPException(
             status_code=422,
             detail={
@@ -225,9 +231,14 @@ def _refuse_rewrite(editing: Editing, entry: FileEntry, in_sync: bool) -> None:
         )
 
 
-def _reject_invalid(repo: str, entry: FileEntry, target_text: str) -> None:
+# 先納入也走不通時（解析不了、或頁面上改不了），介面裡做得到的下一步（#459、#465）。
+_OVERWRITE_INSTEAD = "下一步：要讓目標回到來源的內容，按「以來源覆蓋目標」（現場的修改會丟掉）"
+
+
+def _reject_invalid(repo: str, entry: FileEntry, target_text: str, table: bool) -> None:
     """將現況納入來源要走完整驗證：第 1 層、以及這份有 schema 時的第 2 層（#39），有 error 級
-    問題就拒，說明原因與下一步（A3）。"""
+    問題就拒，說明原因與下一步（A3）。`table` 為假（這份在頁面上沒有欄位表，#465）時，先納入對
+    error 也擋、載入後填不了理由，所以不指去先納入，下一步是以來源覆蓋目標。"""
     checks = checks_for(repo, entry)
     found = check(
         target_text, entry.format, rules=checks.rules, schema=checks.schema, lintrc=checks.lintrc
@@ -236,14 +247,20 @@ def _reject_invalid(repo: str, entry: FileEntry, target_text: str) -> None:
     broken = [p for p in found if p.rule is not None]
     if not problems and broken:
         # 違反規則的現況：這裡不另開一個填理由的入口（#42 的定案）——指去走「先納入、待修正」，
-        # 在草稿上儲存時填理由，理由才會跟著進版寫進變更紀錄。
+        # 在草稿上儲存時填理由，理由才會跟著進版寫進變更紀錄。頁面上沒有欄位表的那一份沒有理由欄
+        # （#465）：照實說，只給介面裡做得到的下一步。
+        step = (
+            "下一步：改走「先納入、待修正」把現況載入草稿，調整數值或在儲存時填寫略過的理由，再進版"
+            if table
+            else "這份的頂層不是物件，頁面上改不了、填不了理由，先納入之後也會擋住整批進版。"
+            f"{_OVERWRITE_INSTEAD}"
+        )
         raise HTTPException(
             status_code=409,
             detail={
                 "kind": "override_required",
                 "message": f"目標現況違反了規則 {broken[0].rule}（{broken[0].message}），"
-                "不直接納入來源。下一步：改走「先納入、待修正」把現況載入草稿，"
-                "調整數值或在儲存時填寫略過的理由，再進版",
+                f"不直接納入來源。{step}",
                 "uid": entry.uid,
                 "file": entry.target,
                 "problems": [as_problem(problem) for problem in broken],
@@ -252,17 +269,19 @@ def _reject_invalid(repo: str, entry: FileEntry, target_text: str) -> None:
     if problems:
         first = problems[0]
         refused = f"目標現況沒通過驗證（{first.where}：{first.message}），不納入來源"
-        if parse_problem(target_text, entry.format) is None:
+        if parse_problem(target_text, entry.format) is not None:
+            # 解析不了的現況先納入也收不進來（#459）：不指去那裡，只給介面裡做得到的下一步。擋不擋
+            # 照舊只看上面的 error（`duplicate_key = "warn"` 時的納入是 #460）。
+            message = f"{refused}；內容解析不了，也不能先納入。{_OVERWRITE_INSTEAD}"
+        elif not table:
+            # 頁面上沒有欄位表的那一份，先納入對 error 也擋（#465）：同上，不指去那裡。
+            message = (
+                f"{refused}；這份的頂層不是物件，頁面上改不了，也不能先納入。{_OVERWRITE_INSTEAD}"
+            )
+        else:
             message = (
                 f"{refused}。下一步：{first.suggestion}；"
                 "或改走「先納入、待修正」把現況載入草稿修正"
-            )
-        else:
-            # 解析不了的現況先納入也收不進來（#459）：不指去那裡，只給介面裡做得到的下一步。擋不擋
-            # 照舊只看上面的 error（`duplicate_key = "warn"` 時的納入是 #460）。
-            message = (
-                f"{refused}；內容解析不了，也不能先納入。"
-                "下一步：要讓目標回到來源的內容，按「以來源覆蓋目標」（現場的修改會丟掉）"
             )
         raise HTTPException(
             status_code=422,
