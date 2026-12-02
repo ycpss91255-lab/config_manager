@@ -2160,17 +2160,23 @@ async function saveDraft(detail, entries, ui, overrides = {}) {
 // 行號／原因／建議（三要素），不改寫。其他形狀（字串、FastAPI 驗證 list）原樣顯示。
 // 一個驗證問題的一行說明。第 2 層（schema）的問題不一定給得出行號——給不出就不印「第 null 行」，
 // 訊息本身已經指名欄位（#39）。
-function problemText(problem) {
+// 頁面上沒有欄位表的那一份（#465）：帶 `rule` 的建議是「…填寫理由後儲存」，但那種區塊沒有理由欄、
+// 也沒有「儲存」。換成實話——替換做在頁面，後端的 problems 不變。
+const RULE_WITHOUT_TABLE = "這份頁面上填不了理由，會擋住整批進版；不要了按這份區塊裡的「捨棄變更」，只捨棄這一份";
+
+function problemText(problem, table = true) {
   const where = problem.line === null || problem.line === undefined ? "" : `第 ${problem.line} 行：`;
-  return `${where}${problem.message}。建議：${problem.suggestion}`;
+  const suggestion = !table && problem.rule ? RULE_WITHOUT_TABLE : problem.suggestion;
+  return `${where}${problem.message}。建議：${suggestion}`;
 }
 
-function renderSaveError(target, detail) {
+// `table` 為假：出事的那一份在頁面上沒有欄位表，帶 `rule` 的建議換成實話（#465）。
+function renderSaveError(target, detail, table = true) {
   target.replaceChildren();
   if (detail && typeof detail === "object" && !Array.isArray(detail) && detail.message) {
     target.appendChild(element("strong", { text: detail.message }));
     target.appendChild(element("ul", {}, (detail.problems || []).map((problem) => element("li", {
-      text: problemText(problem),
+      text: problemText(problem, table),
     }))));
   } else if (Array.isArray(detail)) {
     target.appendChild(element("strong", {
@@ -3374,14 +3380,14 @@ async function resolveDrift(detail, option, view, errorEl, button) {
       const payload = await response.json();
       if (!response.ok) {
         // 422（納入：現況含非法值，列行號／原因／建議並指去先納入待修正，解析不了的改指以來源覆蓋目標；先納入：現況解析不了，#459）／409／500：原樣顯示，差異區保留。
-        renderSaveError(errorEl, payload.detail);
+        renderSaveError(errorEl, payload.detail, hasTable(detail));
         await reloadAfterFailure();  // #345：重新比對清單與標示（差異區不重畫，原因留著）
         return;
       }
       if (option.action === "adopt_draft") {
         applyDraftsView(payload);
         // 來源與目標都沒動，狀態本來就仍是偏離，不必重掃；等欄位表換上，finally 才放開處置按鈕
-        await openPanel(detail.uid, adoptDraftNotice(payload.warnings, detail.format === "raw"));
+        await openPanel(detail.uid, adoptDraftNotice(payload.warnings, detail));
         return;
       }
       promoteDoneEl.textContent = (option.action === "overwrite"
@@ -3403,25 +3409,39 @@ async function resolveDrift(detail, option, view, errorEl, button) {
 }
 
 // raw 不檢查內容、區塊沒有「儲存」（#461）：不說「沒有發現問題」，只說做得到的——工具列的捨棄變更與進版。
-function adoptDraftNotice(warnings, raw = false) {
+// 頂層不是物件的那一份（#465）也沒有欄位表、沒有「儲存」：說出改不了、進版會不會被擋（帶 `rule` 的會擋、
+// 只有不帶 `rule` 的警告不擋）、可以只捨棄這一份。
+function adoptDraftNotice(warnings, detail) {
   const notice = element("div", {
     class: warnings.length ? "notice error" : "notice", "data-testid": "adopt-draft-notice",
-  }, [
-    element("strong", {
-      text: warnings.length
-        ? `目標現況已載入為草稿，含 ${warnings.length} 個問題——進版前須改正（整批進版會被擋）。`
-        : raw
-          ? "目標現況已整份載入為草稿（raw 不檢查內容）。頁面上改不了：不要了只能按工具列的「捨棄變更」"
-            + "（會清掉全部草稿），要收進來源按工具列的「進版」。"
-          : "目標現況已載入為草稿，沒有發現問題；儲存或進版即可。",
-    }),
-  ]);
+  }, [element("strong", { text: adoptDraftHeadline(warnings, detail) })]);
   if (warnings.length) {
     notice.appendChild(element("ul", {}, warnings.map((problem) => element("li", {
-      text: problemText(problem),
+      text: problemText(problem, hasTable(detail)),
     }))));
   }
   return notice;
+}
+
+const DISCARD_THIS_ONE = "不要了按這份區塊裡的「捨棄變更」，只捨棄這一份（工具列的「捨棄變更」會清掉全部草稿）";
+
+function adoptDraftHeadline(warnings, detail) {
+  if (hasTable(detail)) {
+    return warnings.length
+      ? `目標現況已載入為草稿，含 ${warnings.length} 個問題——進版前須改正（整批進版會被擋）。`
+      : "目標現況已載入為草稿，沒有發現問題；儲存或進版即可。";
+  }
+  if (detail.format === "raw") {
+    return "目標現況已整份載入為草稿（raw 不檢查內容）。頁面上改不了：不要了只能按工具列的「捨棄變更」"
+      + "（會清掉全部草稿），要收進來源按工具列的「進版」。";
+  }
+  if (warnings.some((problem) => problem.rule)) {
+    return `目標現況已載入為草稿，含 ${warnings.length} 個問題。這份的頂層不是物件，頁面上改不了、`
+      + `填不了理由：違反規則又沒有理由，這份會擋住整批進版；${DISCARD_THIS_ONE}。`;
+  }
+  const found = warnings.length ? `含 ${warnings.length} 個警告` : "沒有發現問題";
+  return `目標現況已載入為草稿，${found}，進版不會被擋。這份的頂層不是物件，頁面上改不了：`
+    + `要收進來源按工具列的「進版」；${DISCARD_THIS_ONE}。`;
 }
 
 // 目標現況沒有型別表（型別由來源推斷、不由前端猜）：只借來源的型別表走訪路徑，來源沒有的欄位
@@ -3845,9 +3865,14 @@ async function promoteAll(expected) {
       return true;
     }
     if (!response.ok) {
-      renderSaveError(promoteErrorEl, payload.detail);  // 同一種結構化形：message＋逐條行號／原因／建議
       const detail = payload.detail;
-      if (detail && detail.uid) openPanel(detail.uid);  // 把人帶到沒過的那一份
+      // 把人帶到沒過的那一份；等它開好再寫錯誤區：那一份在頁面上有沒有欄位表，決定帶 `rule` 的建議
+      // 怎麼說（#465）。只寫一次——先寫後端的字再換，看的人會先看到不能照做的那一句。開不起來
+      // （拿不到那一份）就照後端的字。
+      if (detail && detail.uid) await openPanel(detail.uid);
+      const failed = detail && detail.uid ? panelDetails.get(detail.uid) : null;
+      // 同一種結構化形：message＋逐條行號／原因／建議
+      renderSaveError(promoteErrorEl, detail, !failed || hasTable(failed));
       setDrafts(draftUids);  // 草稿保留，按鈕恢復
       await reloadAfterFailure();  // #345：不留著失敗前的狀態——回滾沒還原的那一份要看得到
       return false;
