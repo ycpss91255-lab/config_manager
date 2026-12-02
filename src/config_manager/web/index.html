@@ -3196,7 +3196,11 @@ function diffRow(row, fromTestid, toTestid, separator) {
 }
 
 function openDiffView(detail) {
-  const back = element("button", { type: "button", "data-testid": "diff-back", text: "返回欄位表" });
+  // raw 的區塊沒有欄位表（#461）：按下回到的是寫著「沒有欄位表」的那一塊。
+  const back = element("button", {
+    type: "button", "data-testid": "diff-back",
+    text: detail.format === "raw" ? "返回這份 config" : "返回欄位表",
+  });
   back.addEventListener("click", () => openPanel(detail.uid));
   const view = element("section", { class: "panel", "data-testid": `diff-${detail.uid}` }, [
     element("div", { class: "panel-head" }, [
