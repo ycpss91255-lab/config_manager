@@ -573,7 +573,7 @@
 <dialog data-testid="confirm-dialog" class="confirm">
   <h3 data-testid="confirm-title"></h3>
   <p data-testid="confirm-body"></p>
-  <!-- 要特別警告的一段（目前只有退回此版本：現場修改會被蓋掉／無法確認現況）：獨立段落、偏離的紅；沒有就隱藏。 -->
+  <!-- 要特別警告的一段（退回此版本：現場修改會被蓋掉／無法確認現況；納入來源：無法列出差異，#456）：獨立段落、偏離的紅；沒有就隱藏。 -->
   <p data-testid="confirm-warning" class="confirm-warning" hidden></p>
   <ul data-testid="confirm-items" hidden></ul>
   <div class="confirm-actions">
@@ -3286,9 +3286,12 @@ function resolveActions(detail, view) {
 }
 
 // 採納的確認框內容（F13）：差異列和差異檢視同一套 `paramDiff`（來源 vs 磁碟現況）；草稿影響看樹上的草稿標記。
+// 現況讀不到或解析不了（`target_error`，#456）：沒有值可以比，照比會把來源的每個參數列成「現況 （無）」，
+// 像是現場刪光了。不列，改在警告段說列不出來與原因（和差異檢視同一句）；收不收得進來由後端驗，這裡不斷言。
 function adoptConfirmation(detail) {
+  const unreadable = Boolean(detail.target_error);
   const target = { types: infer(detail.target_values), values: detail.target_values };
-  const rows = paramDiff(detail, target).filter((row) => row.change !== "same");
+  const rows = unreadable ? [] : paramDiff(detail, target).filter((row) => row.change !== "same");
   const drafts = draftUids.has(detail.uid)
     ? "這份目前有 1 份未進版草稿：草稿留著，但它比對的來源值會換成現況。"
     : "這份目前沒有未進版草稿。";
@@ -3302,6 +3305,7 @@ function adoptConfirmation(detail) {
     "納入來源",
     rows.map((row) => `${row.path.replace(/\\\./g, ".")}：來源 ${row.from === undefined ? "（無）" : row.from}`
       + ` → 現況 ${row.to === undefined ? "（無）" : row.to}`),
+    unreadable ? `⚠ 無法列出差異（${detail.target_error}）。` : "",
   ];
 }
 
