@@ -605,16 +605,16 @@ def _yaml_item(value: object, old: object) -> object:
     `keep_double` 每一層都套，巢狀的 double 改成整數樣子也帶小數點。
     """
     if same(value, old):
-        if isinstance(value, str) and api_spelling(old) is not None:
-            return _unshared(old)
         return old
     value = keep_double(value, old)
     # 清成空的不借寫法：空清單寫不成分行，帶著舊註解會寫出不合法的 yaml，照引擎預設寫 `[]`／`{}`。
     if value and isinstance(value, dict) and isinstance(old, CommentedMap):
         # 鍵照原本的順序：介面經 JS 物件送回，`"10"` 這類數字樣子的鍵會被排到前面，不能跟著它排。
         keys = [key for key in old if key in value] + [key for key in value if key not in old]
+        own = {key for key, _ in old.non_merged_items()}  # 不含以 `<<` 繼承來的鍵
         kept_map = CommentedMap(
-            (key, _yaml_item(value[key], old[key]) if key in old else value[key]) for key in keys
+            (key, _yaml_kept(value[key], old[key], key not in own) if key in old else value[key])
+            for key in keys
         )
         # 對照表的註解以鍵為索引，搬過去就各歸各位；刪掉的鍵留下的註解不會被寫出。
         old.copy_attributes(kept_map)
@@ -640,13 +640,22 @@ def _yaml_item(value: object, old: object) -> object:
     return value
 
 
-def _unshared(old: object) -> object:
-    """和 `old` 等值、帶著同樣屬性（ruamel 記寫法的 `_yaml`、標籤）的新物件（#475）。
+def _yaml_kept(value: object, old: object, inherited: bool) -> object:
+    """對照表裡一個鍵的新值（`_yaml_item`）；以 `<<` 繼承來的鍵另外不沿用舊物件本身（#475）。
 
-    送回 API 寫法的日期類、帶標籤的純量算沒改，但不沿用舊物件本身：它可能也在別處——以 `<<`
-    繼承的鍵和 anchor 裡的值是同一個物件。ruamel 寫出時同一個物件出現兩次就加上 `&id001`／
-    `*id001`，連 anchor 那一行都改了；它只對字串、數字、布林不做別名，那些照舊沿用舊節點。
+    繼承來的鍵的值和 anchor 裡的是同一個物件，沿用它、又（照現行，#474）把這個鍵寫成本地一行，ruamel
+    遇到同一個物件出現兩次就加上 `&id001`／`*id001`，連 anchor 那一行都改了。它只對字串、數字、布林
+    不做別名，所以只換日期類與帶標籤的純量（`api_spelling` 認得的那幾種）。其餘位置照舊沿用舊物件
+    本身：原文就是別名的元素（`l: [*x]`）沿用的正是那個物件，`*x` 才留得下。
     """
+    kept = _yaml_item(value, old)
+    if inherited and kept is old and api_spelling(old) is not None:
+        return _unshared(old)
+    return kept
+
+
+def _unshared(old: object) -> object:
+    """和 `old` 等值、帶著同樣屬性（ruamel 記寫法的 `_yaml`、標籤）的新物件（#475）。"""
     twin = copy.copy(old)
     if hasattr(old, "__dict__"):
         vars(twin).update(vars(old))
