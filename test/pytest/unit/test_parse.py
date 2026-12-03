@@ -1151,3 +1151,30 @@ def test_valid_yaml_numbers_and_dates_of_the_same_kinds_still_read_as_written(wr
     read = values(parse(f"v: {written}\n", "yaml"))["v"]
 
     assert _typed(read) == _typed(expected)
+
+
+# ── #473：YAML 1.2 是字串的 `=`、`<<`、`!!str`：讀值給字串，寫回照原文 ──────────────────
+
+_YAML12_STRINGS_YAML = "eq: =\nmg: <<\ns: !!str 0x1F\nn: 1\n"
+
+
+def test_yaml_with_yaml_1_2_strings_dumps_byte_for_byte_when_unchanged():
+    # 護欄：沒改任何值時逐位元組相同（T6 第一列）。
+    assert dump(parse(_YAML12_STRINGS_YAML, "yaml")) == _YAML12_STRINGS_YAML
+
+
+def test_changing_another_value_keeps_the_yaml_1_2_string_lines_as_written():
+    # 護欄：只改 n，`=`、`<<`、`!!str 0x1F` 三行逐位元組不動。
+    parsed = parse(_YAML12_STRINGS_YAML, "yaml")
+
+    set_value(parsed, "n", 2)
+
+    assert _lines_other_than(dump(parsed), "n") == _lines_other_than(_YAML12_STRINGS_YAML, "n")
+
+
+def test_reading_the_values_leaves_what_is_written_back_as_it_was():
+    # 讀值給的是字串，寫回仍照原文：讀過值之後 dump 照樣逐位元組相同。
+    parsed = parse(_YAML12_STRINGS_YAML, "yaml")
+    values(parsed)
+
+    assert dump(parsed) == _YAML12_STRINGS_YAML

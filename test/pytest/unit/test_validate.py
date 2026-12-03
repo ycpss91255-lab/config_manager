@@ -571,3 +571,16 @@ def test_validation_still_checks_prefix_elements_and_the_rest_with_prefix_items(
         sorted(problem.path for problem in bad if problem.path),
         [problem.path for problem in good if problem.path],
     ) == (["vals[0]", "vals[2]"], [])
+
+
+# ── 第 2 層：YAML 1.2 是字串的 `=`、`<<`、`!!str`（#473）──────────────────────────
+
+
+def test_yaml_1_2_strings_fit_a_schema_that_wants_strings():
+    # 裸 `=`、`<<` 與 `!!str 0x1F` 照 YAML 1.2 是字串（需求檔 §6.3）：schema 要 string 時通過。
+    schema = {
+        "type": "object",
+        "properties": {key: {"type": "string"} for key in ("eq", "mg", "s")},
+    }
+
+    assert check("eq: =\nmg: <<\ns: !!str 0x1F\n", "yaml", schema=schema) == []
