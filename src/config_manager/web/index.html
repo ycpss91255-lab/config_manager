@@ -1558,7 +1558,7 @@ async function openPanel(uid, notice) {
   try {
     const response = await apiFetch(`${API_BASE}/api/configs/${encodeURIComponent(uid)}`);
     if (!response.ok) throw new Refused(await loadErrorText(response));
-    const detail = await response.json();
+    const detail = await readValues(response);
     if (stale()) return;
     panelDetails.set(uid, detail);
     const panel = panelNode(detail);
@@ -2110,7 +2110,7 @@ async function saveDraft(detail, entries, ui, overrides = {}) {
     const response = await editFetch(`${API_BASE}/api/drafts`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ uid: detail.uid, edits, overrides }),
+      body: toJson({ uid: detail.uid, edits, overrides }),  // 大整數照位數送（#476）
     });
     const payload = await response.json();
     if (response.status === 409 && payload.detail && payload.detail.kind === "override_required") {
@@ -2188,9 +2188,105 @@ function renderSaveError(target, detail, table = true) {
   target.hidden = false;
 }
 
+// ── 位數完整的數字（#476）────────────────────────────────────────────────────────
+// JSON 的數字照 JavaScript 的規則一律讀成雙精度（response.json()、JSON.parse）：超過 2^53 的整數有一部分存不下，
+// 9007199254740993 會變成 …992、30 位數的整數變成 1.2345678901234568e+29——畫面上的值就不是檔案裡的值，清單整份
+// 送回時沒改的元素也被寫成別的數（§5.2、§0.6 P1）。所以 config 的值一律經 parseJson 讀：寫法是整數（沒有小數點、
+// 沒有指數）而雙精度存不下的，讀成 BigInt（位數完整）；其餘和 JSON.parse 一樣。送出、比較、複製經 toJson：BigInt 照
+// 位數寫成 JSON 的數字（不加引號，後端讀到的仍是整數）。API 的表示不變（§3.5.1：CLI 和頁面用同一組端點）。
+// 不用 JSON.parse 的 reviver 取原文：那是較新的瀏覽器才有的功能，沒有的瀏覽器會安靜地退回雙精度。
+const JSON_NUMBER = /-?(?:0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?/y;
+
+function parseJson(text) {
+  let at = 0;
+  const fail = () => {
+    throw new SyntaxError(`回應不是合法的 JSON（第 ${at + 1} 個字元）`);
+  };
+  const skip = () => {
+    while (at < text.length && " \t\n\r".includes(text[at])) at += 1;
+  };
+  const string = () => {
+    const start = at;
+    for (at += 1; at < text.length && text[at] !== '"'; at += text[at] === "\\" ? 2 : 1);
+    if (at >= text.length) fail();
+    at += 1;
+    return JSON.parse(text.slice(start, at));  // 跳脫與控制字元照 JSON.parse 的規則
+  };
+  const value = () => {
+    skip();
+    const head = text[at];
+    if (head === "{" || head === "[") {
+      const object = head === "{";
+      const items = [];
+      at += 1;
+      skip();
+      if (text[at] === (object ? "}" : "]")) {
+        at += 1;
+        return object ? {} : [];
+      }
+      for (;;) {
+        if (object) {
+          skip();
+          if (text[at] !== '"') fail();
+          const key = string();
+          skip();
+          if (text[at] !== ":") fail();
+          at += 1;
+          items.push([key, value()]);
+        } else {
+          items.push(value());
+        }
+        skip();
+        if (text[at] === ",") {
+          at += 1;
+        } else if (text[at] === (object ? "}" : "]")) {
+          at += 1;
+          return object ? Object.fromEntries(items) : items;  // 重複的鍵、__proto__ 和 JSON.parse 一樣
+        } else {
+          fail();
+        }
+      }
+    }
+    if (head === '"') return string();
+    for (const [word, literal] of [["true", true], ["false", false], ["null", null]]) {
+      if (text.startsWith(word, at)) {
+        at += word.length;
+        return literal;
+      }
+    }
+    JSON_NUMBER.lastIndex = at;
+    const found = JSON_NUMBER.exec(text);
+    if (!found) fail();
+    at = JSON_NUMBER.lastIndex;
+    const number = Number(found[0]);
+    return found[1] || found[2] || Number.isSafeInteger(number) ? number : BigInt(found[0]);
+  };
+  const result = value();
+  skip();
+  if (at !== text.length) fail();
+  return result;
+}
+
+// 讀帶 config 值的回應（單筆內容、歷史的一版）：位數完整。
+const readValues = async (response) => parseJson(await response.text());
+
+function toJson(value) {
+  if (typeof value === "bigint") return String(value);
+  if (Array.isArray(value)) return `[${Array.from(value, (item) => toJson(item) ?? "null").join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const members = [];
+    for (const [key, item] of Object.entries(value)) {
+      const text = toJson(item);
+      if (text !== undefined) members.push(`${JSON.stringify(key)}:${text}`);
+    }
+    return `{${members.join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
 // 前序走訪值樹，配上 types 裡的型別（list 元素的型別鍵是 `path[]`，值的路徑是 `path[i]`）。
-// key 裡的字面點跳脫成 \.（#219），路徑文法與 set_value 一致（`a.b\.c[2]`）。
-const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+// key 裡的字面點跳脫成 \.（#219），路徑文法與 set_value 一致（`a.b\.c[2]`）。複製經 toJson／parseJson，大整數的位數不掉。
+const clone = (value) => (value === undefined ? undefined : parseJson(toJson(value)));
 const escapeKey = (key) => String(key).replace(/\./g, "\\.");
 
 function paramRows(detail) {
@@ -2264,7 +2360,7 @@ function formatDouble(number) {
 
 function displayValue(value, type) {
   if (type === "float") return formatDouble(value);
-  if (value === null || typeof value === "object") return JSON.stringify(value);
+  if (value === null || typeof value === "object") return toJson(value);
   return String(value);
 }
 
@@ -2509,7 +2605,7 @@ function paramRow(row, table) {
 // 順序本身就是資料：只給新增／移除的話，要把第三項移到第一位得刪掉重打，重打會遺失原值、也容易
 // 打錯。所以每個元素有 ↑↓ 與移除，清單有新增；全部改在擁有者的工作副本上，改完整段重畫。
 
-const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+const same = (left, right) => toJson(left) === toJson(right);
 
 function setAt(target, segments, value) {
   let node = target;
@@ -2624,10 +2720,22 @@ function rerenderList(owner, table) {
   updateOwner(owner, table.onChange);
 }
 
+// 整數欄位的字 → 值（#476）：雙精度存得下、或不是整數，照舊用 Number；存不下而寫法是整數的，照字面換成
+// BigInt——打進 9007199254740995 送出的就是它，不是雙精度近似的 …996。
+function integerValue(text) {
+  const number = Number(text);
+  const exact = Number.isInteger(number) && !Number.isSafeInteger(number) && /^-?\d+$/.test(text);
+  return exact ? BigInt(text) : number;
+}
+
+// 整數（含 BigInt）：倍數檢查與「必須是整數」都用它判斷。
+const whole = (value) => typeof value === "bigint" || Number.isInteger(value);
+
 function currentValue(control, row) {
   if (control.choices) return control.choices[control.selectedIndex];
   if (row.type === "bool") return control.checked;
-  if (row.type === "int" || row.type === "float") return Number(control.value);
+  if (row.type === "int") return integerValue(control.value);
+  if (row.type === "float") return Number(control.value);
   // 型別未知（#383）：控制項裡只有文字。文字沒被改過就送回原本的值——否則混型清單的數字 1 一經過
   // 控制項就變成 "1"，清單被判定改過，存別的欄位時整份重寫。改過的照字面存成文字（未結構化編輯）。
   if ((row.type === "unknown" || row.type === "null")
@@ -2637,8 +2745,9 @@ function currentValue(control, row) {
   return control.value;
 }
 
-// 值相對 schema 的範圍／倍數（#40）。回原因與修法；合格回空字串。倍數以容許誤差比（0.3 ÷ 0.1 在
-// 浮點數上不是整數）。
+// 值相對 schema 的範圍／倍數（#40）。回原因與修法；合格回空字串。值或界限可能是 BigInt（#476）：BigInt 和
+// Number 比大小是精確的。倍數：值與倍數都是整數時以 BigInt 求餘數，和後端 jsonschema 對整數倍數的算法
+// （instance % multipleOf）一樣精確；有一邊是小數才以容許誤差比（0.3 ÷ 0.1 在浮點數上不是整數）。
 function rangeProblem(number, hint) {
   if (!hint) return "";
   if (hint.minimum !== undefined && number < hint.minimum) return `超出範圍：不可小於 ${hint.minimum}`;
@@ -2650,8 +2759,11 @@ function rangeProblem(number, hint) {
     return `超出範圍：必須小於 ${hint.exclusiveMaximum}`;
   }
   if (hint.multipleOf !== undefined) {
-    const ratio = number / hint.multipleOf;
-    if (Math.abs(ratio - Math.round(ratio)) > 1e-9) return `必須是 ${hint.multipleOf} 的倍數`;
+    const ratio = Number(number) / Number(hint.multipleOf);
+    const off = whole(number) && whole(hint.multipleOf)
+      ? BigInt(number) % BigInt(hint.multipleOf) !== 0n
+      : Math.abs(ratio - Math.round(ratio)) > 1e-9;
+    if (off) return `必須是 ${hint.multipleOf} 的倍數`;
   }
   return "";
 }
@@ -2677,8 +2789,8 @@ function localProblem(control, row) {
   if (row.type !== "int" && row.type !== "float") return "";
   if (control.validity.badInput) return row.type === "int" ? "必須是整數，不接受小數或文字" : "必須是數字";
   if (control.value === "") return "不可為空";
-  const number = Number(control.value);
-  if (row.type === "int" && !Number.isInteger(number)) return "必須是整數，不接受小數或文字";
+  const number = row.type === "int" ? integerValue(control.value) : Number(control.value);
+  if (row.type === "int" && !whole(number)) return "必須是整數，不接受小數或文字";
   return rangeProblem(number, row.hint);
 }
 
@@ -2855,7 +2967,7 @@ async function selectChange(view, detail, change, node) {
     const url = `${API_BASE}/api/configs/${encodeURIComponent(detail.uid)}/history/${change.sha}`;
     const response = await apiFetch(url);
     if (!response.ok) throw new Refused(await loadErrorText(response));
-    const version = await response.json();
+    const version = await readValues(response);
     if (generation !== historyGeneration) return;
     renderDiff(diff, version, detail, view, change);
   } catch (error) {
@@ -2976,7 +3088,7 @@ const SCHEMA_DONE_TEXT = {
 async function describeTargetBeforeRevert(detail) {
   const response = await apiFetch(`${API_BASE}/api/configs/${encodeURIComponent(detail.uid)}`);
   if (!response.ok) throw new Refused(await loadErrorText(response));
-  const fresh = await response.json();
+  const fresh = await readValues(response);
   if (fresh.target_error) {
     return {
       warning: `⚠ 無法確認機器上的現況（${fresh.target_error}）。退版會照樣寫出，可能蓋掉看不到的現場修改。`,
@@ -3052,7 +3164,7 @@ async function revertTo(view, detail, version, changes, button) {
       // 目前版本變了：重抓單筆內容、重開歷史（列表多一筆退回舊版本），左側樹重掃狀態。
       load();
       const fresh = await apiFetch(`${API_BASE}/api/configs/${encodeURIComponent(detail.uid)}`);
-      const freshDetail = fresh.ok ? await fresh.json() : detail;
+      const freshDetail = fresh.ok ? await readValues(fresh) : detail;
       openHistory(freshDetail, `已退回到版本 ${short}，並寫出到目標。${SCHEMA_DONE_TEXT[payload.schema_effect] || ""}`
         + clearedSentence(payload.left_behind_cleared));
     } catch (error) {
@@ -3103,7 +3215,7 @@ async function openCurrentDiff(uid, errorEl) {
   try {
     const response = await apiFetch(`${API_BASE}/api/configs/${encodeURIComponent(uid)}`);
     if (!response.ok) throw new Refused(await loadErrorText(response));
-    const fresh = await response.json();
+    const fresh = await readValues(response);
     panelDetails.set(uid, fresh);
     openDiffView(fresh);
   } catch (error) {
@@ -3201,6 +3313,7 @@ function valueType(value) {
   if (Array.isArray(value)) return "list";
   if (typeof value === "object") return "dict";
   if (typeof value === "boolean") return "bool";
+  if (typeof value === "bigint") return "int";  // 雙精度存不下的整數（#476）
   if (typeof value === "number") return Number.isInteger(value) ? "int" : "float";
   return "string";
 }
