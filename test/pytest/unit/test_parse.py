@@ -1419,3 +1419,39 @@ def test_a_merged_value_sent_back_in_a_list_adds_no_alias_and_keeps_the_anchor_l
     out = _sent_back(text, "yaml", [{"v": sent, "n": 2}])
 
     assert ("&id" in out or "*id" in out, out.splitlines()[0]) == (False, text.splitlines()[0])
+
+
+def test_a_list_element_that_is_an_alias_keeps_the_alias_when_sent_back_whole():
+    # 原文就是別名的清單元素（`*x`）整份送回、只改 1：沿用的就是 anchor 的那個物件，`*x` 照原文。
+    # 用帶標籤的純量：ruamel 不記日期 anchor 的名字（日期見下一則）。
+    text = "a: &x =\nl: [*x, 1]\n"
+
+    assert _sent_back(text, "yaml", ["=", 2]) == "a: &x =\nl: [*x, 2]\n"
+
+
+@pytest.mark.parametrize(
+    ("written", "sent", "read"),
+    [
+        pytest.param("2001-12-14", "2001-12-14", _YAML_DAY, id="date"),
+        pytest.param(
+            "2001-12-14t21:59:43.10-05:00", _YAML_MOMENT_SENT, _YAML_MOMENT, id="timestamp"
+        ),
+    ],
+)
+def test_a_date_list_element_that_is_an_alias_reads_back_unchanged_when_sent_back_whole(
+    written, sent, read
+):
+    # 護欄：原文就是別名的日期、時間戳整份送回、只改 1，讀回的型別與值不變。寫出的文字不驗：ruamel
+    # 不記日期 anchor 的名字，寫出是 `&id001`／`*id001`（#475 的限定）。
+    out = _sent_back(f"a: &x {written}\nl: [*x, 1]\n", "yaml", [sent, 2])
+
+    assert _typed(values(parse(out, "yaml"))) == _typed({"a": read, "l": [read, 2]})
+
+
+def test_a_date_inside_a_spaced_toml_object_is_written_without_trailing_spaces():
+    # 護欄：一行物件裡有多餘空白、只改 n，換回的日期不帶舊位置的空白（沿用舊項本身會寫成
+    # `d = 1979-05-27 `）。只驗沒有結尾空白；改寫成 `[[l]]` 是 #480。
+    sent = [{"d": "1979-05-27", "n": 2}]
+    written = _sent_back("l = [{ d = 1979-05-27 , n = 1 }]\n", "toml", sent)
+
+    assert [line for line in written.splitlines() if line != line.rstrip()] == []
