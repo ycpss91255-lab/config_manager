@@ -26,6 +26,7 @@ from config_manager.io.errors import (
 )
 from config_manager.core.drafts import Promotion
 from config_manager.core.models import Permissions
+from config_manager.core.validate import check
 from config_manager.io.git import history
 from config_manager.io.onboard import OnboardRequest, onboard
 from config_manager.io.preflight import CONFIG_LIST_NAME
@@ -450,3 +451,23 @@ def test_a_revert_that_fails_before_recording_leaves_no_newly_written_schema(tmp
 
     assert not schema_file.exists()
     assert _git_state(repo) == before
+
+
+# ── YAML 1.2 是字串的 `=`、`<<`、`!!str`：骨架鎖成 string，這份驗得過自己的骨架（#473）──
+
+_YAML12 = "eq: =\nmg: <<\ns: !!str 0x1F\n"
+
+
+def test_yaml_1_2_strings_are_drafted_as_strings_and_pass_their_own_skeleton(tmp_path):
+    # 照 YAML 1.2 是字串（需求檔 §6.3）：骨架把三個鎖成 string。只改骨架、驗證拿到的值不是
+    # 字串的話，產生骨架後這份會被自己的 schema 擋下，所以兩件一起看。
+    repo = _repo(tmp_path)
+    uid = _managed(tmp_path, repo, content=_YAML12.encode("utf-8")).uid
+    draft_skeleton(str(repo), uid, _AUTHOR)
+
+    stored = read_schema(str(repo), _entry(repo, uid))
+
+    assert (
+        {key: stored["properties"].get(key) for key in ("eq", "mg", "s")},
+        check(_YAML12, "yaml", schema=stored),
+    ) == ({key: {"type": "string"} for key in ("eq", "mg", "s")}, [])

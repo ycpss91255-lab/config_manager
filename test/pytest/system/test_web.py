@@ -11591,3 +11591,38 @@ def test_the_history_says_a_rewrite_reset_the_owner_and_mode_from_the_list(
     assert (sent, "照清單重新寫出" in note, "不代表回到進版前的擁有者與權限" in note) == (
         (200, "rewrite"), True, True,
     )
+
+
+# ── T11：YAML 1.2 是字串的 `=`、`<<`、`!!str`：面板打得開、三列是字串（#473）──────────────
+
+
+def _opened(page, uid: str) -> None:
+    """雙擊開這一筆，等這一次的 GET /api/configs/{uid} 結束（有回應或失敗），再依結果等面板或
+    錯誤那一個出現。不只等面板：修之前出現的是錯誤，只等面板會紅在逾時。也不等回應事件：修之前
+    那個 500 是在 CORS 那一層之外產生的、沒有跨來源標頭，瀏覽器當成請求失敗，回應事件不會來。"""
+    with page.expect_request(
+        lambda request: request.method == "GET" and request.url.endswith(f"/api/configs/{uid}")
+    ) as sent:
+        page.dblclick(f"[data-testid='tree-item-{uid}']")
+    answer = sent.value.response()  # 請求失敗時是 None
+    shown = "panel" if answer is not None and answer.ok else "panel-error"
+    page.wait_for_selector(f"[data-testid='{shown}-{uid}']", state="visible")
+
+
+def _value_and_type(page, path: str) -> tuple[str, str]:
+    kind = page.inner_text(f"{_row(path)} [data-testid='param-type']")
+    return page.input_value(_param_value(path)), kind
+
+
+def test_a_config_with_yaml_1_2_strings_opens_with_string_rows(open_page, repo):
+    # 需求檔 §6.3「明確指定 YAML 1.2」：裸 `=`、`<<` 與 `!!str 0x1F` 是字串，面板照常顯示。
+    _listing_with(repo, "eq: =\nmg: <<\ns: !!str 0x1F\n")
+    page = _enter_identity(open_page())
+
+    _opened(page, _PARAM_UID)
+
+    failed = page.is_visible(f"[data-testid='panel-error-{_PARAM_UID}']")
+    rows = {} if failed else {path: _value_and_type(page, path) for path in ("eq", "mg", "s")}
+    assert (failed, rows) == (
+        False, {"eq": ("=", "string"), "mg": ("<<", "string"), "s": ("0x1F", "string")},
+    )

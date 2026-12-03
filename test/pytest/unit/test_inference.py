@@ -437,3 +437,26 @@ def test_a_key_containing_a_dot_keeps_its_escape_in_the_listing():
 
     assert list(schema["properties"]) == ["a.b"]
     assert manual_types(schema) == {"a\\.b": "bool"}
+
+
+# ── #473：YAML 1.2 是字串的 `=`、`<<`、`!!str` 推成 string；其他標籤寫法照舊 ─────────────
+
+
+def test_yaml_1_2_strings_infer_as_string_wherever_the_value_sits():
+    # 需求檔 §6.3「明確指定 YAML 1.2」：值在巢狀、清單、經 merge 繼承的位置也是字串。
+    # `<<` 當鍵照舊展開：child 仍有 s。
+    data = values(parse(
+        "a:\n  eq: =\nl: [=, <<, !!str 0x1F]\nbase: &b\n  s: !!str 0x1F\nchild:\n  <<: *b\n",
+        "yaml",
+    ))
+
+    types = infer_types(data)
+
+    assert (types["a.eq"], types["l[]"], types.get("child.s")) == ("string",) * 3
+
+
+def test_other_yaml_tags_are_left_as_they_were_read():
+    # 這張只改三種寫法：自訂標籤 `!foo`、明寫的 `!!value` 照舊推成 unknown。
+    data = values(parse("x: !foo bar\ny: !!value =\n", "yaml"))
+
+    assert infer_types(data) == {"x": "unknown", "y": "unknown"}

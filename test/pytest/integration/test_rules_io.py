@@ -146,3 +146,19 @@ right = "hi"
     assert sorted(str(p.rule) for p in problems) == ["lo-below-hi", FILE_RULE, FILE_RULE]
     said = " ".join(p.message for p in problems)
     assert "zzzzzzz9" in said and "nope" in said
+
+
+def test_a_reference_offers_yaml_1_2_strings_as_strings(tmp_path):
+    # 被對照的那一份寫裸 `=`、`<<` 與 `!!str 0x1F`，照 YAML 1.2 是字串（需求檔 §6.3，#473）。
+    # 這一份寫的是加了引號的同樣字串（讀法不受 #473 影響），所以要在可選的值裡。
+    repo = _repo(tmp_path)
+    marks = _managed(tmp_path, repo, "marks.yaml", b"eq: =\nmg: <<\ns: !!str 0x1F\n")
+    picks = "pe: '='\npm: '<<'\nps: '0x1F'\n"
+    entry = _managed(tmp_path, repo, "picks.yaml", picks.encode("utf-8"))
+    _write_rules(repo, entry.uid, "".join(
+        f'[[rules]]\nid = "{left}-is-a-mark"\nleft = "{left}"\n'
+        f'in = {{ config = "{marks.uid}", field = "{field}" }}\n\n'
+        for left, field in (("pe", "eq"), ("pm", "mg"), ("ps", "s"))
+    ))
+
+    assert _warned(repo, entry.uid, picks) == []

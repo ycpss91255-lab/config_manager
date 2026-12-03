@@ -45,7 +45,7 @@ from config_manager.core.errors import (
     UnrepresentableValue,
     UnsupportedFormat,
 )
-from config_manager.core.yaml_constructor import LocatingConstructor
+from config_manager.core.yaml_constructor import LocatingConstructor, yaml12_values
 
 
 @dataclass
@@ -504,12 +504,15 @@ def values(parsed: Parsed) -> object:
     yaml／toml 的 `document` 本身就是可走訪的 round-trip 結構；json／ini 的 `document` 是
     **原文字串**（為逐位元組往返而存，#217／ADR-00000029），需要值時在這裡再 parse 一次。
     raw 不解析，`document` 是原文字串、沒有結構化值（呼叫端不對 raw 做型別推斷）。
+    yaml 照 1.2 讀：值位置的裸 `=`、`<<` 與 `!!str` 標的純量給字串（#473，`yaml12_values`）。
     """
     match parsed.fmt:
         case "json":
             return json.loads(cast(str, parsed.document))
         case "ini":
             return _ini_document(cast(str, parsed.document))
+        case "yaml":
+            return yaml12_values(parsed.document, parsed.yaml_text)
         case _:
             return parsed.document
 

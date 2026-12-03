@@ -199,3 +199,33 @@ def test_two_rules_with_the_same_id_are_refused():
 
 def test_an_empty_rules_file_has_no_rules():
     assert check_rules(_GOOD, "yaml", _rules("")) == []
+
+
+# ── YAML 1.2 是字串的 `=`、`<<`、`!!str` 和同樣的字串相等（#473）────────────────────
+
+_YAML12_RULES = """\
+[[rules]]
+id = "eq-is-equals-sign"
+left = "eq"
+op = "=="
+value = "="
+
+[[rules]]
+id = "mg-is-merge-sign"
+left = "mg"
+op = "=="
+value = "<<"
+
+[[rules]]
+id = "s-is-hex-text"
+left = "s"
+op = "=="
+value = "0x1F"
+"""
+
+
+def test_yaml_1_2_strings_equal_the_same_fixed_text():
+    # 裸 `=`、`<<` 與 `!!str 0x1F` 照 YAML 1.2 是字串（需求檔 §6.3）：和同樣的固定字串比，相等。
+    text = "eq: =\nmg: <<\ns: !!str 0x1F\n"
+
+    assert _found(check_rules(text, "yaml", _rules(_YAML12_RULES))) == []
