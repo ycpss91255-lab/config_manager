@@ -75,7 +75,7 @@ def _read(node: object, done: dict[int, object], busy: set[int]) -> object:
     """`done`：處理過的容器（錨點共用的子樹只轉一次）；`busy`：正在處理的容器（遞迴參照沿用
     原物件，之後的推斷照舊丟 RecursionError、由呼叫端接住）。"""
     if isinstance(node, TaggedScalar):
-        return str(node.value) if _yaml12_string(node) else node
+        return yaml12_scalar(node)
     if not isinstance(node, (dict, list)) or id(node) in busy:
         return node
     if id(node) not in done:
@@ -97,6 +97,15 @@ def _rebuilt(
     if all(new is old for old, new in items):
         return node
     return [new for _old, new in items]
+
+
+def yaml12_scalar(scalar: TaggedScalar) -> object:
+    """一個帶標籤的純量照 YAML 1.2 讀的值：`=`、`<<`、`!!str` 換成字串，其餘照原樣（#473）。
+
+    `values()`（經 `yaml12_values`）與改值時產生 API 給的寫法（`core/value_match.api_spelling`，
+    #475）用的是這同一段：比對的寫法和 API 給的不會分岔。
+    """
+    return str(scalar.value) if _yaml12_string(scalar) else scalar
 
 
 def _yaml12_string(scalar: TaggedScalar) -> bool:

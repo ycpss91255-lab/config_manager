@@ -23,7 +23,7 @@ import json
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, time
 from typing import Any, cast
 
 import tomlkit
@@ -639,13 +639,37 @@ def _yaml_item(value: object, old: object) -> object:
 
 def _toml_item(value: object, old: object) -> object:
     """tomlkit 賦值會重建項目、丟掉行內註解與縮排；把舊項的 trivia 搬到新項才保得住。"""
-    item = tomlkit.item(value)
+    item = tomlkit.item(_toml_dates_kept(value, old))
     if isinstance(old, Item):
         item.trivia.indent = old.trivia.indent
         item.trivia.comment_ws = old.trivia.comment_ws
         item.trivia.comment = old.trivia.comment
         item.trivia.trail = old.trivia.trail
     return item
+
+
+def _toml_dates_kept(value: object, old: object) -> object:
+    """新值裡沒改的日期類換回照原文寫的項（#475）：送來的是 API 給的字串，直接重建就寫成了字串。
+
+    換成的是用舊項的原文重新讀出的新項（`tomlkit.value`），不是舊項本身：舊項的 trivia 屬於它原本
+    的位置——tomlkit 讀一行的物件時，裡面的值結尾不帶換行；陣列被重建成 `[[l]]` 之後原樣搬過去，
+    推論會和下一個鍵黏成一行（讀 tomlkit 的解析器推得，沒有單獨量）。清單照 `twins` 配對（調序後也
+    跟著元素走）、對照表逐鍵往下。只換日期類：其他沒改的純量（`0x1F`、單引號字串）與陣列本身怎麼
+    重建照現行，那是 #480 的範圍。
+    """
+    if isinstance(value, list) and isinstance(old, list):
+        return [
+            item if twin is None else _toml_dates_kept(item, old[twin])
+            for item, twin in zip(value, twins(value, old), strict=True)
+        ]
+    if isinstance(value, dict) and isinstance(old, dict):
+        return {
+            key: _toml_dates_kept(item, old[key]) if key in old else item
+            for key, item in value.items()
+        }
+    if isinstance(old, Item) and isinstance(old, (date, time)) and same(value, old):
+        return tomlkit.value(old.as_string())
+    return value
 
 
 # json 的原地替換（F9）：整份 json.dumps 重寫會把沒改的一行陣列拆成一項一行、把空白與跳脫

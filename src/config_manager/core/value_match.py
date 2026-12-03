@@ -3,14 +3,25 @@
 介面改清單裡任何一處都送出最外層的整個清單，而且是純 dict／list（經 JSON，#46）；寫回要分得出
 哪裡沒改，沒改的部分才沿用原文的寫法（F9）。`same` 判斷沒改（值與種類都相同；double 的例外見
 `keep_double`），`twins` 把新清單的每一項配到舊清單的一項（調序、增刪之後也跟著元素走）。
-`core/parse` 的 yaml 與 json 寫回共用這一套。
+`core/parse` 的 yaml 與 json 寫回共用這一套（toml 只用來換回沒改的日期類，#475）。
 
-從 `core/parse.py` 原樣搬出來（#475），因為那支已經貼近 pylint 的 1000 行上限。
+送來的字串等於舊值在 API 給的寫法，也算沒改（`api_spelling`，#475）：型別是 unknown 的值（日期、
+時間戳，YAML 1.2 是字串的 `=`、`<<`、`!!str`），頁面沒改時送回的是 `GET /api/configs/{uid}` 給的
+那個字串；型別由系統決定、使用者不能改（需求檔 §7.5.1），所以字串相同就不是使用者改的（§5.2
+「僅改動使用者實際修改的部分」）。
+
+比對與配對那幾支從 `core/parse.py` 原樣搬出來（#475），因為那支已經貼近 pylint 的 1000 行上限。
 """
 
 from __future__ import annotations
 
 from collections.abc import Hashable, Sequence
+from datetime import date, time
+
+from pydantic import TypeAdapter
+from ruamel.yaml.comments import TaggedScalar
+
+from config_manager.core.yaml_constructor import yaml12_scalar
 
 
 def keep_double(value: object, old: object) -> object:
@@ -91,6 +102,10 @@ def _bucket(value: object) -> object:
         return frozenset((key, _bucket(item)) for key, item in value.items())
     if isinstance(value, list):
         return tuple(_bucket(item) for item in value)
+    # 日期類照 API 給的寫法分桶：送回的字串才和它同桶（調序之後也找得到，#475）
+    spelled = api_spelling(value)
+    if spelled is not None:
+        return spelled
     return value if isinstance(value, Hashable) else repr(value)
 
 
@@ -104,6 +119,8 @@ def same(value: object, old: object) -> bool:
         )
     if isinstance(value, list) and isinstance(old, list):
         return len(value) == len(old) and all(map(same, value, old))
+    if isinstance(value, str) and (spelled := api_spelling(old)) is not None:
+        return value == spelled  # 送回的是 API 給的寫法：沒改（#475）
     value = keep_double(value, old)
     return _kind(value) is _kind(old) and bool(value == old)
 
@@ -111,3 +128,25 @@ def same(value: object, old: object) -> bool:
 def _kind(value: object) -> type:
     # bool 是 int 的子類別，要先比；ruamel 的 ScalarFloat、ScalarInt、引號字串各歸 float、int、str。
     return next((kind for kind in (bool, int, float, str) if isinstance(value, kind)), type(value))
+
+
+# API 回應的值怎麼寫成 JSON：`GET /api/configs/{uid}` 的回傳註記是 `dict[str, object]`，FastAPI
+# 以它為 response model，值經 pydantic 的 JSON 模式照執行時的型別寫出（時間戳的 `.100000`、UTC 的
+# `Z` 都是它的寫法，不是 `isoformat()`）。拿同一個序列化器，產生的寫法才和頁面拿到的相同。
+_API_JSON: TypeAdapter[object] = TypeAdapter(object)
+
+
+def api_spelling(old: object) -> str | None:
+    """`old` 經 API（`GET /api/configs/{uid}`）給的寫法，是字串的才回；其餘回 None（#475）。
+
+    只認兩種：YAML 1.2 是字串的 `=`、`<<`、`!!str`（和 `values()` 同一段轉換，`yaml12_scalar`，
+    #473），與日期、時間戳、時間（ruamel 的 TimeStamp、tomlkit 的 Date／DateTime／Time 都是
+    子類別）。其他種類送來字串就是改了型別，照 `same` 比種類；數值陣列也不必每項多序列化一次。
+    """
+    if isinstance(old, TaggedScalar):
+        read = yaml12_scalar(old)
+        return read if isinstance(read, str) else None
+    if isinstance(old, (date, time)):
+        written = _API_JSON.dump_python(old, mode="json")
+        return written if isinstance(written, str) else None
+    return None
