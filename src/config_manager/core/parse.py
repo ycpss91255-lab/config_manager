@@ -18,6 +18,7 @@ configobj 補尾換行、去引號、壓 CRLF、吃尾隨空白，#217），故�
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import re
@@ -45,7 +46,7 @@ from config_manager.core.errors import (
     UnrepresentableValue,
     UnsupportedFormat,
 )
-from config_manager.core.value_match import keep_double, same, twins
+from config_manager.core.value_match import api_spelling, keep_double, same, twins
 from config_manager.core.yaml_constructor import LocatingConstructor, yaml12_values
 
 
@@ -604,6 +605,8 @@ def _yaml_item(value: object, old: object) -> object:
     `keep_double` 每一層都套，巢狀的 double 改成整數樣子也帶小數點。
     """
     if same(value, old):
+        if isinstance(value, str) and api_spelling(old) is not None:
+            return _unshared(old)
         return old
     value = keep_double(value, old)
     # 清成空的不借寫法：空清單寫不成分行，帶著舊註解會寫出不合法的 yaml，照引擎預設寫 `[]`／`{}`。
@@ -635,6 +638,19 @@ def _yaml_item(value: object, old: object) -> object:
         # 裸字，用 YAML 1.1 讀的 ROS 會當成布林。
         return type(old)(value)
     return value
+
+
+def _unshared(old: object) -> object:
+    """和 `old` 等值、帶著同樣屬性（ruamel 記寫法的 `_yaml`、標籤）的新物件（#475）。
+
+    送回 API 寫法的日期類、帶標籤的純量算沒改，但不沿用舊物件本身：它可能也在別處——以 `<<`
+    繼承的鍵和 anchor 裡的值是同一個物件。ruamel 寫出時同一個物件出現兩次就加上 `&id001`／
+    `*id001`，連 anchor 那一行都改了；它只對字串、數字、布林不做別名，那些照舊沿用舊節點。
+    """
+    twin = copy.copy(old)
+    if hasattr(old, "__dict__"):
+        vars(twin).update(vars(old))
+    return twin
 
 
 def _toml_item(value: object, old: object) -> object:
