@@ -21,7 +21,7 @@ from __future__ import annotations
 import io
 import json
 import re
-from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
@@ -45,6 +45,7 @@ from config_manager.core.errors import (
     UnrepresentableValue,
     UnsupportedFormat,
 )
+from config_manager.core.value_match import keep_double, same, twins
 from config_manager.core.yaml_constructor import LocatingConstructor, yaml12_values
 
 
@@ -334,7 +335,7 @@ def _yaml_timestamps(text: str, document: object, fresh: object) -> dict[tuple[i
 def _same_moment(value: datetime, old: object) -> bool:
     """種類、時刻、時區位移都相同。帶時區的 datetime 用 `==` 只比時刻（`-05:00` 與 `Z` 的同一刻
     也相等），位移要另外比。"""
-    return isinstance(old, datetime) and _same(value, old) and value.utcoffset() == old.utcoffset()
+    return isinstance(old, datetime) and same(value, old) and value.utcoffset() == old.utcoffset()
 
 
 def _yaml_items(document: object) -> Iterator[tuple[Any, Any, object]]:
@@ -590,31 +591,7 @@ def _assign(
         node = _child(node, segment, path)
     last = segments[-1]
     old = _child(node, last, path)
-    node[last] = make(_keep_double(value, old), old)
-
-
-def _keep_double(value: object, old: object) -> object:
-    """舊值是 double、新值是整數 → 轉成 float，寫出才帶小數點（ADR-00000013）。
-
-    JSON 分不出 `5` 與 `5.0`（介面送來的 5.0 到這裡已是 int）；型別由原值決定、不由新值的
-    寫法決定，不然改一次 double 就把它降成 int——ROS 2 最常見的型別錯誤正是這樣造出來的。
-    bool 是 int 的子類別，明確排除。
-    """
-    if isinstance(old, float) and isinstance(value, int) and not isinstance(value, bool):
-        return float(value)
-    # 整個清單替換（#46）：原本是 double 清單的，新元素寫成整數樣子也要帶小數點——與單一欄位
-    # 同一條規則，清單裡新增的那一項才不會變成 ROS 讀不了的 int。
-    if (
-        isinstance(value, list)
-        and isinstance(old, Sequence)
-        and not isinstance(old, (str, bytes))
-        and any(isinstance(item, float) for item in old)
-    ):
-        return [
-            float(item) if isinstance(item, int) and not isinstance(item, bool) else item
-            for item in value
-        ]
-    return value
+    node[last] = make(keep_double(value, old), old)
 
 
 def _yaml_item(value: object, old: object) -> object:
@@ -624,11 +601,11 @@ def _yaml_item(value: object, old: object) -> object:
     `[a, b]`、註解、引號、`1.0`）全記在舊節點身上，直接賦值就全丟了（U36：沒改的
     `ports: [8301]` 被拆成分行）。所以逐層比：值沒變就放回舊節點本身；變了的清單／對照表建新的
     round-trip 物件、搬舊節點的屬性（一行或分行、註解），裡面再逐項往下比。內容與順序照新值。
-    `_keep_double` 每一層都套，巢狀的 double 改成整數樣子也帶小數點。
+    `keep_double` 每一層都套，巢狀的 double 改成整數樣子也帶小數點。
     """
-    if _same(value, old):
+    if same(value, old):
         return old
-    value = _keep_double(value, old)
+    value = keep_double(value, old)
     # 清成空的不借寫法：空清單寫不成分行，帶著舊註解會寫出不合法的 yaml，照引擎預設寫 `[]`／`{}`。
     if value and isinstance(value, dict) and isinstance(old, CommentedMap):
         # 鍵照原本的順序：介面經 JS 物件送回，`"10"` 這類數字樣子的鍵會被排到前面，不能跟著它排。
@@ -640,16 +617,16 @@ def _yaml_item(value: object, old: object) -> object:
         old.copy_attributes(kept_map)
         return kept_map
     if value and isinstance(value, list) and isinstance(old, CommentedSeq):
-        twins = _twins(value, old)
+        matched = twins(value, old)
         kept_seq = CommentedSeq(
             item if twin is None else _yaml_item(item, old[twin])
-            for item, twin in zip(value, twins, strict=True)
+            for item, twin in zip(value, matched, strict=True)
         )
         # 清單的註解與原文行列（lc）都以**位置**為索引，調序、增刪後要跟著元素走。memo 讓搬過來
         # 的是一份複本，重排的是複本，舊節點不動。
         old.copy_attributes(kept_seq, memo={})
         for table in (kept_seq.ca.items, kept_seq.lc.data or {}):
-            moved = {index: table[twin] for index, twin in enumerate(twins) if twin in table}
+            moved = {index: table[twin] for index, twin in enumerate(matched) if twin in table}
             table.clear()
             table.update(moved)
         return kept_seq
@@ -658,82 +635,6 @@ def _yaml_item(value: object, old: object) -> object:
         # 裸字，用 YAML 1.1 讀的 ROS 會當成布林。
         return type(old)(value)
     return value
-
-
-def _twins(value: list[object], old: Sequence[object]) -> list[int | None]:
-    """新清單每一項向舊清單的哪一項借寫法（舊索引；None＝新項，照預設寫）。yaml 與 json 共用。
-
-    配過的舊項不再配，依序：同一位置、值沒變的（最常見：改的是別處）；值沒變、換了位置的（調序、
-    前面增刪過），它們照樣帶著自己的註解與寫法——按值分桶找、不逐對比，逐對是 n²，幾千項的數值
-    陣列存一次就要好幾秒；最後才是改過的項。
-    """
-    twins: list[int | None] = [
-        position if position < len(old) and _same(item, old[position]) else None
-        for position, item in enumerate(value)
-    ]
-    free = set(range(len(old))).difference(twins)
-    buckets: dict[object, list[int]] = {}
-    for index in sorted(free):
-        buckets.setdefault(_bucket(old[index]), []).append(index)
-    for position, item in enumerate(value):
-        bucket = buckets.get(_bucket(item), []) if twins[position] is None else []
-        twin = next((index for index in bucket if _same(item, old[index])), None)
-        if twin is not None:
-            bucket.remove(twin)
-            free.remove(twin)
-            twins[position] = twin
-    # 改過的項：全體一起排，沒改的欄位最多的先配、一樣多時同一位置優先——逐項依位置配，排在前面的
-    # 新項（一個欄位都沒對上）會先搶走同一位置那個舊項，真正被改的那一項反而沒得借，寫成新項。
-    claims = sorted(
-        (
-            (_alike(item, old[index]), index == position, index, position)
-            for position, item in enumerate(value)
-            if twins[position] is None
-            # 對照表才比欄位，其他種類只能照位置配（也免得幾千項的數值陣列逐對比）
-            for index in (free if isinstance(item, dict) else free & {position})
-        ),
-        reverse=True,
-    )
-    for alike, same_place, index, position in claims:
-        if (alike or same_place) and twins[position] is None and index in free:
-            free.remove(index)
-            twins[position] = index
-    return twins
-
-
-def _alike(value: object, old: object) -> int:
-    """兩個對照表有幾個欄位的值沒變；有一邊不是對照表就是 0。"""
-    if not isinstance(value, dict) or not isinstance(old, dict):
-        return 0
-    return sum(key in old and _same(item, old[key]) for key, item in value.items())
-
-
-def _bucket(value: object) -> object:
-    """分桶的鍵：值相同的一定同桶（1、1.0、True 同桶無妨，桶內再由 `_same` 細比）。"""
-    if isinstance(value, dict):
-        return frozenset((key, _bucket(item)) for key, item in value.items())
-    if isinstance(value, list):
-        return tuple(_bucket(item) for item in value)
-    return value if isinstance(value, Hashable) else repr(value)
-
-
-def _same(value: object, old: object) -> bool:
-    """值與種類都沒變。Python 裡 `True == 1`、`1 == 1.0`，寫回去卻是不同的字，種類也要相同；
-    唯一的例外：舊值是 double、新值送來整數樣子，算同一個值（JSON 分不出 5 與 5.0，同
-    `_keep_double`）。只逐項比、不套它整個清單的規則——沒改的 `[1, 0.5]` 不算改成 `[1.0, 0.5]`。"""
-    if isinstance(value, dict) and isinstance(old, dict):
-        return value.keys() == old.keys() and all(
-            _same(item, old[key]) for key, item in value.items()
-        )
-    if isinstance(value, list) and isinstance(old, list):
-        return len(value) == len(old) and all(map(_same, value, old))
-    value = _keep_double(value, old)
-    return _kind(value) is _kind(old) and bool(value == old)
-
-
-def _kind(value: object) -> type:
-    # bool 是 int 的子類別，要先比；ruamel 的 ScalarFloat、ScalarInt、引號字串各歸 float、int、str。
-    return next((kind for kind in (bool, int, float, str) if isinstance(value, kind)), type(value))
 
 
 def _toml_item(value: object, old: object) -> object:
@@ -790,19 +691,19 @@ def _json_splice(text: str, start: int, end: int, value: object) -> str:
     照抄（`1.50`、`1e3`、unicode 跳脫這類寫法也不動）；物件的鍵沒變→照原文的鍵順序逐個成員往下
     比（介面經 JS 物件送回，數字樣子的鍵會被排到前面，不能當成改了）；清單→按值配對新舊元素
     （`_json_relist`）；其餘（換了鍵、換了型別）才把這一個值整個重寫。double 的規則每一層都套
-    （`_keep_double`），沒改的 double 不因介面把 1.0 送成 1 而降成 int。
+    （`keep_double`），沒改的 double 不因介面把 1.0 送成 1 而降成 int。
     """
     old = json.loads(text[start:end])
     if not isinstance(value, list):
-        value = _keep_double(value, old)
-    if _same(value, old):  # 種類也要相同：1、1.0、true 寫出來各不相同
+        value = keep_double(value, old)
+    if same(value, old):  # 種類也要相同：1、1.0、true 寫出來各不相同
         return text[start:end]
     if isinstance(value, dict) and isinstance(old, dict) and value.keys() == old.keys():
         members = _json_members(text, start)
         return _json_patch(text, start, end, [(members[key], value[key]) for key in old])
     if isinstance(value, list) and isinstance(old, list) and value and old:
         return _json_relist(text, start, end, value, old)
-    return _json_dumps(_keep_double(value, old), text, _json_margin(text, start, end))
+    return _json_dumps(keep_double(value, old), text, _json_margin(text, start, end))
 
 
 def _json_patch(
@@ -819,7 +720,7 @@ def _json_patch(
 
 
 def _json_relist(text: str, start: int, end: int, value: list[Any], old: list[Any]) -> str:
-    """清單：新舊元素按值配對（與 yaml 同一套 `_twins`），配到的從它自己的原文往下換——調序、
+    """清單：新舊元素按值配對（與 yaml 同一套 `twins`），配到的從它自己的原文往下換——調序、
     刪一項又改另一項時，沒改的那一項連 `2.50`、跳脫都留著。沒配到的新元素照第一項的樣子寫（一行
     或分行），double 依整個清單的規則（有一項是 double 就把整數轉成小數）。
 
@@ -827,12 +728,12 @@ def _json_relist(text: str, start: int, end: int, value: list[Any], old: list[An
     從 `[` 到第一項之間的空白看出是一行還是分行。
     """
     spans = list(_json_members(text, start).values())
-    fresh = cast(list[Any], _keep_double(value, old))
+    fresh = cast(list[Any], keep_double(value, old))
     pieces = [
         _json_dumps(fresh[index], text, _json_margin(text, *spans[0]))
         if twin is None
         else _json_splice(text, *spans[twin], value[index])
-        for index, twin in enumerate(_twins(value, old))
+        for index, twin in enumerate(twins(value, old))
     ]
     gaps = [text[left[1] : right[0]] for left, right in zip(spans, spans[1:], strict=False)]
     if not gaps:
