@@ -7424,3 +7424,116 @@ def test_inspect_a_broken_file_names_the_parser_reason_without_a_format_suggesti
 
     message = _detail(exc.value)["message"]
     assert ("expected ',' or ']'" in message, "改選" in message) == (True, False)
+
+
+# ── T9：YAML 1.2 是字串的 `=`、`<<`、`!!str` 讀成字串（#473）──────────────────────
+# 需求檔 §6.3「明確指定 YAML 1.2」：1.2 的 core schema 沒有 value、merge 兩種型別，裸 `=`、`<<`
+# 是字串；`!!str 0x1F` 明寫成字串。ruamel（typ='rt'）照 1.1 讀成帶標籤的物件，轉不了 JSON，單筆
+# 內容回裸 500。這幾則用這一則自己的服務：修之前這幾份若放進共用的設定庫，別則的搜尋命中它們
+# 時也會 500（讀碼推論），紅燈就不只出在這幾則。
+
+_YAML12_ONE_EACH = [
+    pytest.param(b"eq: =\n", "eq", "=", id="value"),
+    pytest.param(b"mg: <<\n", "mg", "<<", id="merge"),
+    pytest.param(b"s: !!str 0x1F\n", "s", "0x1F", id="str"),
+]
+_YAML12_ALL = b"eq: =\nmg: <<\ns: !!str 0x1F\n"
+_YAML12_READ = {"eq": "=", "mg": "<<", "s": "0x1F"}
+_YAML12_TYPES = {"eq": "string", "mg": "string", "s": "string"}
+
+
+def _detail_or_status(api, path):
+    """GET 的回應；讀不了時回狀態碼（修之前轉不了 JSON，是 500）。不丟例外，紅在斷言。"""
+    try:
+        return _get(api, path)
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def _picked(detail, *paths):
+    """回應裡這幾個欄位（`a.b` 是巢狀的）；回應是狀態碼時原樣回它。"""
+    if isinstance(detail, int):
+        return detail
+    picked = []
+    for path in paths:
+        value = detail
+        for key in path.split("."):
+            value = value[key]
+        picked.append(value)
+    return tuple(picked)
+
+
+@pytest.mark.parametrize(("content", "key", "read"), _YAML12_ONE_EACH)
+def test_a_value_that_is_a_string_in_yaml_1_2_reads_back_as_a_string(
+    own_api, fresh_sources, content, key, read
+):
+    # 三份檔各一個值：單筆內容回 200，值是字串、型別是 string。
+    entry = _onboard_as(own_api, fresh_sources, f"yaml12_{key}.yaml", content, "yaml")
+
+    detail = _detail_or_status(own_api, f"/api/configs/{entry['uid']}")
+
+    assert _picked(detail, "values", "types") == ({key: read}, {key: "string"})
+
+
+def test_a_target_edited_to_yaml_1_2_strings_reads_back_as_strings(own_api, fresh_sources):
+    # 來源沒有、目標在介面外被改成含這三個值：目標現況的值是字串、型別是 string。
+    entry = _drifted(own_api, fresh_sources, "yaml12_target.yaml", edited=_YAML12_ALL)
+
+    detail = _detail_or_status(own_api, f"/api/configs/{entry['uid']}")
+
+    assert _picked(detail, "target_values", "target_types") == (_YAML12_READ, _YAML12_TYPES)
+
+
+def test_the_imported_version_reads_yaml_1_2_strings_as_strings(own_api, fresh_sources):
+    # 歷史的一版（納管那一版）：那一版與現況（current）的值都是字串、型別是 string。
+    entry = _onboard_as(own_api, fresh_sources, "yaml12_history.yaml", _YAML12_ALL, "yaml")
+    sha = _history(own_api, entry["uid"], "import")[0]["sha"]
+
+    version = _detail_or_status(own_api, f"/api/configs/{entry['uid']}/history/{sha}")
+
+    assert _picked(version, "values", "types", "current.values", "current.types") == (
+        _YAML12_READ, _YAML12_TYPES, _YAML12_READ, _YAML12_TYPES,
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "key", "read"),
+    [
+        pytest.param("eq", "eq", "=", id="name-value"),
+        pytest.param("mg", "mg", "<<", id="name-merge"),
+        pytest.param("0x1F", "s", "0x1F", id="value-str"),
+    ],
+)
+def test_searching_a_yaml_1_2_string_parameter_returns_its_value_as_a_string(
+    own_api, fresh_sources, query, key, read
+):
+    # 以參數名稱（eq、mg）或參數值（0x1F）命中：回 200，命中的參數值是字串。
+    entry = _onboard_as(own_api, fresh_sources, "yaml12_search.yaml", _YAML12_ALL, "yaml")
+
+    result = _detail_or_status(own_api, f"/api/search?{urllib.parse.urlencode({'q': query})}")
+
+    params = result if isinstance(result, int) else [
+        hit["params"] for hit in result["hits"] if hit["uid"] == entry["uid"]
+    ]
+    assert params == [[{"path": key, "value": read}]]
+
+
+def test_a_draft_reads_yaml_1_2_strings_back_as_strings(own_api, fresh_sources):
+    # 存了草稿（只改 n）：draft_values 裡這三個值是字串。
+    content = _YAML12_ALL + b"n: 1\n"
+    entry = _onboard_as(own_api, fresh_sources, "yaml12_draft.yaml", content, "yaml")
+    _post(own_api, "/api/drafts", {"uid": entry["uid"], "edits": {"n": 2}})
+
+    detail = _detail_or_status(own_api, f"/api/configs/{entry['uid']}")
+
+    assert _picked(detail, "draft_values") == ({**_YAML12_READ, "n": 2},)
+
+
+def test_inspect_types_yaml_1_2_strings_as_string(own_api, fresh_sources):
+    # 納管預覽的型別和單筆內容一致（§6.3「納管時顯示每個值的解析型別供使用者確認」）。
+    _set_session(own_api)
+    source = _write_source(fresh_sources, "yaml12_inspect.yaml", _YAML12_ALL)
+
+    preview = _post(own_api, "/api/inspect", {"source_path": source, "format": "yaml"})
+
+    assert preview["types"] == _YAML12_TYPES
