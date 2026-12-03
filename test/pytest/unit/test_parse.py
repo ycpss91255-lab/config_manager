@@ -1400,3 +1400,22 @@ def test_a_yaml_list_sent_back_whole_keeps_its_yaml_1_2_strings_as_written():
     text = "l:\n- =\n- <<\n- !!str 0x1F\n- 1\n"
 
     assert _sent_back(text, "yaml", ["=", "<<", "0x1F", 2]) == "l:\n- =\n- <<\n- !!str 0x1F\n- 2\n"
+
+
+@pytest.mark.parametrize(
+    ("written", "sent"),
+    [
+        pytest.param("2001-12-14", "2001-12-14", id="date"),
+        pytest.param("2001-12-14t21:59:43.10-05:00", _YAML_MOMENT_SENT, id="timestamp"),
+        pytest.param("=", "=", id="yaml-1-2-string"),
+    ],
+)
+def test_a_merged_value_sent_back_in_a_list_adds_no_alias_and_keeps_the_anchor_line(written, sent):
+    # 清單元素以 `<<` 繼承 anchor 裡的值、整份送回只改 n：沿用的舊值不能是 anchor 裡的同一個物件——
+    # ruamel 遇到同一個物件出現兩次會加上 `&id001`／`*id001`，連 anchor 那一行都改了。只斷言這兩件；
+    # 繼承來的鍵怎麼寫回（`l[0]` 那幾行）是 #474 的範圍。
+    text = f"base: &b {{v: {written}, n: 1}}\nl:\n- <<: *b\n  n: 1\n"
+
+    out = _sent_back(text, "yaml", [{"v": sent, "n": 2}])
+
+    assert ("&id" in out or "*id" in out, out.splitlines()[0]) == (False, text.splitlines()[0])
