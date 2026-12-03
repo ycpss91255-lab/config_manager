@@ -4400,9 +4400,9 @@ def test_a_draft_adopted_with_a_rule_warning_asks_for_the_reason_when_reopened(
 _SECOND_UID = "mfz3k9q2"
 
 
-def _listing_many(repo, contents: dict) -> dict:
-    """多筆條目（name → yaml 內容），uid 依序 mfz3k9q1、mfz3k9q2…；目標＝來源→一致。
-    回 name → 目標路徑。"""
+def _listing_many(repo, contents: dict, fmt: str = "yaml") -> dict:
+    """多筆條目（name → 內容，格式都是 `fmt`，預設 yaml），uid 依序 mfz3k9q1、mfz3k9q2…；
+    目標＝來源→一致。回 name → 目標路徑。"""
     # 目標放在白名單根（repo 夾具種的 `targets/`）底下、權限用目前的 uid／gid：進版會真的寫出到
     # 目標（白名單逃逸檢查＋chown），`deployed/`＋root:root 的樣本只夠比狀態、寫不出去。
     header = _LIST_HEADER.replace('owner = "root"', f'owner = "{os.getuid()}"').replace(
@@ -4410,10 +4410,13 @@ def _listing_many(repo, contents: dict) -> dict:
     )
     entries, targets = "", {}
     for index, (name, content) in enumerate(contents.items(), start=1):
-        (repo / "files" / f"{name}.yaml").write_text(content, encoding="utf-8")
-        target = repo / "targets" / f"{name}.yaml"
+        (repo / "files" / f"{name}.{fmt}").write_text(content, encoding="utf-8")
+        target = repo / "targets" / f"{name}.{fmt}"
         target.write_text(content, encoding="utf-8")
-        entries += _ENTRY.format(uid=f"mfz3k9q{index}", name=name, target=target, groups="")
+        entry = _ENTRY.format(uid=f"mfz3k9q{index}", name=name, target=target, groups="")
+        entries += entry.replace(f'"files/{name}.yaml"', f'"files/{name}.{fmt}"').replace(
+            'format   = "yaml"', f'format   = "{fmt}"'
+        )
         targets[name] = target
     (repo / "config-list.toml").write_text(header + entries, encoding="utf-8")
     return targets
@@ -7085,6 +7088,324 @@ def test_revert_confirmation_still_compares_only_the_shown_text(open_page, brows
     page.click("[data-testid='confirm-cancel']")
 
     assert asked["warning_visible"] is False
+
+
+# ── 超過 2^53 的整數照位數顯示、送回、比對與檢查（#476）─────────────────────────────────
+# JSON 的數字在頁面上一律是雙精度：9007199254740993 讀進來變成 …992，30 位數的整數變成浮點。欄位表
+# 顯示的不是檔案裡的值，清單整份送回時沒改的元素也被寫成別的數（§5.2、§0.6 P1）。修在頁面讀值、送值
+# 與驗證那一層，API 的表示不變（§3.5.1）。前面幾則修之前紅，紅在斷言：等的元素修之前也會出現
+# （歷史等那一列、不等摘要；列舉等存草稿的回應、不等草稿標記）。最後兩則是護欄，修之前就綠：沒改的
+# 清單不送；改成雙精度下相等的另一個數照打的寫出（擋「雙精度下相等就當成沒改」那種修法）。
+
+_BIG = 9007199254740993  # 2**53 + 1：雙精度存不下的最小正整數
+_NEAR = 9007199254740992  # 2**53：_BIG 讀成雙精度之後的值
+_HUGE = 123456789012345678901234567890  # 超過 64 位元
+
+
+def _save_and_promote(page) -> str:
+    """存草稿（記下頁面送出的本文）→ 等草稿標記 → 進版 → 等完成；回那份本文，只放進斷言訊息。"""
+    with page.expect_request(
+        lambda request: request.method == "POST" and request.url.endswith("/api/drafts")
+    ) as sent:
+        _save(page)
+    page.wait_for_selector(_draft_dot(_PARAM_UID), state="visible")
+    page.click("[data-testid='promote-all']")
+    page.wait_for_selector("[data-testid='promote-done']", state="visible")
+    return sent.value.post_data or ""
+
+
+def _open_panel_or_say_why(page):
+    """照 `_open_panel` 開欄位表；讀不到這份 config 時停在這裡、說出頁面上的原因，不等到逾時。
+    JSON、TOML 收不收 30 位數的整數是動工時才量的（讀不進時本文說那一例不適用）。兩個元素各自
+    確認看得到再判斷：開之前兩個都不在 DOM 裡，載入中是另一個元素。"""
+    _enter_identity(page)
+    page.dblclick(f"[data-testid='tree-item-{_PARAM_UID}']")
+    table = page.locator(f"[data-testid='panel-{_PARAM_UID}']")
+    error = page.locator(f"[data-testid='panel-error-{_PARAM_UID}']")
+    table.or_(error).first.wait_for(state="visible")
+    if error.is_visible():
+        pytest.fail(f"讀不到這份 config：{error.inner_text()}")
+    table.wait_for(state="visible")
+    return page
+
+
+def _written_after_editing(open_page, repo, content: str, edits: dict, fmt: str = "yaml") -> tuple:
+    """一份 config 照 `edits`（欄位路徑 → 打的字）改值、存草稿、進版。
+    回（目標檔全文, 送出的本文）。"""
+    target = _listing_many(repo, {"p": content}, fmt)["p"]
+    page = _open_panel_or_say_why(open_page())
+    for path, typed in edits.items():
+        page.fill(_param_value(path), typed)
+    sent = _save_and_promote(page)
+    return target.read_text(encoding="utf-8"), sent
+
+
+def test_a_big_integer_is_shown_with_all_its_digits(open_page, repo):
+    # 第 1 例：「來源值」和輸入框顯示的是檔案裡的值，不是雙精度的近似值。
+    _listing_many(repo, {"p": f"n: {_BIG}\n"})
+    page = _open_panel(open_page())
+
+    assert (_source_of(page, "n"), _value_of(page, "n")) == (str(_BIG), str(_BIG))
+
+
+def test_a_big_integer_survives_editing_another_list_element(open_page, repo):
+    # 第 2 例：清單有改就整份送回；沒改的大整數照原位數寫出。
+    written, sent = _written_after_editing(open_page, repo, f"l: [{_BIG}, 1]\n", {"l[1]": "2"})
+
+    assert written == f"l: [{_BIG}, 2]\n", sent
+
+
+def test_an_integer_beyond_64_bits_survives_editing_another_list_element(open_page, repo):
+    # 第 3 例：整數照原樣寫出——不是浮點、沒有引號、位數沒掉。
+    written, sent = _written_after_editing(open_page, repo, f"big: [{_HUGE}, 1]\n", {"big[1]": "2"})
+
+    assert written == f"big: [{_HUGE}, 2]\n", sent
+
+
+def test_a_big_integer_in_a_json_list_survives_editing_another_element(open_page, repo):
+    content = f'{{"l": [{_BIG}, 1]}}\n'
+    written, sent = _written_after_editing(open_page, repo, content, {"l[1]": "2"}, "json")
+
+    assert written == f'{{"l": [{_BIG}, 2]}}\n', sent
+
+
+def test_an_integer_beyond_64_bits_in_a_json_list_survives_editing_another_element(
+    open_page, repo
+):
+    content = f'{{"big": [{_HUGE}, 1]}}\n'
+    written, sent = _written_after_editing(open_page, repo, content, {"big[1]": "2"}, "json")
+
+    assert written == f'{{"big": [{_HUGE}, 2]}}\n', sent
+
+
+def test_a_big_integer_in_a_toml_array_survives_editing_another_element(open_page, repo):
+    content = f"l = [{_BIG}, 1]\n"
+    written, sent = _written_after_editing(open_page, repo, content, {"l[1]": "2"}, "toml")
+
+    assert written == f"l = [{_BIG}, 2]\n", sent
+
+
+def test_an_integer_beyond_64_bits_in_a_toml_array_survives_editing_another_element(
+    open_page, repo
+):
+    content = f"big = [{_HUGE}, 1]\n"
+    written, sent = _written_after_editing(open_page, repo, content, {"big[1]": "2"}, "toml")
+
+    assert written == f"big = [{_HUGE}, 2]\n", sent
+
+
+def test_a_big_integer_in_an_object_in_a_list_survives_editing_a_sibling(open_page, repo):
+    content = f"l: [{{a: {_BIG}, b: 1}}]\n"
+    written, sent = _written_after_editing(open_page, repo, content, {"l[0].b": "2"})
+
+    assert written == f"l: [{{a: {_BIG}, b: 2}}]\n", sent
+
+
+def test_a_big_integer_typed_into_an_integer_field_is_written_as_typed(open_page, repo):
+    # 改純量：寫錯的是使用者自己改的值（§0.6 P1）。…995 雙精度存不下；…994 存得下、…992 等於
+    # 讀進來的近似值（會被當成沒改），都驗不到。
+    typed = "9007199254740995"
+    written, sent = _written_after_editing(open_page, repo, f"n: {_BIG}\n", {"n": typed})
+
+    assert written == f"n: {typed}\n", sent
+
+
+def test_history_marks_a_change_that_differs_only_beyond_double_precision(
+    open_page, browse_root, api
+):
+    # 歷史（W4）：只差在雙精度存不下的位數也是改了，兩邊顯示檔案裡的值。等那一列、不等摘要（修之前
+    # 算出改了 0 個，只有「參數值沒變」那句）。
+    entry = _history_via_api(api, browse_root, [f"n: {_BIG}\n", f"n: {_NEAR}\n"])
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    _select(page, _entries(page)[0], "[data-testid='history-diff'] [data-testid='diff-row-n']")
+
+    assert _diff_cells(page, "n") == ("changed", str(_BIG), str(_NEAR))
+
+
+def test_history_of_a_single_big_integer_shows_its_digits_and_type(open_page, browse_root, api):
+    # 頂層是單一值時頁面照值判斷型別（#466）：大整數仍是 int，不標成型別改變。最後收進物件，區塊才有
+    # 「歷史」鈕（同 #466 的前例）。
+    entry = _history_via_api(api, browse_root, ["5\n"])
+    _adopt(api, entry, f"{_BIG}\n")
+    _adopt(api, entry, "count: 1\n")
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    _select(page, _entries(page)[-1], _SELECTED)  # 5 → 大整數的那一筆採納現場調整
+
+    assert (
+        page.locator("[data-testid='history-diff'] [data-change='changed']").count(),
+        _in_history(page, "diff-from"),
+        _in_history(page, "diff-to"),
+    ) == (1, ["5"], [str(_BIG)])
+
+
+def test_reverting_to_a_version_differing_only_beyond_double_precision_is_possible(
+    open_page, browse_root, api
+):
+    # 退回會改什麼（F10）：目前 …992、那一版 …993，修之前算成沒有東西可退、按鈕停用。
+    entry = _history_via_api(api, browse_root, [f"n: {_BIG}\n", f"n: {_NEAR}\n"])
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    _select_first_version(page)
+
+    assert (
+        "1 個參數" in page.inner_text("[data-testid='history-revert-effect']"),
+        page.is_disabled("[data-testid='history-revert']"),
+    ) == (True, False)
+
+
+def test_revert_confirmation_warns_about_an_on_site_change_beyond_double_precision(
+    open_page, browse_root, api
+):
+    # 退版看現況（F21）：機器上的目標只差在雙精度存不下的位數，也是現場修改，要說會被蓋掉。
+    entry = _history_via_api(api, browse_root, ["n: 1\n", f"n: {_NEAR}\n"])
+    pathlib.Path(entry["target"]).write_text(f"n: {_BIG}\n", encoding="utf-8")
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    asked = _open_first_version_revert(page)
+    page.click("[data-testid='confirm-cancel']")
+
+    assert (
+        "有 1 個參數的現場修改" in (asked["warning"] or ""),
+        f"現況 {_BIG}" in (asked["items"] or ""),
+    ) == (True, True)
+
+
+def test_the_diff_view_marks_a_big_integer_that_differs_beyond_double_precision(open_page, repo):
+    _drift_in_root(repo, f"n: {_BIG}\n", f"n: {_NEAR}\n")
+    page = _open_diff(open_page())
+
+    row = _diff_row("n")
+    assert (
+        page.locator(row + "[data-change='changed']").count(),
+        _diff_values(page, "source", row),
+        _diff_values(page, "target", row),
+        "1 個參數不同" in _said_in_the_diff(page, "diff-summary"),
+    ) == (1, [str(_BIG)], [str(_NEAR)], True)
+
+
+def test_the_diff_view_compares_a_big_integer_inside_an_untyped_list_element(open_page, repo):
+    # 型別不一的清單，元素整格一列、顯示成 JSON 的字（#469 的已知限制）：裡面的大整數也照位數比。
+    _drift_in_root(repo, f"l: [1, {{a: {_BIG}}}]\n", f"l: [1, {{a: {_NEAR}}}]\n")
+    page = _open_diff(open_page())
+
+    row = _diff_row("l[1]")
+    assert (
+        page.locator(row + "[data-change='changed']").count(),
+        _diff_values(page, "source", row),
+        _diff_values(page, "target", row),
+    ) == (1, [f'{{"a":{_BIG}}}'], [f'{{"a":{_NEAR}}}'])
+
+
+def test_adopt_confirmation_lists_a_big_integer_that_differs_beyond_double_precision(
+    open_page, repo
+):
+    _drift_in_root(repo, f"n: {_BIG}\n", f"n: {_NEAR}\n")
+    page = _open_diff(open_page())
+
+    _asked(page, "resolve-adopt")
+
+    assert _confirm_items(page) == [f"n：來源 {_BIG} → 現況 {_NEAR}"]
+
+
+def test_an_enum_of_big_integers_offers_and_sends_them_with_all_digits(open_page, repo):
+    # 選項來自 schema（§7.5.2）：顯示與送出的都是 schema 裡寫的大整數。修之前選到的是近似值，後端
+    # 的 schema 驗證擋下（422）——所以等的是存草稿的回應，不等草稿標記。
+    _listing_with_schema(repo, "k: 1\n", {"k": {"type": "integer", "enum": [1, _BIG]}})
+    page = _open_panel(open_page())
+    options = page.eval_on_selector_all(
+        f"{_param_value('k')} option", "els => els.map(e => e.textContent)"
+    )
+
+    page.select_option(_param_value("k"), index=1)
+    with page.expect_response(
+        lambda response: response.request.method == "POST" and response.url.endswith("/api/drafts")
+    ) as answered:
+        _save(page)
+
+    sent = json.loads(answered.value.request.post_data or "{}")
+    assert (options, sent.get("edits"), answered.value.status) == (
+        ["1", str(_BIG)], {"k": _BIG}, 200,
+    )
+
+
+def test_a_range_bound_that_is_a_big_integer_is_checked_exactly(open_page, repo):
+    # 界限是大整數：…993 大於 …992，後端也這樣判；修之前兩邊都讀成 …992，判成不在範圍內。
+    _listing_with_schema(
+        repo, f"k: {_BIG}\n", {"k": {"type": "integer", "exclusiveMinimum": _NEAR}}
+    )
+    page = _open_panel(open_page())
+
+    assert (
+        page.get_attribute(_param_value("k"), "min"),
+        _validation(page, "k"),
+        page.get_attribute(_row("k"), "data-valid"),
+    ) == (str(_NEAR), "", "true")
+
+
+def test_a_big_integer_value_is_checked_against_a_multiple_exactly(open_page, repo):
+    # 界限不大、值是大整數：…993 是 3 的倍數，後端（jsonschema 求餘數）也這樣判；修之前值讀成 …992。
+    _listing_with_schema(repo, f"k: {_BIG}\n", {"k": {"type": "integer", "multipleOf": 3}})
+    page = _open_panel(open_page())
+
+    assert (
+        page.get_attribute(_param_value("k"), "step"),
+        _validation(page, "k"),
+        page.get_attribute(_row("k"), "data-valid"),
+    ) == ("3", "", "true")
+
+
+def _draft_via_api(repo, api, content: str, edits: dict) -> None:
+    """另一個瀏覽器身分（API）先存一份和來源不同的草稿；要在頁面取得編輯權之前做（`_api_json`）。"""
+    _listing_many(repo, {"p": content})
+    _commit_listing(repo)
+    _api_json(api, "POST", "/api/session", {"name": _NAME, "email": _EMAIL, "role": "user"})
+    _api_json(api, "POST", "/api/drafts", {"uid": _PARAM_UID, "edits": edits})
+
+
+def _draft_after_saving_another_field(open_page, api) -> dict:
+    """頁面只改 `k` 再存一次；回存完之後單筆內容的 `draft_values`（API 讀，位數完整）。"""
+    page = _open_panel(open_page())
+    page.fill(_param_value("k"), "2")
+    _save_and_wait(page)
+    return _api_json(api, "GET", f"/api/configs/{_PARAM_UID}")["draft_values"]
+
+
+def test_an_untouched_list_in_a_draft_keeps_its_big_integer_when_saving_another_field(
+    open_page, repo, api
+):
+    # 已有草稿：清單的工作副本從草稿值複製，和來源不同就整份送回——送回的要是草稿裡的位數。
+    _draft_via_api(repo, api, f"l: [{_BIG}, 1]\nk: 1\n", {"l": [_BIG, 5]})
+
+    assert _draft_after_saving_another_field(open_page, api)["l"] == [_BIG, 5]
+
+
+def test_an_untouched_scalar_in_a_draft_keeps_its_big_integer_when_saving_another_field(
+    open_page, repo, api
+):
+    # 已有草稿：沒碰的欄位原樣送回草稿值（row.baseline）。
+    _draft_via_api(repo, api, "n: 1\nk: 1\n", {"n": _BIG})
+
+    assert _draft_after_saving_another_field(open_page, api)["n"] == _BIG
+
+
+def test_an_untouched_list_with_a_big_integer_is_not_sent(open_page, repo):
+    # 護欄（第 4 例，修之前就綠）：清單沒改就不送，大整數那一行逐位元組不變。
+    written, sent = _written_after_editing(open_page, repo, f"l: [{_BIG}, 1]\nk: 1\n", {"k": "2"})
+
+    assert ('"l"' in sent, written) == (False, f"l: [{_BIG}, 1]\nk: 2\n")
+
+
+def test_a_big_integer_changed_to_its_double_neighbour_is_written_as_typed(open_page, repo):
+    # 護欄（修之前就綠）：把 l[0] 改成 …992——雙精度下和 …993 相等，但它是使用者打的另一個數，照寫。
+    # 要同時改 l[1]：只改 l[0] 時修之前整列不算改過、儲存停用。
+    content = f"l: [{_BIG}, 1]\n"
+    written, sent = _written_after_editing(
+        open_page, repo, content, {"l[0]": str(_NEAR), "l[1]": "2"}
+    )
+
+    assert written == f"l: [{_NEAR}, 2]\n", sent
 
 
 # ── 處置與進版後回到的欄位表跟著回到一致（人工驗收 U27、U28 的回歸，F12）────────────
