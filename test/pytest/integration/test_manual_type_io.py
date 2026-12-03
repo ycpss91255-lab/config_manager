@@ -188,3 +188,26 @@ def test_a_failed_commit_rolls_the_specification_back(tmp_path, monkeypatch):
     assert _status(repo) == ""
     assert not (repo / ".schemas" / f"{entry.uid}.json").exists()
     assert _entry(repo, entry.uid).schema_path is None
+
+
+# ── YAML 1.2 是字串的 `=`、`<<`、`!!str` 可以指定成 string（#473）──────────────────
+
+_YAML12 = b"eq: =\nmg: <<\ns: !!str 0x1F\n"
+
+
+def _specified_or_refused(repo, uid, path):
+    """指定成 string 之後的人工型別；被擋下時回例外的類別名稱。不丟例外，紅在斷言。"""
+    try:
+        specify_type(str(repo), uid, path, "string", _AUTHOR)
+    except (TypeIncompatible, PathNotSpecifiable) as error:
+        return type(error).__name__
+    return manual_types(read_schema(str(repo), _entry(repo, uid)))
+
+
+@pytest.mark.parametrize("path", ["eq", "mg", "s"])
+def test_a_yaml_1_2_string_value_can_be_specified_as_a_string(tmp_path, path):
+    # 裸 `=`、`<<` 與 `!!str 0x1F` 照 YAML 1.2 是字串（需求檔 §6.3）：指定成 string 不被擋。
+    repo = _repo(tmp_path)
+    entry = _managed(tmp_path, repo, content=_YAML12)
+
+    assert _specified_or_refused(repo, entry.uid, path) == {path: "string"}
