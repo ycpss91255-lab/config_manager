@@ -3,7 +3,7 @@
 介面改清單裡任何一處都送出最外層的整個清單，而且是純 dict／list（經 JSON，#46）；寫回要分得出
 哪裡沒改，沒改的部分才沿用原文的寫法（F9）。`same` 判斷沒改（值與種類都相同；double 的例外見
 `keep_double`），`twins` 把新清單的每一項配到舊清單的一項（調序、增刪之後也跟著元素走）。
-`core/parse` 的 yaml 與 json 寫回共用這一套（toml 只用來換回沒改的日期類，#475）。
+`core/parse` 的 yaml、json 寫回與 `core/toml_edit` 的 toml 寫回共用這一套（#475、#480）。
 
 送來的字串等於舊值在 API 給的寫法，也算沒改（`api_spelling`，#475）：型別是 unknown 的值（日期、
 時間戳，YAML 1.2 是字串的 `=`、`<<`、`!!str`），頁面沒改時送回的是 `GET /api/configs/{uid}` 給的
@@ -20,6 +20,7 @@ from datetime import date, time
 
 from pydantic import TypeAdapter
 from ruamel.yaml.comments import TaggedScalar
+from tomlkit.items import Bool
 
 from config_manager.core.yaml_constructor import yaml12_scalar
 
@@ -49,7 +50,7 @@ def keep_double(value: object, old: object) -> object:
 
 
 def twins(value: list[object], old: Sequence[object]) -> list[int | None]:
-    """新清單每一項向舊清單的哪一項借寫法（舊索引；None＝新項，照預設寫）。yaml 與 json 共用。
+    """新清單每一項向舊清單的哪一項借寫法（舊索引；None＝新項，照預設寫）。yaml、json、toml 共用。
 
     配過的舊項不再配，依序：同一位置、值沒變的（最常見：改的是別處）；值沒變、換了位置的（調序、
     前面增刪過），它們照樣帶著自己的註解與寫法——按值分桶找、不逐對比，逐對是 n²，幾千項的數值
@@ -127,6 +128,9 @@ def same(value: object, old: object) -> bool:
 
 def _kind(value: object) -> type:
     # bool 是 int 的子類別，要先比；ruamel 的 ScalarFloat、ScalarInt、引號字串各歸 float、int、str。
+    # tomlkit 陣列裡的布林是它自己的 Bool 項（bool 不能被繼承），也歸 bool（#480）。
+    if isinstance(value, Bool):
+        return bool
     return next((kind for kind in (bool, int, float, str) if isinstance(value, kind)), type(value))
 
 
