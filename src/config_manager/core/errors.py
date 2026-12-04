@@ -275,6 +275,15 @@ class UnrepresentableValue(ParseError):
     """
 
 
+class MissingInheritedKey(UnrepresentableValue):
+    """yaml 送回的物件少了只經 merge（`<<`）繼承的鍵（#477）。
+
+    照寫的話那個鍵照舊經 `<<` 繼承、讀回仍在，和送出的不同；要照送出的寫，得切斷這個物件的繼承
+    或改 anchor（會連帶改到其他繼承者）。後端分不出要哪一個，比照不變式 2「歧義值報錯而非猜測」
+    具名拒絕、文件不動。是 `UnrepresentableValue` 的一種：存草稿照同一條路回 422、指名那個欄位。
+    """
+
+
 class DraftError(Exception):
     """T18 草稿層的錯誤基底（#18）。與 ParseError／ConfigListError 分族：講的是編輯階段裡的
     草稿操作，處置是改草稿內容或指對 uid，不是改檔案或清單檔。"""
