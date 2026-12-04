@@ -22,10 +22,12 @@ from config_manager.core.value_match import keep_double, same, twins
 
 
 def toml_item(value: object, old: object) -> object:
-    """`set_value` 的 toml 那一支：沒改回舊項本身；改過的陣列、行內表格照舊項的寫法重建
-    （`_reused`）；其餘建新項，搬舊項的 trivia——tomlkit 賦值會重建項目、丟掉行內註解與縮排。"""
-    if same(value, old):
-        return old
+    """`set_value` 的 toml 那一支：改過的陣列、行內表格照舊項的寫法重建（`_reused`）；其餘建新項，
+    搬舊項的 trivia——tomlkit 賦值會重建項目、丟掉行內註解與縮排。
+
+    頁面只送改過的欄位（清單有改才整份送），所以這一層不另判「沒改」：整份原樣送回的陣列在
+    `_relisted` 裡每一格都沿用舊項，寫出一樣；其他種類照現行建新項（#480 不改）。
+    """
     item = _reused(value, old)
     if item is None:
         item = tomlkit.item(_toml_dates_kept(value, old))
