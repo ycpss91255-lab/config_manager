@@ -18,7 +18,6 @@ configobj 補尾換行、去引號、壓 CRLF、吃尾隨空白，#217），故�
 
 from __future__ import annotations
 
-import copy
 import io
 import json
 import re
@@ -32,7 +31,7 @@ from configobj import ConfigObj, ConfigObjError
 from tomlkit import TOMLDocument
 from tomlkit.exceptions import TOMLKitError
 from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.comments import CommentedMap, CommentedSeq, merge_attrib
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarstring import ScalarString
 from ruamel.yaml.nodes import MappingNode, SequenceNode
@@ -46,7 +45,7 @@ from config_manager.core.errors import (
     UnsupportedFormat,
 )
 from config_manager.core.toml_edit import toml_item
-from config_manager.core.value_match import api_spelling, keep_double, same, twins
+from config_manager.core.value_match import keep_double, same, twins
 from config_manager.core.yaml_constructor import LocatingConstructor, yaml12_values
 
 
@@ -593,7 +592,11 @@ def _assign(
         node = _child(node, segment, path)
     last = segments[-1]
     old = _child(node, last, path)
-    node[last] = make(keep_double(value, old), old)
+    new = make(keep_double(value, old), old)
+    # 以 `<<` 繼承、值沒變的鍵不賦值：對它賦值就成了本地鍵，多寫一行（#474）
+    if new is old and isinstance(node, CommentedMap) and last in _merged_keys(node):
+        return
+    node[last] = new
 
 
 def _yaml_item(value: object, old: object) -> object:
@@ -603,7 +606,8 @@ def _yaml_item(value: object, old: object) -> object:
     `[a, b]`、註解、引號、`1.0`）全記在舊節點身上，直接賦值就全丟了（U36：沒改的
     `ports: [8301]` 被拆成分行）。所以逐層比：值沒變就放回舊節點本身；變了的清單／對照表建新的
     round-trip 物件、搬舊節點的屬性（一行或分行、註解），裡面再逐項往下比。內容與順序照新值。
-    `keep_double` 每一層都套，巢狀的 double 改成整數樣子也帶小數點。
+    `keep_double` 每一層都套，巢狀的 double 改成整數樣子也帶小數點。以 `<<` 繼承、值沒變的鍵不寫成
+    本地一行，照舊經 `<<` 繼承（#474；單一路徑那一半在 `_assign`）。
     """
     if same(value, old):
         return old
@@ -612,11 +616,17 @@ def _yaml_item(value: object, old: object) -> object:
     if value and isinstance(value, dict) and isinstance(old, CommentedMap):
         # 鍵照原本的順序：介面經 JS 物件送回，`"10"` 這類數字樣子的鍵會被排到前面，不能跟著它排。
         keys = [key for key in old if key in value] + [key for key in value if key not in old]
-        own = {key for key, _ in old.non_merged_items()}  # 不含以 `<<` 繼承來的鍵
+        merged = _merged_keys(old)
+        items = {
+            key: _yaml_item(value[key], old[key]) if key in old else value[key] for key in keys
+        }
+        # 以 `<<` 繼承、值沒變的鍵不寫成本地一行，照舊經 `<<` 繼承（#474）
         kept_map = CommentedMap(
-            (key, _yaml_kept(value[key], old[key], key not in own) if key in old else value[key])
-            for key in keys
+            (key, item) for key, item in items.items() if key not in merged or item is not old[key]
         )
+        if merged:
+            # 和 ruamel 讀檔時一樣經 add_yaml_merge 併進繼承來的鍵：讀得到、但不算本地鍵
+            kept_map.add_yaml_merge(getattr(old, merge_attrib))
         # 對照表的註解以鍵為索引，搬過去就各歸各位；刪掉的鍵留下的註解不會被寫出。
         old.copy_attributes(kept_map)
         return kept_map
@@ -641,26 +651,10 @@ def _yaml_item(value: object, old: object) -> object:
     return value
 
 
-def _yaml_kept(value: object, old: object, inherited: bool) -> object:
-    """對照表裡一個鍵的新值（`_yaml_item`）；以 `<<` 繼承來的鍵另外不沿用舊物件本身（#475）。
-
-    繼承來的鍵的值和 anchor 裡的是同一個物件，沿用它、又（照現行，#474）把這個鍵寫成本地一行，ruamel
-    遇到同一個物件出現兩次就加上 `&id001`／`*id001`，連 anchor 那一行都改了。它只對字串、數字、布林
-    不做別名，所以只換日期類與帶標籤的純量（`api_spelling` 認得的那幾種）。其餘位置照舊沿用舊物件
-    本身：原文就是別名的元素（`l: [*x]`）沿用的正是那個物件，`*x` 才留得下。
-    """
-    kept = _yaml_item(value, old)
-    if inherited and kept is old and api_spelling(old) is not None:
-        return _unshared(old)
-    return kept
-
-
-def _unshared(old: object) -> object:
-    """和 `old` 等值、帶著同樣屬性（ruamel 記寫法的 `_yaml`、標籤）的新物件（#475）。"""
-    twin = copy.copy(old)
-    if hasattr(old, "__dict__"):
-        vars(twin).update(vars(old))
-    return twin
+def _merged_keys(node: CommentedMap) -> set[object]:
+    """以 `<<` 繼承來、不是這個對照表自己寫出的鍵（#474）。"""
+    own = {key for key, _ in node.non_merged_items()}
+    return {key for key in node if key not in own}
 
 
 # json 的原地替換（F9）：整份 json.dumps 重寫會把沒改的一行陣列拆成一項一行、把空白與跳脫
