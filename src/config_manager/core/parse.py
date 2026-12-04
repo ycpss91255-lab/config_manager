@@ -532,8 +532,9 @@ _INI_MAX_DEPTH = 2  # ini 的路徑最多「區段.鍵」兩段
 def set_value(parsed: Parsed, path: str, value: object) -> None:
     """把 `path` 指到的值改成 `value`，其餘原封不動；路徑找不到丟 `UnknownPath`。
 
-    yaml／toml 直接改 round-trip 物件（ruamel／tomlkit 保註解、引號、順序；toml 賦值會重建
-    項目，另把舊項的 trivia 搬到新項）。json 原地替換那個值的原文，其餘逐位元組不動（F9）；
+    yaml／toml 直接改 round-trip 物件（ruamel／tomlkit 保註解、引號、順序；toml 的新項由
+    `core/toml_edit` 建：沒改的沿用舊項，改過的陣列、行內表格只動改過的格與值，#480）。json
+    原地替換那個值的原文，其餘逐位元組不動（F9）；
     ini 原地文字替換（configobj 寫回會毀格式，#217）——#17 的 D2。
     改 double 一定寫出小數點：Python float 序列化本就帶 `.0`（ADR-00000013）。
     """
