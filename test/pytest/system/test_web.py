@@ -7408,6 +7408,20 @@ def test_a_big_integer_changed_to_its_double_neighbour_is_written_as_typed(open_
     assert written == f"l: [{_NEAR}, 2]\n", sent
 
 
+# ── 只經 merge 繼承的鍵沒改，進版後不多一行本地覆蓋（#474）─────────────────────────────────
+# 清單元素是帶 `<<` 的物件時，元素底下的列由最外層清單擁有：改了元素裡任何一個鍵就整份清單送出，
+# 繼承來的鍵也在裡面（`web/index.html` 的 `collectRows`）。使用者沒改那個鍵，目標檔就不該多一行
+# 本地覆蓋（需求檔 §5.2「僅改動使用者實際修改的部分」）。
+
+
+def test_editing_a_sibling_in_a_merged_list_element_adds_no_local_line(open_page, repo):
+    # 第 3 例：只把 items[0].m 改成 2；目標檔只有 m 那一行變。
+    content = "base: &b\n  k: 1\nitems:\n  - <<: *b\n    m: 1\n"
+    written, sent = _written_after_editing(open_page, repo, content, {"items[0].m": "2"})
+
+    assert written == content.replace("    m: 1\n", "    m: 2\n"), sent
+
+
 # ── 處置與進版後回到的欄位表跟著回到一致（人工驗收 U27、U28 的回歸，F12）────────────
 # 成功之後頁面同時要清單（樹）與這一份的內容（回到的欄位表）。欄位表標頭的狀態與偏離橫幅讀的是
 # 清單；清單比內容晚回來時，欄位表照舊的清單畫成「偏離」，之後樹重畫也帶不到它。驗收環境份數多、

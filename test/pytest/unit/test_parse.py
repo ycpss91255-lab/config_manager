@@ -1674,3 +1674,189 @@ def test_changing_a_quoted_toml_string_elsewhere_keeps_its_quotes(text, path, va
 def test_changing_a_single_quoted_element_of_a_toml_array_keeps_its_single_quotes():
     # 陣列裡被改、原本是單引號的那一格（#480 之前整個陣列重建，寫不出這一則）。
     assert _sent_back("l = ['a', 'b']\n", "toml", ["a", "c"]) == "l = ['a', 'c']\n"
+
+
+# ── #474：只經 merge 繼承的鍵沒改，不寫成本地一行 ──────────────────────────────────────────────
+# 需求檔 §5.2「僅改動使用者實際修改的部分」：物件以 `<<: *b` 繼承 anchor 的鍵，使用者沒改
+# 那個鍵，寫回就不該在物件底下多一行本地覆蓋（多出來的那一行會切斷繼承：之後改 anchor，
+# 這個物件不再跟著變）。「沒改」照現行 `same`（整數與 double 的規則同 `keep_double`），不另訂。
+# 繼承的鍵真的改了，照現行寫成本地覆蓋；本來就寫在本地的鍵照留。頁面改清單裡任何一處都送
+# 整份清單，繼承來的鍵也在裡面（第 3 例）。
+
+_MERGED = "base: &b\n  k: 1\nder:\n  <<: *b\n  m: null\n"
+_MERGED_TWO = _MERGED + "other:\n  <<: *b\n"
+_MERGED_ITEMS = "base: &b\n  k: 1\nitems:\n  - <<: *b\n    m: 1\n"
+
+
+def _merged_written(text, path, value):
+    """`path` 換成 `value` 之後寫出的文字。"""
+    parsed = parse(text, "yaml")
+    set_value(parsed, path, value)
+    return dump(parsed)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(_MERGED, id="int"),
+        pytest.param(_MERGED.replace("k: 1", "k: 1.0"), id="double"),
+    ],
+)
+def test_an_inherited_key_sent_its_own_value_adds_no_local_line(text):
+    # 第 2 例：單一路徑送同值（double 那則送整數樣子的 1，照 `keep_double` 算同值）。
+    assert _merged_written(text, "der.k", 1) == text
+
+
+def test_an_inherited_object_sent_back_whole_adds_no_line_for_its_unchanged_inherited_key():
+    # 第 1 例：整個 `der` 送回、只改 m；`<<` 保留也在全文比對裡。
+    written = _merged_written(_MERGED, "der", {"m": 2, "k": 1})
+
+    assert written == _MERGED.replace("  m: null\n", "  m: 2\n")
+
+
+def test_a_merged_list_element_sent_back_whole_adds_no_line_for_its_unchanged_inherited_key():
+    # 第 3 例的核心層：頁面只改 items[0].m，送出整份清單（含繼承來的 k）。
+    written = _merged_written(_MERGED_ITEMS, "items", [{"m": 2, "k": 1}])
+
+    assert written == _MERGED_ITEMS.replace("    m: 1\n", "    m: 2\n")
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [pytest.param("der.k", 2, id="path"), pytest.param("der", {"m": None, "k": 2}, id="whole")],
+)
+def test_a_changed_inherited_key_is_written_as_a_local_override(path, value):
+    # 護欄（不退步）：真的改了就照現行寫成本地覆蓋；anchor 與另一個繼承者那幾行不動。
+    expected = "base: &b\n  k: 1\nder:\n  <<: *b\n  m: null\n  k: 2\nother:\n  <<: *b\n"
+
+    assert _merged_written(_MERGED_TWO, path, value) == expected
+
+
+def test_a_changed_inherited_key_in_a_merged_list_element_is_written_as_a_local_override():
+    # 護欄（不退步）：清單元素帶 `<<`、改的是它繼承來的鍵。這份原文沒有其他繼承者，只驗 anchor
+    # 那幾行不動、本地覆蓋那一行在、讀回是新值。
+    written = _merged_written(_MERGED_ITEMS, "items", [{"m": 1, "k": 2}])
+    read = values(parse(written, "yaml"))["items"][0]["k"]
+
+    assert (written.startswith("base: &b\n  k: 1\nitems:\n"), "\n    k: 2\n" in written, read) == (
+        True,
+        True,
+        2,
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "expected"),
+    [
+        pytest.param(
+            "der.k", 1.0, "base: &b\n  k: 1\nder:\n  <<: *b\n  m: null\n  k: 1.0\n", id="path"
+        ),
+        pytest.param(
+            "der",
+            {"m": 2, "k": 1.0},
+            "base: &b\n  k: 1\nder:\n  <<: *b\n  m: 2\n  k: 1.0\n",
+            id="whole",
+        ),
+    ],
+)
+def test_an_inherited_integer_changed_to_a_double_is_written_as_a_local_override(
+    path, value, expected
+):
+    # 護欄：種類變了也算改了（擋用 `==` 比值的修法：1 == 1.0）。
+    assert _merged_written(_MERGED, path, value) == expected
+
+
+def test_a_merged_list_element_keeps_inheriting_a_double_sent_back_as_an_integer():
+    # 同一個原因的其他送法：anchor 的 k 是 double，頁面送回整數樣子的 1。
+    text = _MERGED_ITEMS.replace("k: 1", "k: 1.0")
+
+    assert _merged_written(text, "items", [{"m": 2, "k": 1}]) == text.replace("m: 1\n", "m: 2\n")
+
+
+_INHERITED_MAP = "base: &b\n  k:\n    a: 1\nder:\n  <<: *b\n  m: null\n"
+_INHERITED_LIST = "base: &b\n  k: [1, 2]\nder:\n  <<: *b\n  m: null\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "value", "expected"),
+    [
+        pytest.param(_INHERITED_MAP, "der.k", {"a": 1}, _INHERITED_MAP, id="map-path"),
+        pytest.param(
+            _INHERITED_MAP,
+            "der",
+            {"m": 2, "k": {"a": 1}},
+            _INHERITED_MAP.replace("m: null", "m: 2"),
+            id="map-whole",
+        ),
+        pytest.param(_INHERITED_LIST, "der.k", [1, 2], _INHERITED_LIST, id="list-path"),
+        pytest.param(
+            _INHERITED_LIST,
+            "der",
+            {"m": 2, "k": [1, 2]},
+            _INHERITED_LIST.replace("m: null", "m: 2"),
+            id="list-whole",
+        ),
+    ],
+)
+def test_an_inherited_object_or_list_sent_its_own_value_adds_no_local_line(
+    text, path, value, expected
+):
+    # 同一個原因的其他送法：繼承來的值是物件或清單（沿用同一個物件寫成本地，會變成
+    # `&id001`／`*id001`）。
+    assert _merged_written(text, path, value) == expected
+
+
+def test_a_local_key_equal_to_the_anchor_stays_written():
+    # 護欄：本來就寫在本地的 k（值剛好和 anchor 相同）照留；擋「鍵在 anchor 裡、值相同就不寫」
+    # 的修法。
+    text = "base: &b\n  k: 1\nder:\n  <<: *b\n  k: 1\n  m: null\n"
+
+    assert _merged_written(text, "der", {"k": 1, "m": 2}) == text.replace("m: null", "m: 2")
+
+
+def test_an_inherited_key_left_out_of_the_written_lines_still_reads_back_in_memory():
+    # 護欄：沒寫成本地行的繼承鍵，在改過的文件裡照樣讀得到（同一次請求的下一筆改動、`values()`）。
+    parsed = parse(_MERGED, "yaml")
+    set_value(parsed, "der", {"m": 2, "k": 1})
+
+    assert values(parsed)["der"] == {"m": 2, "k": 1}
+
+
+# 多來源 `<<: [*a, *c]` 與多層巢狀：同一個原因、同一種修法（動工時量到屬實，協調工作階段
+# 2026-12-04 定併進）。
+_MERGED_TWICE = "base: &a\n  k: 1\nalt: &c\n  j: 2\nder:\n  <<: [*a, *c]\n  m: null\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "expected"),
+    [
+        pytest.param(
+            "der",
+            {"m": 2, "k": 1, "j": 2},
+            _MERGED_TWICE.replace("m: null", "m: 2"),
+            id="whole",
+        ),
+        pytest.param("der.k", 1, _MERGED_TWICE, id="path"),
+    ],
+)
+def test_an_object_merging_several_anchors_adds_no_line_for_its_unchanged_inherited_keys(
+    path, value, expected
+):
+    # 多來源 `<<: [*a, *c]`：同一個原因、同一種修法。
+    assert _merged_written(_MERGED_TWICE, path, value) == expected
+
+
+def test_a_changed_key_inherited_from_one_of_several_anchors_is_written_as_a_local_override():
+    # 護欄：多來源時改了的繼承鍵照現行寫成本地覆蓋，`<<: [*a, *c]` 照原文。
+    written = _merged_written(_MERGED_TWICE, "der.j", 3)
+
+    assert written == _MERGED_TWICE + "  j: 3\n"
+
+
+def test_a_nested_merged_object_sent_back_whole_adds_no_line_for_its_unchanged_inherited_key():
+    # 帶 `<<` 的物件在另一個物件裡、整個外層物件送回：同一個原因、同一種修法。
+    text = "base: &b\n  k: 1\ntop:\n  der:\n    <<: *b\n    m: null\n"
+
+    assert _merged_written(text, "top", {"der": {"m": 2, "k": 1}}) == text.replace(
+        "m: null", "m: 2"
+    )
