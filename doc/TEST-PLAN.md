@@ -2634,6 +2634,7 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 | `core/identity` | T5 | 已落地 |
 | `core/index` | T14 | 已落地（`search_configs` 五檔範圍於 #32 加入） |
 | `core/parse` | T6（格式解析與原樣寫回） | 已落地（yaml／json／toml／ini／raw；#8）。ini 以 `;` 開頭的整行註解視為註解（只換給解析器看、原文不動，人工驗證 U06） |
+| `core/toml_edit` | T6——`core/parse` 的 `set_value` 改 toml 的值時新項怎麼建（搬舊項的 trivia、換回沒改的日期類），行為由 T6 的規格觀察（不另開介面） | 已落地：從 `core/parse` 原樣搬出（#480） |
 | `core/value_match` | T6——`core/parse` 改值時新舊值的比對（`same`）與清單元素的配對（`twins`），行為由 T6 的規格觀察（不另開介面） | 已落地：從 `core/parse` 原樣搬出（#475）；送回的字串等於舊值在 API 給的寫法（`api_spelling`：日期類經 pydantic 的 JSON 模式、yaml 的 `=`、`<<`、`!!str` 經 `yaml12_scalar`）算沒改（#475） |
 | `core/yaml_constructor` | T6——`core/parse` 讀 yaml 用的建構器，行為由 T6 的規格觀察（不另開介面） | 已落地：讀不成數字或日期的值（`0b_`、`2001-02-30` 這類）改丟帶位置的錯誤，經 `parse` 成為帶行號的 `SyntaxParse`（#402）；讀值照 YAML 1.2：值位置的裸 `=`、`<<` 與 `!!str` 標的純量經 `core/parse.values()` 給字串（`yaml12_values`，#473）；單一個純量的同一段轉換 `yaml12_scalar` 也給 `core/value_match` 產生 API 給的寫法（#475） |
 | `core/models` | 無獨立測試介面——見「刻意的空格」 | 已落地 |
