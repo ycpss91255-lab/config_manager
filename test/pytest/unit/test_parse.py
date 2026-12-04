@@ -4,7 +4,7 @@
 字串餵進去，不碰磁碟。
 """
 
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta, timezone
 
 import pytest
 
@@ -84,12 +84,12 @@ def test_the_yaml_merge_spec_example_round_trips_byte_identical():
 def _typed(value):
     """值連同種類，逐層：Python 裡 `1 == 1.0 == True`，只比值分不出型別有沒有變。
     ruamel 的 ScalarInt、ScalarFloat 各算 int、float；bool 是 int 的子類別、datetime 是
-    date 的子類別，要先比。"""
+    date 的子類別，要先比。tomlkit 的 Time 算 time（#475）。"""
     if isinstance(value, dict):
         return {key: _typed(item) for key, item in value.items()}
     if isinstance(value, list):
         return [_typed(item) for item in value]
-    kinds = (bool, int, float, datetime, date, str)
+    kinds = (bool, int, float, datetime, date, time, str)
     kind = next((kind for kind in kinds if isinstance(value, kind)), type(value))
     if kind is datetime:
         # 帶時區的 datetime 只比時刻：`-05:00` 與 `Z` 的同一刻也相等，時區位移另外比。
@@ -1178,3 +1178,280 @@ def test_reading_the_values_leaves_what_is_written_back_as_it_was():
     values(parsed)
 
     assert dump(parsed) == _YAML12_STRINGS_YAML
+
+
+# ── #475：清單整份送回時，沒改的日期、時間戳照原文寫回 ─────────────────────────────────
+# 介面改清單裡任何一處都送出整個清單（上面 F9 那段）；日期、時間戳推成 unknown，沒改的那一格
+# 送回的是 `GET /api/configs/{uid}` 給的字串（`web/index.html` 的 `currentValue`，#383）。
+# 型別由系統決定、使用者不能改（需求檔 §7.5.1），所以送回的字串等於 API 給的寫法就是沒改
+# （§5.2「僅改動使用者實際修改的部分」）。送出的字串照抄 API 實際給的寫法（#334 的
+# run 44458114134、#475 的探測）。
+
+_DATES_IN_A_LIST_YAML = "l: [2001-12-14t21:59:43.10-05:00, 2001-12-14, 1]\n"
+_DATES_IN_A_LIST_TOML = "l = [1979-05-27T07:32:00-08:00, 1979-05-27, 1]\n"
+# API 給的寫法
+_YAML_MOMENT_SENT = "2001-12-14T21:59:43.100000-05:00"
+_YAML_DAY_SENT = "2001-12-14"
+_TOML_MOMENT_SENT = "1979-05-27T07:32:00-08:00"
+_TOML_DAY_SENT = "1979-05-27"
+# 讀回應有的值（期望值照 YAML timestamp 與 TOML 的寫法）
+_YAML_MOMENT = datetime(2001, 12, 14, 21, 59, 43, 100000, tzinfo=timezone(timedelta(hours=-5)))
+_YAML_DAY = date(2001, 12, 14)
+_TOML_MOMENT = datetime(1979, 5, 27, 7, 32, tzinfo=timezone(timedelta(hours=-8)))
+_TOML_DAY = date(1979, 5, 27)
+
+
+def _sent_back(text, fmt, sent):
+    """`l` 整份換成 `sent`（介面送回的樣子）之後寫出的文字。"""
+    parsed = parse(text, fmt)
+    set_value(parsed, "l", sent)
+    return dump(parsed)
+
+
+def _read_back(text, fmt, sent):
+    return values(parse(_sent_back(text, fmt, sent), fmt))["l"]
+
+
+# 第 1 例（YAML）與第 3 例（TOML）：只把第三個元素改成 2。
+_THIRD_CHANGED = pytest.mark.parametrize(
+    ("fmt", "text", "sent", "expected", "read"),
+    [
+        pytest.param(
+            "yaml",
+            _DATES_IN_A_LIST_YAML,
+            [_YAML_MOMENT_SENT, _YAML_DAY_SENT, 2],
+            "l: [2001-12-14t21:59:43.10-05:00, 2001-12-14, 2]\n",
+            [_YAML_MOMENT, _YAML_DAY, 2],
+            id="yaml",
+        ),
+        pytest.param(
+            "toml",
+            _DATES_IN_A_LIST_TOML,
+            [_TOML_MOMENT_SENT, _TOML_DAY_SENT, 2],
+            "l = [1979-05-27T07:32:00-08:00, 1979-05-27, 2]\n",
+            [_TOML_MOMENT, _TOML_DAY, 2],
+            id="toml",
+        ),
+    ],
+)
+
+
+@_THIRD_CHANGED
+def test_a_list_sent_back_whole_keeps_its_untouched_dates_as_written(
+    fmt, text, sent, expected, read
+):
+    # 一行的清單整行比對：沒改的時間戳、日期照原文（YAML 的小寫 t、`.10`），只有 2 是新寫的。
+    assert _sent_back(text, fmt, sent) == expected
+
+
+@_THIRD_CHANGED
+def test_a_list_sent_back_whole_reads_its_untouched_dates_back_unchanged(
+    fmt, text, sent, expected, read
+):
+    assert _typed(_read_back(text, fmt, sent)) == _typed(read)
+
+
+def test_a_yaml_list_with_a_date_sent_back_unchanged_dumps_byte_for_byte():
+    # 第 2 例：整份原樣送回（API 給的值：三個整數、日期的字串），文件逐位元組不變。
+    text = "l: [0b101, 1_000, 0x1F, 2001-12-14]\n"
+
+    assert _sent_back(text, "yaml", [5, 1000, 31, "2001-12-14"]) == text
+
+
+# 調序：整數搬到最前面，時間戳、日期各往後一格（位置一定要變，跟著元素走）。
+_REORDERED = pytest.mark.parametrize(
+    ("fmt", "text", "sent", "expected", "read"),
+    [
+        pytest.param(
+            "yaml",
+            _DATES_IN_A_LIST_YAML,
+            [1, _YAML_MOMENT_SENT, _YAML_DAY_SENT],
+            "l: [1, 2001-12-14t21:59:43.10-05:00, 2001-12-14]\n",
+            [1, _YAML_MOMENT, _YAML_DAY],
+            id="yaml",
+        ),
+        pytest.param(
+            "toml",
+            _DATES_IN_A_LIST_TOML,
+            [1, _TOML_MOMENT_SENT, _TOML_DAY_SENT],
+            "l = [1, 1979-05-27T07:32:00-08:00, 1979-05-27]\n",
+            [1, _TOML_MOMENT, _TOML_DAY],
+            id="toml",
+        ),
+    ],
+)
+
+
+@_REORDERED
+def test_reordering_a_list_keeps_the_moved_dates_as_written(fmt, text, sent, expected, read):
+    assert _sent_back(text, fmt, sent) == expected
+
+
+@_REORDERED
+def test_reordering_a_list_reads_the_moved_dates_back_unchanged(fmt, text, sent, expected, read):
+    assert _typed(_read_back(text, fmt, sent)) == _typed(read)
+
+
+@pytest.mark.parametrize(
+    ("fmt", "text", "sent"),
+    [
+        pytest.param(
+            "yaml", _DATES_IN_A_LIST_YAML, ["2001-12-15T00:00:00Z", _YAML_DAY_SENT, 2], id="yaml"
+        ),
+        pytest.param(
+            "toml",
+            _DATES_IN_A_LIST_TOML,
+            ["1979-05-28T07:32:00-08:00", _TOML_DAY_SENT, 2],
+            id="toml",
+        ),
+    ],
+)
+def test_a_date_in_a_list_changed_to_another_string_reads_back_as_that_string(fmt, text, sent):
+    # 護欄：文字和 API 給的不同就是使用者改了，照現行存成文字（型別未知的欄位，需求檔 §7.5.4）。
+    assert _typed(_read_back(text, fmt, sent)[0]) == _typed(sent[0])
+
+
+# 同一個原因的其他寫法：YAML 時間戳的另外三種寫法（API 給的寫法量在 run 44458114134 與
+# #475 的探測）。
+_OTHER_YAML_TIMESTAMPS = pytest.mark.parametrize(
+    ("written", "sent", "read"),
+    [
+        pytest.param(
+            "2001-12-14T21:59:43Z",
+            "2001-12-14T21:59:43Z",
+            datetime(2001, 12, 14, 21, 59, 43, tzinfo=UTC),
+            id="z",
+        ),
+        pytest.param(
+            "2001-12-14 21:59:43.10 -5", _YAML_MOMENT_SENT, _YAML_MOMENT, id="space-and-minus-5"
+        ),
+        pytest.param(
+            "2001-12-14 21:59:43",
+            "2001-12-14T21:59:43",
+            datetime(2001, 12, 14, 21, 59, 43),
+            id="no-time-zone",
+        ),
+    ],
+)
+
+
+@_OTHER_YAML_TIMESTAMPS
+def test_other_yaml_timestamp_spellings_sent_back_in_a_list_stay_as_written(written, sent, read):
+    assert _sent_back(f"l: [{written}, 1]\n", "yaml", [sent, 2]) == f"l: [{written}, 2]\n"
+
+
+@_OTHER_YAML_TIMESTAMPS
+def test_other_yaml_timestamp_spellings_sent_back_in_a_list_read_back_unchanged(
+    written, sent, read
+):
+    assert _typed(_read_back(f"l: [{written}, 1]\n", "yaml", [sent, 2])) == _typed([read, 2])
+
+
+_DATE_IN_AN_OBJECT_YAML = "l: [{d: 2001-12-14, n: 1}]\n"
+
+
+def test_a_date_inside_an_object_in_a_yaml_list_stays_as_written():
+    # 清單元素是物件、只改 n：物件裡沒改的日期照原文。
+    written = _sent_back(_DATE_IN_AN_OBJECT_YAML, "yaml", [{"d": "2001-12-14", "n": 2}])
+
+    assert written == "l: [{d: 2001-12-14, n: 2}]\n"
+
+
+def test_a_date_inside_an_object_in_a_yaml_list_reads_back_unchanged():
+    read = _read_back(_DATE_IN_AN_OBJECT_YAML, "yaml", [{"d": "2001-12-14", "n": 2}])
+
+    assert _typed(read[0]["d"]) == _typed(_YAML_DAY)
+
+
+_LOCAL_TIMES_TOML = "l = [1979-05-27T07:32:00, 07:32:00, 1]\n"
+_LOCAL_TIMES_SENT = ["1979-05-27T07:32:00", "07:32:00", 2]
+
+
+def test_toml_local_datetimes_and_times_sent_back_in_a_list_stay_as_written():
+    # TOML 不帶時區的日期時間、只有時間（一行的陣列）。
+    written = _sent_back(_LOCAL_TIMES_TOML, "toml", _LOCAL_TIMES_SENT)
+
+    assert written == "l = [1979-05-27T07:32:00, 07:32:00, 2]\n"
+
+
+def test_toml_local_datetimes_and_times_sent_back_in_a_list_read_back_unchanged():
+    read = _read_back(_LOCAL_TIMES_TOML, "toml", _LOCAL_TIMES_SENT)
+
+    assert _typed(read) == _typed([datetime(1979, 5, 27, 7, 32), time(7, 32), 2])
+
+
+def test_a_date_in_a_multiline_toml_array_sent_back_whole_reads_back_unchanged():
+    # 分行的陣列只驗讀回：陣列被整個重建（分行變一行）不在 #475（見 #480）。
+    read = _read_back("l = [\n  1979-05-27,\n  1,\n]\n", "toml", ["1979-05-27", 2])
+
+    assert _typed(read[0]) == _typed(_TOML_DAY)
+
+
+def test_a_date_inside_an_object_in_a_toml_array_reads_back_unchanged():
+    # 陣列裡的物件只驗讀回：改寫成 `[[l]]` 不在 #475（見 #480）。
+    read = _read_back("l = [{d = 1979-05-27, n = 1}]\n", "toml", [{"d": "1979-05-27", "n": 2}])
+
+    assert _typed(read[0]["d"]) == _typed(_TOML_DAY)
+
+
+def test_a_yaml_list_sent_back_whole_keeps_its_yaml_1_2_strings_as_written():
+    # #473 交過來的：清單裡裸 `=`、`<<` 與 `!!str 0x1F`，API 給的是字串（照 YAML 1.2），原樣送回、
+    # 只改最後一項，這三行照原文、不被改寫成加引號的字串。
+    text = "l:\n- =\n- <<\n- !!str 0x1F\n- 1\n"
+
+    assert _sent_back(text, "yaml", ["=", "<<", "0x1F", 2]) == "l:\n- =\n- <<\n- !!str 0x1F\n- 2\n"
+
+
+@pytest.mark.parametrize(
+    ("written", "sent"),
+    [
+        pytest.param("2001-12-14", "2001-12-14", id="date"),
+        pytest.param("2001-12-14t21:59:43.10-05:00", _YAML_MOMENT_SENT, id="timestamp"),
+        pytest.param("=", "=", id="yaml-1-2-string"),
+    ],
+)
+def test_a_merged_value_sent_back_in_a_list_adds_no_alias_and_keeps_the_anchor_line(written, sent):
+    # 清單元素以 `<<` 繼承 anchor 裡的值、整份送回只改 n：沿用的舊值不能是 anchor 裡的同一個物件——
+    # ruamel 遇到同一個物件出現兩次會加上 `&id001`／`*id001`，連 anchor 那一行都改了。只斷言這兩件；
+    # 繼承來的鍵怎麼寫回（`l[0]` 那幾行）是 #474 的範圍。
+    text = f"base: &b {{v: {written}, n: 1}}\nl:\n- <<: *b\n  n: 1\n"
+
+    out = _sent_back(text, "yaml", [{"v": sent, "n": 2}])
+
+    assert ("&id" in out or "*id" in out, out.splitlines()[0]) == (False, text.splitlines()[0])
+
+
+def test_a_list_element_that_is_an_alias_keeps_the_alias_when_sent_back_whole():
+    # 原文就是別名的清單元素（`*x`）整份送回、只改 1：沿用的就是 anchor 的那個物件，`*x` 照原文。
+    # 用帶標籤的純量：ruamel 不記日期 anchor 的名字（日期見下一則）。
+    text = "a: &x =\nl: [*x, 1]\n"
+
+    assert _sent_back(text, "yaml", ["=", 2]) == "a: &x =\nl: [*x, 2]\n"
+
+
+@pytest.mark.parametrize(
+    ("written", "sent", "read"),
+    [
+        pytest.param("2001-12-14", "2001-12-14", _YAML_DAY, id="date"),
+        pytest.param(
+            "2001-12-14t21:59:43.10-05:00", _YAML_MOMENT_SENT, _YAML_MOMENT, id="timestamp"
+        ),
+    ],
+)
+def test_a_date_list_element_that_is_an_alias_reads_back_unchanged_when_sent_back_whole(
+    written, sent, read
+):
+    # 護欄：原文就是別名的日期、時間戳整份送回、只改 1，讀回的型別與值不變。寫出的文字不驗：ruamel
+    # 不記日期 anchor 的名字，寫出是 `&id001`／`*id001`（#475 的限定）。
+    out = _sent_back(f"a: &x {written}\nl: [*x, 1]\n", "yaml", [sent, 2])
+
+    assert _typed(values(parse(out, "yaml"))) == _typed({"a": read, "l": [read, 2]})
+
+
+def test_a_date_inside_a_spaced_toml_object_is_written_without_trailing_spaces():
+    # 護欄：一行物件裡有多餘空白、只改 n，換回的日期不帶舊位置的空白（沿用舊項本身會寫成
+    # `d = 1979-05-27 `）。只驗沒有結尾空白；改寫成 `[[l]]` 是 #480。
+    sent = [{"d": "1979-05-27", "n": 2}]
+    written = _sent_back("l = [{ d = 1979-05-27 , n = 1 }]\n", "toml", sent)
+
+    assert [line for line in written.splitlines() if line != line.rstrip()] == []

@@ -7537,3 +7537,38 @@ def test_inspect_types_yaml_1_2_strings_as_string(own_api, fresh_sources):
     preview = _post(own_api, "/api/inspect", {"source_path": source, "format": "yaml"})
 
     assert preview["types"] == _YAML12_TYPES
+
+
+# ── T9：清單整份送回時，目標檔裡沒改的日期、時間戳照原文寫回（#475）───────────────────────
+# 照頁面的規則送：取 `GET` 回應的 `values.l`、只換第三個元素，整份經 `POST /api/drafts` 送回（沒改的
+# 日期、時間戳送回的是 GET 給的字串，#383 的 currentValue），存草稿、進版後讀目標檔。
+
+
+@pytest.mark.parametrize(
+    ("fmt", "content", "expected"),
+    [
+        pytest.param(
+            "yaml",
+            b"l: [2001-12-14t21:59:43.10-05:00, 2001-12-14, 1]\n",
+            b"l: [2001-12-14t21:59:43.10-05:00, 2001-12-14, 2]\n",
+            id="yaml",
+        ),
+        pytest.param(
+            "toml",
+            b"l = [1979-05-27T07:32:00-08:00, 1979-05-27, 1]\n",
+            b"l = [1979-05-27T07:32:00-08:00, 1979-05-27, 2]\n",
+            id="toml",
+        ),
+    ],
+)
+def test_promoting_a_list_sent_back_whole_keeps_its_untouched_dates_in_the_target_as_written(
+    api, sources_root, fmt, content, expected
+):
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, f"dates_in_a_list.{fmt}", content, fmt)
+    sent = _get(api, f"/api/configs/{entry['uid']}")["values"]["l"]
+    sent[2] = 2
+
+    _promote_value(api, entry["uid"], "l", sent)
+
+    assert pathlib.Path(entry["target"]).read_bytes() == expected
