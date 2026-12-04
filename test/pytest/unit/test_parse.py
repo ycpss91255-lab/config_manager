@@ -1512,6 +1512,13 @@ def test_appending_to_a_multiline_toml_array_keeps_the_existing_lines():
     assert (lines[:3], lines[-1], read) == (["l = [", "  1,  # one", "  2,  # two"], "]", [1, 2, 4])
 
 
+def test_inserting_an_element_in_the_middle_of_a_toml_array_reads_back_in_order():
+    # 護欄：頁面上新增（接在最後）再上移，送來的新格就在中間；寫法不規定，讀回的順序照送來的。
+    written = _sent_back(_COMMENTED_TOML, "toml", [1, 5, 2])
+
+    assert values(parse(written, "toml"))["l"] == [1, 5, 2]
+
+
 # 同一個原因的其他寫法：只改最後一格，其他格照原文的整數寫法、單引號、多行字串的引號。
 @pytest.mark.parametrize(
     ("text", "sent", "expected"),
