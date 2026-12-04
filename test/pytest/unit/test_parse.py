@@ -1613,3 +1613,64 @@ def test_a_date_in_a_toml_array_of_tables_reads_back_unchanged():
     read = _read_back("[[l]]\nd = 1979-05-27\nn = 1\n", "toml", [{"d": _TOML_DAY_SENT, "n": 2}])
 
     assert _typed(read[0]["d"]) == _typed(_TOML_DAY)
+
+
+# ── #483：TOML 改一個字串值時照原本的引號寫回 ──────────────────────────────────────────────
+# 需求檔 §5.2「保留原檔的註解、引號樣式與鍵順序」、§7.5.2「引號由系統處理，使用者不需知道
+# 何時要加」：使用者改的是字串的內容，原本的引號不是使用者改的部分。之前 toml 一律建成雙引號：
+# `s = 'a'` 改成 b 寫出 `s = "b"`，單引號的路徑 `'C:\dir'` 改值後變成雙引號、反斜線被跳脫成兩個。
+# 新值寫不進原本的引號時（單引號裝不下 `'` 與換行），換成寫得出的，以值正確為先；換成哪一種不規定。
+
+
+def _set_string(text, path, value):
+    """`path` 那個字串改成 `value` 之後寫出的文字。"""
+    parsed = parse(text, "toml")
+    set_value(parsed, path, value)
+    return dump(parsed)
+
+
+def test_changing_a_single_quoted_toml_string_keeps_its_single_quotes():
+    # 第 1 例
+    assert _set_string("s = 'a'\n", "s", "b") == "s = 'b'\n"
+
+
+def test_changing_a_single_quoted_toml_path_keeps_its_quotes_and_backslash():
+    # 第 2 例：單引號字串不跳脫反斜線，原本的值是 `C:\dir`（一個反斜線）。
+    assert _set_string("p = 'C:\\dir'\n", "p", "C:\\other") == "p = 'C:\\other'\n"
+
+
+def test_changing_a_double_quoted_toml_string_changes_only_its_value():
+    # 第 3 例（護欄）：原本就是雙引號。
+    assert _set_string('s = "a"\n', "s", "b") == 's = "b"\n'
+
+
+@pytest.mark.parametrize(
+    "value", [pytest.param("it's", id="apostrophe"), pytest.param("x\ny", id="newline")]
+)
+def test_a_new_toml_value_that_single_quotes_cannot_hold_reads_back_the_same(value):
+    # 護欄：單引號字串沒有跳脫、寫不了 `'`，也只能寫在一行（TOML 1.0.0）。擋「一律沿用單引號」的
+    # 錯修法：寫出的文件解析得過、讀回的是新值；換成哪一種引號不規定。
+    written = _set_string("s = 'a'\n", "s", value)
+
+    assert values(parse(written, "toml"))["s"] == value
+
+
+# 同一個原因、同一種修法的其他寫法：行內表格裡、表格底下、兩種多行字串。
+@pytest.mark.parametrize(
+    ("text", "path", "value", "expected"),
+    [
+        pytest.param(
+            "t = {s = 'a', n = 1}\n", "t.s", "b", "t = {s = 'b', n = 1}\n", id="inline-table"
+        ),
+        pytest.param("[sec]\ns = 'a'\n", "sec.s", "b", "[sec]\ns = 'b'\n", id="table"),
+        pytest.param("s = '''a\nb'''\n", "s", "c\nd", "s = '''c\nd'''\n", id="multiline-literal"),
+        pytest.param('s = """a\nb"""\n', "s", "c\nd", 's = """c\nd"""\n', id="multiline-basic"),
+    ],
+)
+def test_changing_a_quoted_toml_string_elsewhere_keeps_its_quotes(text, path, value, expected):
+    assert _set_string(text, path, value) == expected
+
+
+def test_changing_a_single_quoted_element_of_a_toml_array_keeps_its_single_quotes():
+    # 陣列裡被改、原本是單引號的那一格（#480 之前整個陣列重建，寫不出這一則）。
+    assert _sent_back("l = ['a', 'b']\n", "toml", ["a", "c"]) == "l = ['a', 'c']\n"
