@@ -67,8 +67,8 @@ def _relisted(value: list[Any], old: Array) -> Array:
     for slot, ((item, twin), group) in enumerate(zip(kept, _groups(array), strict=True)):
         array[slot] = _child(item, elements[twin])
         group.comment = notes[twin]
-    for position, (item, twin) in enumerate(zip(value, matched, strict=True)):
-        if twin is None:
+    for position, item in enumerate(value):
+        if matched[position] is None:
             array.insert(position, item)
     return array
 
