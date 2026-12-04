@@ -1455,3 +1455,154 @@ def test_a_date_inside_a_spaced_toml_object_is_written_without_trailing_spaces()
     written = _sent_back("l = [{ d = 1979-05-27 , n = 1 }]\n", "toml", sent)
 
     assert [line for line in written.splitlines() if line != line.rstrip()] == []
+
+
+# ── #480：TOML 陣列整份送回時，沒改的格、分行、註解與行內表格照原文寫回 ───────────────────────
+# 介面改清單裡任何一處都送出整個清單（上面 F9 那段）。之前 toml 照送來的值整個重建陣列：
+# 分行變一行、行尾註解不見、行內表格的陣列改寫成 `[[l]]`。比照 yaml（F9）：沒改的格沿用原文，
+# 只有改的那一格不同（需求檔 §5.2「僅改動使用者實際修改的部分」、§0.1 原樣解析）。
+
+_COMMENTED_TOML = "l = [\n  1,  # one\n  2,  # two\n]\n"
+
+
+def test_changing_one_element_of_a_multiline_toml_array_keeps_its_lines_and_comments():
+    # 第 1 例：只改第二格，整份文字只把 `  2,  # two` 換成 `  3,  # two`。
+    assert _sent_back(_COMMENTED_TOML, "toml", [1, 3]) == "l = [\n  1,  # one\n  3,  # two\n]\n"
+
+
+def test_changing_one_inline_table_in_a_toml_array_keeps_the_array_inline():
+    # 第 2 例：元素是行內表格、只改第二格的 a，不改寫成 `[[l]]`。
+    written = _sent_back("l = [{a = 1}, {a = 2}]\n", "toml", [{"a": 1}, {"a": 3}])
+
+    assert written == "l = [{a = 1}, {a = 3}]\n"
+
+
+def test_changing_one_element_of_a_one_line_toml_array_changes_only_that_element():
+    # 第 3 例（護欄）：一行、沒有註解的陣列。
+    assert _sent_back("l = [1, 2]\n", "toml", [1, 3]) == "l = [1, 3]\n"
+
+
+def test_removing_the_first_element_of_a_multiline_toml_array_keeps_the_rest_as_written():
+    assert _sent_back(_COMMENTED_TOML, "toml", [2]) == "l = [\n  2,  # two\n]\n"
+
+
+def test_reordering_a_multiline_toml_array_moves_each_comment_with_its_element():
+    # 行尾註解跟著那一格走（同 yaml 的
+    # test_reordering_a_list_of_scalars_moves_each_end_of_line_comment_with_its_item）。
+    written = _sent_back(_COMMENTED_TOML, "toml", [2, 1])
+
+    assert written == "l = [\n  2,  # two\n  1,  # one\n]\n"
+
+
+def test_reordering_a_multiline_toml_array_of_booleans_moves_each_comment_with_its_element():
+    # 布林也一樣：沒改的格要認得出來（配對認不出就只能照位置，註解留在原位置）。
+    text = "l = [\n  true,  # on\n  false,  # off\n]\n"
+
+    written = _sent_back(text, "toml", [False, True])
+
+    assert written == "l = [\n  false,  # off\n  true,  # on\n]\n"
+
+
+def test_appending_to_a_multiline_toml_array_keeps_the_existing_lines():
+    # 新增的那一格怎麼寫不規定（同 yaml 那組），只比對它以外的行與讀回的值。
+    written = _sent_back(_COMMENTED_TOML, "toml", [1, 2, 4])
+
+    lines = written.splitlines()
+    read = values(parse(written, "toml"))["l"]
+    assert (lines[:3], lines[-1], read) == (["l = [", "  1,  # one", "  2,  # two"], "]", [1, 2, 4])
+
+
+# 同一個原因的其他寫法：只改最後一格，其他格照原文的整數寫法、單引號、多行字串的引號。
+@pytest.mark.parametrize(
+    ("text", "sent", "expected"),
+    [
+        pytest.param(
+            "l = [0x1F, 1_000, 2]\n",
+            [31, 1000, 3],
+            "l = [0x1F, 1_000, 3]\n",
+            id="integer-spellings",
+        ),
+        pytest.param("l = ['a', \"b\"]\n", ["a", "c"], "l = ['a', \"c\"]\n", id="single-quoted"),
+        pytest.param(
+            'l = ["""x""", "b"]\n', ["x", "c"], 'l = ["""x""", "c"]\n', id="multiline-quoted"
+        ),
+    ],
+)
+def test_changing_the_last_element_keeps_the_other_toml_elements_as_written(text, sent, expected):
+    assert _sent_back(text, "toml", sent) == expected
+
+
+def test_changing_one_inner_toml_array_keeps_the_untouched_inner_array_as_written():
+    # 被改的內層陣列寫成一行或分行不驗（T6「被改的那個巢狀清單…這次不規定」）。
+    written = _sent_back("l = [[1,2], [3, 4]]\n", "toml", [[1, 2], [3, 5]])
+
+    assert ("[1,2]" in written, values(parse(written, "toml"))["l"]) == (True, [[1, 2], [3, 5]])
+
+
+# 日期和第 1、2 例的寫法並存：日期照 API 給的寫法以字串送回（同 #475），只改另一格。
+@pytest.mark.parametrize(
+    ("text", "sent", "expected"),
+    [
+        pytest.param(
+            "l = [\n  1979-05-27,\n  1,\n]\n",
+            [_TOML_DAY_SENT, 2],
+            "l = [\n  1979-05-27,\n  2,\n]\n",
+            id="multiline",
+        ),
+        pytest.param(
+            "l = [{d = 1979-05-27, n = 1}]\n",
+            [{"d": _TOML_DAY_SENT, "n": 2}],
+            "l = [{d = 1979-05-27, n = 2}]\n",
+            id="inline-table",
+        ),
+    ],
+)
+def test_a_toml_array_with_a_date_keeps_its_writing_when_another_element_changes(
+    text, sent, expected
+):
+    assert _sent_back(text, "toml", sent) == expected
+
+
+def test_a_comment_line_inside_a_toml_array_stays_when_an_element_changes():
+    # 獨立一行的註解不算一格：留在原位置，不讓後面各格的行尾註解錯位。
+    text = "l = [\n  # head\n  1,  # one\n  2,  # two\n]\n"
+
+    written = _sent_back(text, "toml", [1, 3])
+
+    assert written == "l = [\n  # head\n  1,  # one\n  3,  # two\n]\n"
+
+
+def test_changing_one_value_of_a_spaced_inline_table_keeps_its_spacing():
+    # 在原本的行內表格裡只換被改的值：整格換成新表格的話，空白與逗號照新表格的寫法。
+    written = _sent_back("l = [{ a = 1 , b = 2 }]\n", "toml", [{"a": 1, "b": 3}])
+
+    assert written == "l = [{ a = 1 , b = 3 }]\n"
+
+
+def test_appending_an_object_to_a_toml_array_of_inline_tables_keeps_it_inline():
+    # 頁面的新增＝複製最後一項附在後面：新的那一格也是行內表格，陣列不改寫成 `[[l]]`。
+    written = _sent_back("l = [{a = 1}]\n", "toml", [{"a": 1}, {"a": 1}])
+
+    read = values(parse(written, "toml"))["l"]
+    assert (written.startswith("l = [{a = 1}"), read) == (True, [{"a": 1}, {"a": 1}])
+
+
+@pytest.mark.parametrize(
+    ("text", "sent"),
+    [
+        pytest.param("l = [1, 2]\n", [1, {"a": 2}], id="element-becomes-an-object"),
+        pytest.param("l = [{a = 1}]\n", [{"a": {"b": 1}}], id="value-becomes-an-object"),
+        pytest.param("l = [{a = 1, b = 2}]\n", [{"a": 1}], id="key-removed"),
+        pytest.param("l = [{a = 1}]\n", [{"a": 1, "b": 2}], id="key-added"),
+    ],
+)
+def test_a_toml_array_changed_in_other_ways_reads_back_the_new_value(text, sent):
+    # 護欄：種類換了、鍵增刪，寫法不規定，讀回的是新值。
+    assert _read_back(text, "toml", sent) == sent
+
+
+def test_a_date_in_a_toml_array_of_tables_reads_back_unchanged():
+    # 護欄：`[[l]]` 不是行內的陣列，照整個重建的那一支寫；物件裡沒改的日期仍讀回日期（#475）。
+    read = _read_back("[[l]]\nd = 1979-05-27\nn = 1\n", "toml", [{"d": _TOML_DAY_SENT, "n": 2}])
+
+    assert _typed(read[0]["d"]) == _typed(_TOML_DAY)

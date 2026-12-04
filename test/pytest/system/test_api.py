@@ -7572,3 +7572,34 @@ def test_promoting_a_list_sent_back_whole_keeps_its_untouched_dates_in_the_targe
     _promote_value(api, entry["uid"], "l", sent)
 
     assert pathlib.Path(entry["target"]).read_bytes() == expected
+
+
+# ── T9：TOML 陣列整份送回時，目標檔裡沒改的格、分行、註解與行內表格照原文寫回（#480）─────────────
+# 照頁面的規則送：取 `GET` 回應的 `values.l`、只改第二格，整份經 `POST /api/drafts` 送回，
+# 存草稿、進版後讀目標檔。
+
+
+def test_promoting_a_multiline_toml_array_keeps_its_lines_and_comments_in_the_target(
+    api, sources_root
+):
+    _clear_drafts(api)
+    content = b"l = [\n  1,  # one\n  2,  # two\n]\n"
+    entry = _onboard_as(api, sources_root, "commented_array.toml", content, "toml")
+    sent = _get(api, f"/api/configs/{entry['uid']}")["values"]["l"]
+    sent[1] = 3
+
+    _promote_value(api, entry["uid"], "l", sent)
+
+    assert pathlib.Path(entry["target"]).read_bytes() == b"l = [\n  1,  # one\n  3,  # two\n]\n"
+
+
+def test_promoting_a_toml_array_of_inline_tables_keeps_it_inline_in_the_target(api, sources_root):
+    _clear_drafts(api)
+    content = b"l = [{a = 1}, {a = 2}]\n"
+    entry = _onboard_as(api, sources_root, "inline_tables.toml", content, "toml")
+    sent = _get(api, f"/api/configs/{entry['uid']}")["values"]["l"]
+    sent[1]["a"] = 3
+
+    _promote_value(api, entry["uid"], "l", sent)
+
+    assert pathlib.Path(entry["target"]).read_bytes() == b"l = [{a = 1}, {a = 3}]\n"
