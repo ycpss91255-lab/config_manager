@@ -7603,3 +7603,27 @@ def test_promoting_a_toml_array_of_inline_tables_keeps_it_inline_in_the_target(a
     _promote_value(api, entry["uid"], "l", sent)
 
     assert pathlib.Path(entry["target"]).read_bytes() == b"l = [{a = 1}, {a = 3}]\n"
+
+
+# ── T9：TOML 改一個字串值，目標檔照原本的引號寫（#483）──────────────────────────────────────
+# 照頁面改一格純量的送法：經 `POST /api/drafts` 只送那個鍵，存草稿、進版後讀目標檔。單引號的路徑
+# 不跳脫反斜線（值是 `C:\dir`，一個反斜線）。
+
+
+@pytest.mark.parametrize(
+    ("content", "change", "expected"),
+    [
+        pytest.param(b"s = 'a'\n", ("s", "b"), b"s = 'b'\n", id="string"),
+        pytest.param(b"p = 'C:\\dir'\n", ("p", "C:\\other"), b"p = 'C:\\other'\n", id="path"),
+    ],
+)
+def test_promoting_a_changed_single_quoted_toml_string_keeps_its_quotes_in_the_target(
+    api, sources_root, content, change, expected
+):
+    _clear_drafts(api)
+    key, value = change
+    entry = _onboard_as(api, sources_root, f"quoted_{key}.toml", content, "toml")
+
+    _promote_value(api, entry["uid"], key, value)
+
+    assert pathlib.Path(entry["target"]).read_bytes() == expected
