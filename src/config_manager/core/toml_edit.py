@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import copy
 from datetime import date, time
 from typing import Any
@@ -126,10 +125,12 @@ def _quoted(value: object, old: object) -> Item:
     """
     if isinstance(value, str) and isinstance(old, String):
         written = old.as_string()
-        with contextlib.suppress(InvalidStringError):
+        try:
             return tomlkit.string(
                 value, literal=written.startswith("'"), multiline=written.startswith(("'''", '"""'))
             )
+        except InvalidStringError:
+            return tomlkit.string(value)  # 寫不進原本的引號：雙引號的基本字串，什麼值都寫得出
     return tomlkit.item(value)
 
 
