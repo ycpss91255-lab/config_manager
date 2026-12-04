@@ -4,19 +4,22 @@
 行內表格照舊項的寫法往下比（#480）：陣列的格照 `twins` 配對，沒改的格、分行、行尾註解照原文，
 只有改的那一格不同；行內表格只換被改的值。其餘（`[[表格陣列]]`、`[表格]`、純量、換了種類的值）
 建新項，把舊項的 trivia（縮排、行內註解、結尾）搬過去——tomlkit 賦值會丟掉它們——並把新值裡
-沒改的日期類換回照原文寫的項（#475）。
+沒改的日期類換回照原文寫的項（#475）。改過的字串照舊項的引號寫（`_quoted`，#483）：單引號、
+`'''`、`"""` 照原文，新值寫不進原本的引號才照 tomlkit 的預設寫成雙引號。
 
 從 `core/parse.py` 搬出來（#480），因為那支已經貼近 pylint 的 1000 行上限。
 """
 
 from __future__ import annotations
 
+import contextlib
 import copy
 from datetime import date, time
 from typing import Any
 
 import tomlkit
-from tomlkit.items import Array, InlineTable, Item, Null
+from tomlkit.exceptions import InvalidStringError
+from tomlkit.items import Array, InlineTable, Item, Null, String
 
 from config_manager.core.value_match import keep_double, same, twins
 
@@ -30,7 +33,7 @@ def toml_item(value: object, old: object) -> object:
     """
     item = _reused(value, old)
     if item is None:
-        item = tomlkit.item(_toml_dates_kept(value, old))
+        item = _quoted(_toml_dates_kept(value, old), old)
     if isinstance(old, Item):
         item.trivia.indent = old.trivia.indent
         item.trivia.comment_ws = old.trivia.comment_ws
@@ -96,8 +99,8 @@ def _child(value: object, old: object) -> object:
     """陣列的一格、行內表格的一個值：沒改回舊項；改過的陣列、行內表格往下比（`_reused`）。
 
     換了種類的物件、清單回原值，交給所在的容器建：tomlkit 以容器為 parent 才建成行內表格，
-    `tomlkit.item` 會建成 `[表格]`，放進陣列或行內表格寫不出合法的 TOML。純量建新項，引號照
-    tomlkit 的預設（被改的那一格原本是單引號時怎麼寫是 #483）。
+    `tomlkit.item` 會建成 `[表格]`，放進陣列或行內表格寫不出合法的 TOML。純量建新項，字串照
+    那一格原本的引號寫（`_quoted`，#483）。
     """
     if same(value, old):
         return old
@@ -105,7 +108,29 @@ def _child(value: object, old: object) -> object:
     reused = _reused(value, old)
     if reused is not None:
         return reused
-    return value if isinstance(value, (dict, list)) else tomlkit.item(value)
+    return value if isinstance(value, (dict, list)) else _quoted(value, old)
+
+
+def _quoted(value: object, old: object) -> Item:
+    """純量建新項；改過的字串照舊項的引號寫（#483，需求檔 §5.2「保留原檔的…引號樣式」）。
+
+    引號的種類讀舊項 `as_string()` 的開頭：`'`、`'''` 是字面字串，`'''`、`"""` 是多行。新值寫不進
+    原本的引號時（單引號沒有跳脫、裝不下 `'` 與換行，`'''` 裝不下連續三個 `'`，TOML 1.0.0），由
+    tomlkit 自己檢查、丟 `InvalidStringError`，就照它的預設寫成雙引號的基本字串：基本字串什麼值都
+    寫得出（§7.5.2「引號由系統處理」，以值正確為先）。寫的和檢查的是同一個函式庫，不會判斷寫得進
+    卻寫出不合法的 TOML。
+
+    不用 `String.type`（tomlkit 0.14.0 才有，requirements 的下限是 0.11.2），也不讀私有的
+    `String._t`：`String.as_string()` 與 `tomlkit.string()` 從 0.11.2 到 0.15.3 每一版都相同（#483
+    逐版讀過原始碼）。
+    """
+    if isinstance(value, str) and isinstance(old, String):
+        written = old.as_string()
+        with contextlib.suppress(InvalidStringError):
+            return tomlkit.string(
+                value, literal=written.startswith("'"), multiline=written.startswith(("'''", '"""'))
+            )
+    return tomlkit.item(value)
 
 
 def _groups(array: Array) -> list[Any]:
