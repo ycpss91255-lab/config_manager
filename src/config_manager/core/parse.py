@@ -34,7 +34,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq, merge_attrib
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarstring import ScalarString
-from ruamel.yaml.nodes import MappingNode, SequenceNode
+from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
 from ruamel.yaml.representer import RoundTripRepresenter
 
 from config_manager.core.errors import (
@@ -46,7 +46,7 @@ from config_manager.core.errors import (
 )
 from config_manager.core.ini_edit import ini_line_with, ini_rendered
 from config_manager.core.toml_edit import toml_item
-from config_manager.core.value_match import keep_double, same, twins
+from config_manager.core.value_match import keep_double, keyed_like, matched_key, same, twins
 from config_manager.core.yaml_copy import detached
 from config_manager.core.yaml_constructor import LocatingConstructor, yaml12_values
 from config_manager.core.yaml_merge import (
@@ -54,6 +54,7 @@ from config_manager.core.yaml_merge import (
     is_inherited,
     merged_keys,
     owned,
+    put,
     refuse_missing_inherited,
 )
 
@@ -237,7 +238,8 @@ def _dump_yaml(document: object, indent: tuple[int, int] | None = None, text: st
     `01000.5`；開頭的 `---` 不見、流式對照表 `{ x: 1 }` 裡的空白與 `<< :` 被改、註解換位置）。
     所以照常寫出之後，再把原文重新讀一份、用同一套設定寫出：兩份一字不差，就是文件沒被改過
     （或改了也等於沒改），回原文。不一樣就是有改，照 ruamel 寫出的——改了值之後這些寫法怎麼
-    寫回，不在 #400 的範圍；只有沒動過的時間戳照原文寫（#401，見 `_yaml_timestamps`）。
+    寫回，不在 #400 的範圍；只有沒動過的時間戳照原文寫（#401，見 `_yaml_timestamps`；鍵見
+    `_yaml_timestamp_keys`，#488）。
     """
     fresh = _parse_yaml(text)
     written = _write_yaml(document, indent, text, fresh)
@@ -255,6 +257,7 @@ def _write_yaml(
     engine.Representer = _SpellingKeepingRepresenter
     engine.representer.nulls = _yaml_nulls(text, document)
     engine.representer.timestamps = _yaml_timestamps(text, document, fresh)
+    engine.representer.key_timestamps = _yaml_timestamp_keys(text, document, fresh)
     buffer = io.StringIO()
     engine.dump(document, buffer)
     return buffer.getvalue()
@@ -341,6 +344,30 @@ def _yaml_timestamps(text: str, document: object, fresh: object) -> dict[tuple[i
     }
 
 
+def _yaml_timestamp_keys(
+    text: str, document: object, fresh: object
+) -> dict[tuple[int, object], str]:
+    """沒動過的時間戳**鍵** → 原文的寫法（#488；值那一半見 `_yaml_timestamps`，對法相同，位置用
+    鍵的起始行列）。頁面沒有改鍵名的控制項；新鍵與換成複本的鍵沒有原文位置，照 ruamel 寫。"""
+    stamped = [
+        (container, key) for container, key, _ in _yaml_items(document) if isinstance(key, datetime)
+    ]
+    if not stamped:
+        return {}
+    written = {
+        _at(node): node.value
+        for node in _plain_keys(_yaml().compose(text))
+        if node.tag == _TIMESTAMP_TAG
+    }
+    original = {_key_start(container, key): key for container, key, _ in _yaml_items(fresh)}
+    return {
+        (id(container), key): written[position]
+        for container, key in stamped
+        if (position := _key_start(container, key)) in written
+        and _same_moment(key, original.get(position))
+    }
+
+
 def _same_moment(value: datetime, old: object) -> bool:
     """種類、時刻、時區位移都相同。帶時區的 datetime 用 `==` 只比時刻（`-05:00` 與 `Z` 的同一刻
     也相等），位移要另外比。"""
@@ -383,6 +410,23 @@ def _plain_values(root: Any) -> Iterator[Any]:
             yield node
 
 
+def _plain_keys(root: Any) -> Iterator[Any]:
+    """compose 出的節點樹裡，沒加引號的**鍵**純量節點（#488；值見 `_plain_values`）。"""
+    stack: list[Any] = [root]
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if id(node) in seen or not isinstance(node, (MappingNode, SequenceNode)):
+            continue
+        seen.add(id(node))
+        mapping = isinstance(node, MappingNode)
+        pairs = node.value if mapping else [(None, item) for item in node.value]
+        for key, value in pairs:
+            stack.append(value)
+            if isinstance(key, ScalarNode) and key.style is None:
+                yield key
+
+
 def _at(node: Any) -> tuple[int, int]:
     """節點在原文的起始行列，和 `_start` 讀到的同一種寫法。"""
     return node.start_mark.line, node.start_mark.column
@@ -394,6 +438,14 @@ def _start(container: CommentedMap | CommentedSeq, key: Any) -> object:
         if isinstance(container, CommentedMap):
             return container.lc.value(key)
         return container.lc.item(key)
+    except KeyError:
+        return None
+
+
+def _key_start(container: object, key: object) -> object:
+    """鍵在原文的起始行列；不是對照表的鍵、沒有原文位置（新鍵、換成複本的鍵）回 None。"""
+    try:
+        return container.lc.key(key) if isinstance(container, CommentedMap) else None
     except KeyError:
         return None
 
@@ -413,6 +465,7 @@ class _SpellingKeepingRepresenter(RoundTripRepresenter):
     # (id(容器), 鍵或索引)；_dump_yaml 每次 dump 前設定，那時容器都在 document 裡活著，id 不會撞。
     nulls: frozenset[tuple[int, object]] = frozenset()
     timestamps: Mapping[tuple[int, object], str] = {}  # 同上，值是原文的寫法
+    key_timestamps: Mapping[tuple[int, object], str] = {}  # 同上，鍵是時間戳的那幾項（#488）
 
     def represent_mapping(self, tag: Any, mapping: Any, flow_style: Any = None) -> Any:
         node = super().represent_mapping(tag, mapping, flow_style)
@@ -422,10 +475,15 @@ class _SpellingKeepingRepresenter(RoundTripRepresenter):
             if isinstance(mapping, CommentedMap)
             else list(mapping)
         )
-        value_nodes = [value for key, value in node.value if key.tag != _MERGE_TAG]
-        if len(value_nodes) == len(own):
-            self._respell(mapping, own, value_nodes)
+        pairs = [(key, value) for key, value in node.value if key.tag != _MERGE_TAG]
+        if len(pairs) == len(own):
+            self._respell(mapping, own, [value for _key, value in pairs])
+            for key, (key_node, _value) in zip(own, pairs, strict=True):
+                spelled = self.key_timestamps.get((id(mapping), key))
+                if spelled is not None:
+                    key_node.value = spelled
         return node
+
 
     def represent_sequence(self, tag: Any, sequence: Any, flow_style: Any = None) -> Any:
         node = super().represent_sequence(tag, sequence, flow_style)
@@ -585,7 +643,7 @@ def _segments(path: str) -> list[str | int]:
     return segments
 
 
-def _child(node: Any, segment: str | int, path: str) -> Any:
+def _child(node: Any, segment: object, path: str) -> Any:
     try:
         return node[segment]
     except (KeyError, IndexError, TypeError) as error:
@@ -596,7 +654,7 @@ def _child(node: Any, segment: str | int, path: str) -> Any:
 
 
 # 沿路第一個只經 `<<` 繼承的值：（容器, 鍵, 往下剩的路徑）
-_Owner = tuple[Any, str | int, list[str | int]]
+_Owner = tuple[Any, object, list[str | int]]
 
 
 def _assign(
@@ -611,10 +669,11 @@ def _assign(
     node: Any = root
     owner: _Owner | None = None  # 沿路第一個只經 `<<` 繼承的值
     for depth, segment in enumerate(segments[:-1]):
-        if owner is None and is_inherited(node, segment):
-            owner = (node, segment, segments[depth + 1 :])
-        node = _child(node, segment, path)
-    last = segments[-1]
+        key = matched_key(segment, node)  # 日期、時間戳鍵照 API 給的寫法對（#488）
+        if owner is None and is_inherited(node, key):
+            owner = (node, key, segments[depth + 1 :])
+        node = _child(node, key, path)
+    last = matched_key(segments[-1], node)
     old = _child(node, last, path)
     inherited = owner is not None or is_inherited(node, last)
     new = make(keep_double(value, old), old, inherited)
@@ -624,7 +683,7 @@ def _assign(
     if owner is not None:
         _assign_own(owner, value, path, make)
         return
-    node[last] = new
+    put(node, last, new)
 
 
 def _assign_own(
@@ -635,7 +694,7 @@ def _assign_own(
     holder, key, rest = owner
     own = detached(holder[key])
     _assign(own, rest, value, path, make)
-    holder[key] = own
+    put(holder, key, own)
 
 
 def _yaml_item(value: object, old: object, where: str, inherited: bool = False) -> object:
@@ -655,6 +714,7 @@ def _yaml_item(value: object, old: object, where: str, inherited: bool = False) 
         return old
     value = keep_double(value, old)
     if isinstance(value, dict) and isinstance(old, CommentedMap):
+        value = keyed_like(value, old)  # 日期、時間戳鍵照 API 給的寫法對到舊鍵（#488）
         refuse_missing_inherited(value, old, where)  # 空物件也查：不然 `<<` 被拿掉（#477）
     # 清成空的不借寫法：空清單寫不成分行，帶著舊註解會寫出不合法的 yaml，照引擎預設寫 `[]`／`{}`。
     if value and isinstance(value, dict) and isinstance(old, CommentedMap):
@@ -667,9 +727,10 @@ def _yaml_item(value: object, old: object, where: str, inherited: bool = False) 
             else value[key]
             for key in keys
         }
-        # 以 `<<` 繼承、值沒變的鍵不寫成本地一行，照舊經 `<<` 繼承（#474）
+        # 以 `<<` 繼承、值沒變的鍵不寫成本地一行，照舊經 `<<` 繼承（#474）；沿用 anchor 的鍵物件
+        # 也換成複本，日期這類鍵才不會寫成 `&id001`（#488）
         kept_map = CommentedMap(
-            (key, owned(item, old.get(key), inherited))
+            (owned(key, key, inherited or key in merged), owned(item, old.get(key), inherited))
             for key, item in items.items()
             if key not in merged or item is not old[key]
         )

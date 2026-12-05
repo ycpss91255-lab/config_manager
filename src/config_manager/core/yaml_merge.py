@@ -1,5 +1,5 @@
 """core/yaml_merge — yaml 的 merge（`<<`）繼承：哪些鍵只經繼承、少了繼承鍵的拒絕、沿用值的複本、
-繼承來的舊值換掉時不帶註解.
+繼承來的舊值換掉時不帶註解、只經繼承的鍵寫成本地時換成鍵的複本.
 
 `core/parse` 的 `set_value` 改 yaml 的值時用（`_assign`、`_yaml_item`），行為由 T6 的規格觀察。從
 `core/parse` 原樣搬出（#482）：`core/parse.py` 貼近 pylint 的 1000 行上限，這一帶接著還要改。
@@ -24,6 +24,17 @@ def owned(item: object, old: object, inherited: bool) -> object:
     """沿用的舊值屬於 anchor（`inherited`）時換成值複本：同一個物件出現兩次，ruamel 寫成
     `&id001`／`*id001`，連 anchor 那幾行都改了（#481）。"""
     return detached(item) if inherited and item is old else item
+
+
+def put(node: Any, key: object, value: object) -> None:
+    """`node[key] = value`。鍵只經 `<<` 繼承時，鍵物件是 anchor 那一份：日期這類會被 ruamel 加別名
+    的鍵照原物件放（相等的鍵賦值會留下原本的鍵物件），會寫成 `&id001`／`*id001`、改到 anchor 那幾
+    行；所以先拿掉那一格，再放回鍵的複本（#488）。"""
+    own = detached(key)
+    if own is not key and is_inherited(node, key):
+        del node[key]
+        key = own
+    node[key] = value
 
 
 def merged_keys(node: CommentedMap) -> set[object]:

@@ -7718,3 +7718,50 @@ def test_promoting_a_changed_quoted_ini_value_keeps_its_quotes_in_the_target(
     _promote_value(api, entry["uid"], "s.name", "y")
 
     assert pathlib.Path(entry["target"]).read_bytes() == expected
+
+
+# ── T9：YAML 物件的鍵是日期或時間戳，改它底下的值、清單整份送回，進版後目標檔照原文（#488）──
+# 第 1 例照欄位表改一格的送法（路徑照 `types` 給的寫法）；第 2、3 例照頁面改清單的送法：取
+# `GET` 的 `values.l`、只把 `n` 改成 2，整份經 `POST /api/drafts` 送回。存草稿、進版後讀目標檔
+# （含結尾換行）。
+
+
+def test_promoting_a_value_under_a_date_key_writes_it_in_the_target(api, sources_root):
+    _clear_drafts(api)
+    content = b"m: {2001-12-14: a, 2001-12-14t21:59:43.10-05:00: b, n: 1}\n"
+    entry = _onboard(api, sources_root, "date_key.yaml", content)
+
+    _promote_value(api, entry["uid"], "m.2001-12-14", "c")
+
+    expected = b"m: {2001-12-14: c, 2001-12-14t21:59:43.10-05:00: b, n: 1}\n"
+    assert pathlib.Path(entry["target"]).read_bytes() == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "expected"),
+    [
+        pytest.param(
+            "date_key_in_a_list.yaml",
+            b"l: [{2001-12-14: a, n: 1}]\n",
+            b"l: [{2001-12-14: a, n: 2}]\n",
+            id="date",
+        ),
+        pytest.param(
+            "timestamp_key_in_a_list.yaml",
+            b"l: [{2001-12-14t21:59:43.10-05:00: a, n: 1}]\n",
+            b"l: [{2001-12-14t21:59:43.10-05:00: a, n: 2}]\n",
+            id="timestamp",
+        ),
+    ],
+)
+def test_promoting_a_list_with_a_date_or_timestamp_key_sent_back_whole_keeps_the_key_in_the_target(
+    api, sources_root, name, content, expected
+):
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, name, content)
+    sent = _get(api, f"/api/configs/{entry['uid']}")["values"]["l"]
+    sent[0]["n"] = 2
+
+    _promote_value(api, entry["uid"], "l", sent)
+
+    assert pathlib.Path(entry["target"]).read_bytes() == expected

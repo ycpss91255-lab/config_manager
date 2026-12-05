@@ -8,15 +8,17 @@
 送來的字串等於舊值在 API 給的寫法，也算沒改（`api_spelling`，#475）：型別是 unknown 的值（日期、
 時間戳，YAML 1.2 是字串的 `=`、`<<`、`!!str`），頁面沒改時送回的是 `GET /api/configs/{uid}` 給的
 那個字串；型別由系統決定、使用者不能改（需求檔 §7.5.1），所以字串相同就不是使用者改的（§5.2
-「僅改動使用者實際修改的部分」）。
+「僅改動使用者實際修改的部分」）。物件的鍵同理：YAML 的日期、時間戳鍵送回的是 API 給的寫法的
+字串，照同一個寫法對到舊鍵（`matched_key`、`keyed_like`，#488）。
 
 比對與配對那幾支從 `core/parse.py` 原樣搬出來（#475），因為那支已經貼近 pylint 的 1000 行上限。
 """
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from datetime import date, time
+from typing import Any
 
 from pydantic import TypeAdapter
 from ruamel.yaml.comments import TaggedScalar
@@ -94,7 +96,8 @@ def _alike(value: object, old: object) -> int:
     """兩個對照表有幾個欄位的值沒變；有一邊不是對照表就是 0。"""
     if not isinstance(value, dict) or not isinstance(old, dict):
         return 0
-    return sum(key in old and same(item, old[key]) for key, item in value.items())
+    paired = keyed_like(value, old)
+    return sum(key in old and same(item, old[key]) for key, item in paired.items())
 
 
 def _bucket(value: object) -> object:
@@ -115,8 +118,9 @@ def same(value: object, old: object) -> bool:
     唯一的例外：舊值是 double、新值送來整數樣子，算同一個值（JSON 分不出 5 與 5.0，同
     `keep_double`）。只逐項比、不套它整個清單的規則——沒改的 `[1, 0.5]` 不算改成 `[1.0, 0.5]`。"""
     if isinstance(value, dict) and isinstance(old, dict):
-        return value.keys() == old.keys() and all(
-            same(item, old[key]) for key, item in value.items()
+        paired = keyed_like(value, old)
+        return paired.keys() == old.keys() and all(
+            same(item, old[key]) for key, item in paired.items()
         )
     if isinstance(value, list) and isinstance(old, list):
         return len(value) == len(old) and all(map(same, value, old))
@@ -154,3 +158,31 @@ def api_spelling(old: object) -> str | None:
         written = _API_JSON.dump_python(old, mode="json")
         return written if isinstance(written, str) else None
     return None
+
+
+def matched_key(key: object, old: object) -> object:
+    """送來的鍵 `key` 在舊對照表 `old` 裡對到的鍵（#488）。
+
+    字面相同的優先（照現行）；找不到時，舊鍵在 API 給的寫法（`api_spelling`）等於 `key` 的剛好
+    一個，就是那個舊鍵：YAML 的日期、時間戳鍵讀進來不是字串，`GET /api/configs/{uid}` 給的是字串
+    （JSON 的鍵只能是字串），頁面與 API 送回的鍵也是字串。對不到或不只一個，回 `key` 本身。
+    只認日期類的舊鍵：帶標籤的鍵（`!!str 1`）GET 序列化不了、沒有 API 給的寫法，照現行。
+    """
+    if not isinstance(key, str) or not isinstance(old, Mapping) or key in old:
+        return key
+    found = [
+        candidate
+        for candidate in old
+        if isinstance(candidate, (date, time)) and api_spelling(candidate) == key
+    ]
+    return found[0] if len(found) == 1 else key
+
+
+def keyed_like(value: Mapping[Any, Any], old: object) -> dict[Any, Any]:
+    """`value` 的鍵換成在 `old` 裡對到的鍵（`matched_key`，#488）。對到的舊鍵本來就字面在 `value`
+    裡時不換，兩個鍵不併成一個。"""
+    paired: dict[Any, Any] = {}
+    for key, item in value.items():
+        twin = matched_key(key, old)
+        paired[key if twin is not key and twin in value else twin] = item
+    return paired

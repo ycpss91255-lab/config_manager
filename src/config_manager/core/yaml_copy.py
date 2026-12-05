@@ -28,8 +28,9 @@ def detached(node: object) -> object:
             vars(twin).update(vars(node))
         return twin
     if isinstance(node, CommentedMap):
+        # 鍵也複製：日期這類鍵和原來那一份共用，ruamel 一樣寫成 `&id001`（#488）
         copied: CommentedMap | CommentedSeq = type(node)(
-            (key, detached(item)) for key, item in node.items()
+            (detached(key), detached(item)) for key, item in node.items()
         )
     elif isinstance(node, CommentedSeq):
         copied = type(node)(detached(item) for item in node)
