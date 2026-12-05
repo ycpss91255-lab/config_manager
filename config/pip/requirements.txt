@@ -5,3 +5,22 @@ configobj>=5.0
 fastapi>=0.110
 uvicorn>=0.27
 jsonschema>=4.18
+
+# opentelemetry-api 鎖在 1.46 之前（#494）。我們沒有直接用它：它是 fastapi 帶進來的（fastapi 0.165.1
+# 要 opentelemetry-api>=1.44.0，沒有上限），不寫這一行，新建的映像就裝到建置當下的最新版。
+#
+# 1.46.0 一起改了兩件事：get_logger 的選用參數改成只能用關鍵字（open-telemetry/opentelemetry-python#5934）；
+# ProxyLoggerProvider 從 opentelemetry._logs._internal 搬到 opentelemetry.logs._internal
+# （open-telemetry/opentelemetry-python#5731）。fastapi 0.165.1 認不出搬家後的類別，當成有設定
+# OpenTelemetry，每個請求都走 fastapi/telemetry/_asgi.py 332 行、用位置參數呼叫 get_logger，丟
+# TypeError、回 500。1.46.1 把位置參數改回來（open-telemetry/opentelemetry-python#6018），PR #495
+# 第一輪在 1.46.1 上沒再看到 500；但 fastapi 0.165.1 仍認不出搬家後的類別，沒設定 OpenTelemetry
+# 也每個請求都走遙測（讀上游原始碼推論），所以 1.46.1 以後一樣擋在外面。
+#
+# 解鎖條件（看發布的程式，不靠發版說明的文字），符合任一項才拿掉上限：
+#   - fastapi 出了新版，get_logger 改用關鍵字參數呼叫，而且認得搬家後的 ProxyLoggerProvider；
+#   - 或 fastapi 自己宣告了 opentelemetry-api 的上限。
+# 拿掉時，同一個 PR 拿掉或改寫 test/bats/unit/dependencies.bats 擋這一行的規格（不然 bats 會紅），
+# 並確認 build、acceptance、compose-smoke、backup-drill、unit-integration、api、web-e2e 在新建的映像上
+# 都綠，而且那一輪 build 那一步與測試映像 pip 那一層都不是 CACHED。
+opentelemetry-api<1.46

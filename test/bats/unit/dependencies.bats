@@ -109,3 +109,103 @@ pinned_tooling() {
 
   [ -z "${output}" ]
 }
+
+# requirements.txt 裡 opentelemetry-api 那一行的版本範圍與旁邊的註解（#494）。只讀文字；版本範圍
+# 用 packaging 判斷、不比字面，所以上限或釘死（`<1.46`、`<1.46.0`、`>=1.44,<1.46`、`==1.45.3`）都算數。
+# 結束碼：0 符合；1 不符合（印出哪裡不符與下一步）；2 判斷不了（匯入不了 packaging、有一行解析不了）。
+otel_api_pin_check() {
+  PYTHONIOENCODING=utf-8 python3 - "$1" <<'PY'
+import re
+import sys
+
+try:
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+except ImportError as error:
+    print(f"判斷不了：匯入 packaging 失敗（{error}），這則規格用它判斷版本範圍")
+    print("下一步：在 CI 的 bats 環境跑（工具映像裝 pytest 時一起裝了 packaging）；本機跑就先裝 packaging")
+    sys.exit(2)
+
+LABEL = "config/pip/requirements.txt"
+TARGET = "opentelemetry-api"
+MUST_REJECT = ("1.46.0", "1.46.1", "1.47.0")
+NEEDLES = ("open-telemetry/opentelemetry-python#5934", "解鎖條件")
+UNLOCK = (
+    "要解鎖時（那一行註解的「解鎖條件」），同一個 PR 拿掉或改寫 "
+    "test/bats/unit/dependencies.bats 的這則規格"
+)
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    lines = handle.read().splitlines()
+
+hits = []
+for number, raw in enumerate(lines, start=1):
+    body, *comment = re.split(r"(?:^|\s)#", raw, maxsplit=1)
+    body = body.strip()
+    if not body or body.startswith("-"):
+        continue
+    try:
+        requirement = Requirement(body)
+    except InvalidRequirement as error:
+        print(f"判斷不了：{LABEL} 第 {number} 行解析不了（{error}）：{raw}")
+        print("下一步：改成 pip 認得的寫法（套件名接版本範圍，例如 fastapi>=0.110）")
+        sys.exit(2)
+    if canonicalize_name(requirement.name) == TARGET:
+        hits.append((number, requirement, comment[0] if comment else ""))
+
+if len(hits) != 1:
+    where = "、".join(f"第 {n} 行" for n, _, _ in hits) or "沒有任何一行"
+    print(
+        f"{LABEL} 裡的 {TARGET} 要剛好一行，現在是：{where}。它是 fastapi 帶進來的間接依賴，"
+        "沒寫就沒有上限，新建的映像會裝到 1.46.0 以後的版本（#494）"
+    )
+    print(
+        f"下一步：在 {LABEL} 寫一行有上限的 {TARGET}（例如 {TARGET}<1.46），緊接在它上面的註解寫 "
+        f"open-telemetry/opentelemetry-python#5934 與解鎖條件；{UNLOCK}"
+    )
+    sys.exit(1)
+
+number, requirement, trailing = hits[0]
+allowed = [version for version in MUST_REJECT if requirement.specifier.contains(version)]
+if allowed:
+    print(
+        f"{LABEL} 第 {number} 行 {requirement} 允許 {'、'.join(allowed)}；"
+        f"要的是 {'、'.join(MUST_REJECT)} 都不允許（#494）"
+    )
+    print(f"下一步：把上限放回 1.46 之前（例如 {TARGET}<1.46），或釘在 1.46 之前的版本；{UNLOCK}")
+    sys.exit(1)
+
+above = []
+index = number - 2
+while index >= 0 and lines[index].lstrip().startswith("#"):
+    above.append(lines[index])
+    index -= 1
+notes = "\n".join([trailing, *above])
+missing = [needle for needle in NEEDLES if needle not in notes]
+if missing:
+    print(
+        f"{LABEL} 第 {number} 行 {requirement} 旁邊的註解缺：{'、'.join(missing)}"
+        "（看的是那一行行尾的註解，與緊接在它上面、中間不隔空行的連續 # 註解行）"
+    )
+    print(
+        "下一步：在那一行上面補註解，寫上游哪一版改了什麼"
+        f"（open-telemetry/opentelemetry-python#5934）與解鎖條件；{UNLOCK}"
+    )
+    sys.exit(1)
+PY
+}
+
+@test "opentelemetry-api 的版本範圍不允許 1.46.0 以後的版本，旁邊的註解寫著原因與解鎖條件" {
+  # opentelemetry-api 不是我們直接用的套件：fastapi 0.165.1 要 opentelemetry-api>=1.44.0、沒有上限，
+  # requirements.txt 不寫它，新建的映像就裝到建置當下的最新版。1.46.0 的 get_logger 選用參數改成只能用
+  # 關鍵字（open-telemetry/opentelemetry-python#5934），加上 ProxyLoggerProvider 搬家
+  # （open-telemetry/opentelemetry-python#5731），每個請求都回 500（#494）。這則確認那一行還有上限、
+  # 旁邊寫著為什麼與怎麼解鎖，免得它看起來是一行沒人懂的鎖就被拿掉。
+  # 要解鎖時（requirements.txt 那幾行註解的「解鎖條件」），同一個 PR 拿掉或改寫這則。
+  run otel_api_pin_check "${RUNTIME_DEPS}"
+  # CI 的 bats 1.8.2 不印 run 擷取的輸出：哪裡不符與下一步要在 run 外面印出來，失敗時才看得到。
+  if [ "${status}" -ne 0 ]; then
+    printf '%s\n' "${output}" >&2
+    return 1
+  fi
+}
