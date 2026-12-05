@@ -2436,3 +2436,57 @@ def test_an_ini_comma_list_keeps_its_inline_comment():
 def test_an_ini_list_emptied_is_written_as_a_lone_comma_and_reads_back_empty():
     # 清空成空清單照 configobj 的寫法寫成 `,`（2026-12-05 定的；修之前寫成 `[]`、讀回是字串）。
     assert _ini_edit(_COMMA, "s.a", []) == ("[s]\na = ,\n", [])
+
+
+# ── T6：INI 的單一值送物件 → 具名拒絕、文件一個位元組都不變（#485）──────────────────────────
+# 直接呼叫 API 才送得出（頁面照讀到的型別給文字框）。INI 的一個鍵寫不出物件（巢狀只有區段）：
+# 需求檔不變式 2、§3.4；比照 F16「無法無損表示的值 → 具名例外」與 #484 清單的格是物件時的拒絕。
+# 數字、布林、null 照單一值現在的規則經 `str()` 轉成文字（協調工作階段 2026-12-03 定的）。
+
+_ONE_VALUE = "[s]\na = 1\n"
+
+
+def _refused_with_text_kept(text: str, path: str, value: object) -> str:
+    """`path` 改成 `value` 要丟具名的 `UnrepresentableValue`；回之後的文件全文。"""
+    parsed = parse(text, "ini")
+    with pytest.raises(core_errors.UnrepresentableValue):
+        set_value(parsed, path, value)
+    return dump(parsed)
+
+
+def test_an_object_sent_to_an_ini_value_is_refused_and_the_document_is_unchanged():
+    # 第 1 例（修之前寫成 `a = "{'k': '1'}"`，存草稿、進版都回成功）。
+    assert _refused_with_text_kept(_ONE_VALUE, "s.a", {"k": "1"}) == _ONE_VALUE
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "value"),
+    [
+        pytest.param(_ONE_VALUE, "s.a", {"k": {"m": "1"}}, id="nested"),
+        pytest.param(_ONE_VALUE, "s.a", {}, id="empty"),
+        pytest.param("a = 1\n", "a", {"k": "1"}, id="no-section"),
+        pytest.param("[s]\na = 1, 2\n", "s.a", {"k": "1"}, id="comma-list"),
+    ],
+)
+def test_other_objects_sent_to_an_ini_value_are_refused_and_the_document_is_unchanged(
+    text, path, value
+):
+    # 同一個原因的其他寫法：巢狀更深、空物件、沒有區段的鍵、原本是逗號清單的鍵。
+    assert _refused_with_text_kept(text, path, value) == text
+
+
+@pytest.mark.parametrize(
+    ("value", "written"),
+    [
+        pytest.param(3, "[s]\na = 3\n", id="number"),
+        pytest.param(True, "[s]\na = True\n", id="true"),
+        pytest.param(None, "[s]\na = None\n", id="null"),
+    ],
+)
+def test_a_number_boolean_or_null_sent_to_an_ini_value_is_written_as_text(value, written):
+    # 護欄（修之前就綠）：只擋物件，數字、布林、null 照 `str()` 寫成文字。
+    parsed = parse(_ONE_VALUE, "ini")
+
+    set_value(parsed, "s.a", value)
+
+    assert dump(parsed) == written

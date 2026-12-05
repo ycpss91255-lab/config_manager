@@ -7674,3 +7674,25 @@ def test_promoting_an_ini_comma_list_with_one_element_changed_keeps_it_a_list(ap
 
     read = _get(api, f"/api/configs/{entry['uid']}")["values"]["s"]["a"]
     assert (pathlib.Path(entry["target"]).read_bytes(), read) == (b"[s]\na = 1, 3\n", ["1", "3"])
+
+
+# ── T9：INI 的單一值送物件 → 422、草稿不存、來源複本不變（#485）──────────────────────────────
+# 直接呼叫 API 的用戶端送得出（頁面照讀到的型別給文字框）。比照 F15／F16「無法無損表示 → 422」。
+
+
+def test_an_ini_draft_sending_an_object_to_a_value_is_refused_and_not_stored(api, sources_root):
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, "object_value.ini", b"[s]\na = 1\n", "ini")
+    before = _get(api, "/api/drafts")
+
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"s.a": {"k": "1"}}})
+
+    paths = [problem["path"] for problem in _detail(exc.value)["problems"]]
+    value = _get(api, f"/api/configs/{entry['uid']}")["values"]["s"]["a"]
+    assert (exc.value.code, "s.a" in paths, _get(api, "/api/drafts"), value) == (
+        _UNPROCESSABLE,
+        True,
+        before,
+        "1",
+    )
