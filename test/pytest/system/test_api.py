@@ -7657,3 +7657,20 @@ def test_a_draft_sending_back_an_object_without_its_inherited_key_is_refused_and
         (entry["source"], "der", True),
         True,
     )
+
+
+# ── T9：INI 的逗號清單改一格，進版後目標檔照 configobj 的寫法、讀回仍是清單（#484）────────────────
+# 照頁面的規則送：取 `GET` 回應的 `values.s.a`、只改第二格，整份經 `POST /api/drafts` 送回，存草稿、
+# 進版後讀目標檔與 `GET` 的讀回。
+
+
+def test_promoting_an_ini_comma_list_with_one_element_changed_keeps_it_a_list(api, sources_root):
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, "comma_list.ini", b"[s]\na = 1, 2\n", "ini")
+    sent = _get(api, f"/api/configs/{entry['uid']}")["values"]["s"]["a"]
+    sent[1] = "3"
+
+    _promote_value(api, entry["uid"], "s.a", sent)
+
+    read = _get(api, f"/api/configs/{entry['uid']}")["values"]["s"]["a"]
+    assert (pathlib.Path(entry["target"]).read_bytes(), read) == (b"[s]\na = 1, 3\n", ["1", "3"])
