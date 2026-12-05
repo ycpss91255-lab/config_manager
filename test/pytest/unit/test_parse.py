@@ -2165,3 +2165,155 @@ def test_an_edit_inside_an_inherited_one_line_object_keeps_it_on_one_line():
     )
 
     assert _merged_written(text, "der.k.a", 2) == expected
+
+
+# ── #482：整個換掉只經 merge 繼承的物件時，來源物件的註解只寫一次 ─────────────────────────────────
+# 需求檔 §5.2「保留原檔的註解……僅改動使用者實際修改的部分」：`der` 經 `<<: *b` 繼承物件 `k`，
+# 整個換掉 `der` 底下的 `k`（直接呼叫 API 送整個物件；頁面改清單裡帶 `<<` 的物件時送整份清單）時，
+# 註解屬於 `base` 那份，不再寫到 `der` 底下；只拿掉註解，一行寫法等其他屬性照搬（協調工作階段
+# 2026-12-03 依 §5.2 定的）。不經繼承的物件、帶 `<<` 的物件自己寫出來的鍵，照現行搬註解。
+
+_COMMENTED = "base: &b\n  k:\n    a: 1  # 原值\nder:\n  <<: *b\n  m: 1\n"
+_COMMENTED_HEAD = "base: &b\n  k:\n    a: 1  # 原值\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "value", "edited"),
+    [
+        pytest.param(_COMMENTED, "der.k", {"a": 2}, ("der", "k", "a"), id="path"),
+        pytest.param(
+            _COMMENTED_HEAD + "items:\n- <<: *b\n  m: 1\n",
+            "items",
+            [{"m": 1, "k": {"a": 2}}],
+            ("items", 0, "k", "a"),
+            id="list",
+        ),
+        pytest.param(_COMMENTED, "der", {"m": 1, "k": {"a": 2}}, ("der", "k", "a"), id="whole"),
+    ],
+)
+def test_replacing_an_inherited_object_writes_its_comment_once(text, path, value, edited):
+    # 第 1 條（`path`：直接呼叫 API 送整個物件）、第 2 條（`list`：頁面送的整份清單）；`whole` 是
+    # 整個 der 送回，走同一支程式（通則第一種）。`# 原值` 只出現一次、base 那幾行逐字不變、
+    # 讀回新值。
+    written, read = _edited(text, path, value)
+
+    assert (
+        written.count("# 原值"),
+        written.startswith(_COMMENTED_HEAD),
+        _at(read, edited),
+    ) == (1, True, 2)
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "value", "comment", "edited"),
+    [
+        pytest.param(
+            "base: &b\n  l:\n  - 1  # 一\n  - 2\nder:\n  <<: *b\n  m: 1\n",
+            "der.l",
+            [1, 3],
+            "# 一",
+            (("der", "l"), [1, 3]),
+            id="list",
+        ),
+        pytest.param(
+            "base: &b\n  k:\n    a: 1\n# der 的設定\nder:\n  <<: *b\n  m: 1\n",
+            "der.k",
+            {"a": 2},
+            "# der 的設定",
+            (("der", "k", "a"), 2),
+            id="whole-line",
+        ),
+        pytest.param(
+            "base: &b\n  k:\n    x:\n      y: 1  # 原值\nder:\n  <<: *b\n  m: 1\n",
+            "der.k",
+            {"x": {"y": 2}},
+            "# 原值",
+            (("der", "k", "x", "y"), 2),
+            id="nested",
+        ),
+        pytest.param(
+            "base: &a\n  k:\n    a: 1  # 原值\nalt: &c\n  j: 2\nder:\n  <<: [*a, *c]\n  m: 1\n",
+            "der.k",
+            {"a": 2},
+            "# 原值",
+            (("der", "k", "a"), 2),
+            id="several-anchors",
+        ),
+    ],
+)
+def test_replacing_an_inherited_value_writes_its_comment_once(text, path, value, comment, edited):
+    # 第 7 條（同一個原因、同一種修法的其他寫法）與 Q1（多來源，協調工作階段 2026-12-05 定併進）：
+    # 註解只出現一次、`der:` 以前（anchor 來源）逐字不變、讀回新值。`nested` 的子物件 `x` 是 base.k
+    # 自己的鍵，擋「只在最上層不帶註解、下一層照搬」。
+    written, read = _edited(text, path, value)
+    keys, expected = edited
+
+    assert (
+        written.count(comment),
+        written.split("der:\n", 1)[0] == text.split("der:\n", 1)[0],
+        _at(read, keys),
+    ) == (1, True, expected)
+
+
+def test_replacing_a_plain_object_keeps_its_comment():
+    # 護欄（第 4 條，第 3 例）：不經繼承的物件整個送回，註解照現行留在被改的那一行
+    # （擋「一律不搬註解」）。
+    written = _merged_written("k:\n  a: 1  # 原值\n  b: 1\n", "k", {"a": 2, "b": 1})
+
+    assert written == "k:\n  a: 2  # 原值\n  b: 1\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "value"),
+    [
+        pytest.param(
+            _COMMENTED_HEAD + "der:\n  <<: *b\n  k:\n    a: 1  # 本地\n  m: 1\n",
+            "der.k",
+            {"a": 2},
+            id="object",
+        ),
+        pytest.param(
+            _COMMENTED_HEAD + "items:\n- <<: *b\n  k:\n    a: 1  # 本地\n  m: 1\n",
+            "items",
+            [{"k": {"a": 2}, "m": 1}],
+            id="list",
+        ),
+    ],
+)
+def test_replacing_an_objects_own_key_keeps_its_comment(text, path, value):
+    # 護欄（第 5 條）：帶 `<<` 的物件自己寫出來的 `k`（覆蓋 anchor 的那份）照現行搬註解
+    # （擋「物件帶 `<<` 就一律不帶註解」）。
+    written = _merged_written(text, path, value)
+
+    assert written == text.replace("    a: 1  # 本地\n", "    a: 2  # 本地\n")
+
+
+def test_replacing_an_inherited_one_line_object_keeps_it_on_one_line():
+    # 護欄（第 6 條）：只拿掉註解，一行寫法照搬（擋「只經繼承的物件整個不搬屬性」）。
+    written = _merged_written("base: &b\n  k: {a: 1}\nder:\n  <<: *b\n  m: 1\n", "der.k", {"a": 2})
+
+    assert (
+        written.startswith("base: &b\n  k: {a: 1}\nder:\n"),
+        "\n  k: {a: 2}\n" in written,
+    ) == (True, True)
+
+
+def test_replacing_the_anchor_itself_keeps_its_comment():
+    # 護欄（留言 7368631016 的實作提示）：換掉的是 base 自己的 `k`，舊物件就是 anchor 那一份，
+    # 但鍵是 base 自己寫出的——註解照現行留著，繼承者跟著變（擋「看物件身分判斷要不要帶註解」）。
+    written, read = _edited(_COMMENTED, "base.k", {"a": 2})
+
+    assert (written, read["der"]["k"]["a"]) == (_COMMENTED.replace("a: 1", "a: 2"), 2)
+
+
+_STAMPED_ONLY = (
+    "base: &b\n  k:\n    a: 1\n    t: 2001-12-14t21:59:43.10-05:00\nder:\n  <<: *b\n  m: 1\n"
+)
+
+
+def test_replacing_an_inherited_object_keeps_an_unchanged_timestamp_as_written():
+    # 護欄（實作提示）：被換掉那一層只拿掉註解、原文行列照搬，所以 der 底下沒改的 `t` 照原文寫
+    # （擋「改用值複本當屬性來源」——那樣 `t` 會寫成 ruamel 的 `2001-12-14T21:59:43.100000-05:00`）。
+    written = _merged_written(_STAMPED_ONLY, "der.k", {"a": 2, "t": _YAML_MOMENT_SENT})
+
+    assert written == _STAMPED_ONLY + "  k:\n    a: 2\n    t: 2001-12-14t21:59:43.10-05:00\n"

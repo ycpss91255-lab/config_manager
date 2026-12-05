@@ -7442,6 +7442,25 @@ def test_editing_a_field_inside_an_inherited_object_leaves_the_anchor_alone(open
     ) == (True, True, 2, 1), sent
 
 
+# ── 頁面改清單裡帶 `<<` 的物件，進版後來源物件的註解只寫一次（#482）──────────────────────────
+# 清單元素底下的列由最外層清單擁有：改了 `items[0].k.a` 就整份清單送出，繼承來的 `k` 也在裡面（#474
+# 那段）。註解屬於 `base` 那份（需求檔 §5.2「保留原檔的註解……僅改動使用者實際修改的部分」），不能在
+# `items[0]` 底下再寫一次。
+
+
+def test_editing_an_inherited_object_in_a_list_writes_its_comment_once(open_page, repo):
+    # 第 3 條：只把 items[0].k.a 改成 2；`# 原值` 只出現一次、base 那幾行逐字不變、讀回新值。
+    content = "base: &b\n  k:\n    a: 1  # 原值\nitems:\n- <<: *b\n  m: 1\n"
+    written, sent = _written_after_editing(open_page, repo, content, {"items[0].k.a": "2"})
+    read = core_parse.values(core_parse.parse(written, "yaml"))
+
+    assert (
+        written.count("# 原值"),
+        written.startswith("base: &b\n  k:\n    a: 1  # 原值\n"),
+        read["items"][0]["k"]["a"],
+    ) == (1, True, 2), sent
+
+
 # ── 處置與進版後回到的欄位表跟著回到一致（人工驗收 U27、U28 的回歸，F12）────────────
 # 成功之後頁面同時要清單（樹）與這一份的內容（回到的欄位表）。欄位表標頭的狀態與偏離橫幅讀的是
 # 清單；清單比內容晚回來時，欄位表照舊的清單畫成「偏離」，之後樹重畫也帶不到它。驗收環境份數多、
