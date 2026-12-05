@@ -2826,3 +2826,29 @@ _TWO_DAYS = "l: [{2001-12-14: a, n: 1}, {2001-12-15: b, n: 1}]\n"
 )
 def test_other_spellings_of_a_date_key_keep_it_as_written(text, path, value, expected):
     assert _merged_written(text, path, value) == expected
+
+
+def test_an_inherited_object_with_a_date_key_sent_back_unchanged_leaves_the_file_unchanged():
+    # 其他寫法：只經繼承、裡面有日期鍵的物件原樣送回（照 API 給的寫法），算沒改，文件不變、照舊經
+    # `<<` 繼承（#474）。
+    text = _DATE_INSIDE_BASE + _DER
+
+    assert _merged_written(text, "der.k", {_YAML_DAY_SENT: "a", "x": 1}) == text
+
+
+def test_a_list_item_dropped_in_front_and_another_changed_keeps_the_date_key():
+    # 其他寫法：清單刪掉前面的元素、留下的那一格也改了，仍配到原本的元素，日期鍵照原文。
+    written = _merged_written(_TWO_DAYS, "l", [{"2001-12-15": "b", "n": 2}])
+
+    assert written == "l: [{2001-12-15: b, n: 2}]\n"
+
+
+def test_a_date_key_and_its_api_spelling_sent_together_are_kept_apart():
+    # 只有直接呼叫 `set_value` 送得出（經 API 的鍵一律是字串）：同時送日期物件當鍵與它的字串寫法，
+    # 字串鍵不對到已經送來的舊鍵，兩個鍵都留著，不默默併成一個（不變式 2）。
+    written = _merged_written(
+        "m: {2001-12-14: a, n: 1}\n", "m", {_YAML_DAY: "x", _YAML_DAY_SENT: "y", "n": 1}
+    )
+    read = values(parse(written, "yaml"))["m"]
+
+    assert (read[_YAML_DAY], read[_YAML_DAY_SENT], len(read)) == ("x", "y", 3)
