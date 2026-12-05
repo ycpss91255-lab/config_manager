@@ -38,7 +38,6 @@ from ruamel.yaml.nodes import MappingNode, SequenceNode
 from ruamel.yaml.representer import RoundTripRepresenter
 
 from config_manager.core.errors import (
-    MissingInheritedKey,
     ParseError,
     SyntaxParse,
     UnknownPath,
@@ -49,6 +48,13 @@ from config_manager.core.toml_edit import toml_item
 from config_manager.core.value_match import keep_double, same, twins
 from config_manager.core.yaml_copy import detached
 from config_manager.core.yaml_constructor import LocatingConstructor, yaml12_values
+from config_manager.core.yaml_merge import (
+    carry_attributes,
+    is_inherited,
+    merged_keys,
+    owned,
+    refuse_missing_inherited,
+)
 
 
 @dataclass
@@ -604,12 +610,12 @@ def _assign(
     node: Any = root
     owner: _Owner | None = None  # 沿路第一個只經 `<<` 繼承的值
     for depth, segment in enumerate(segments[:-1]):
-        if owner is None and _inherited(node, segment):
+        if owner is None and is_inherited(node, segment):
             owner = (node, segment, segments[depth + 1 :])
         node = _child(node, segment, path)
     last = segments[-1]
     old = _child(node, last, path)
-    inherited = owner is not None or _inherited(node, last)
+    inherited = owner is not None or is_inherited(node, last)
     new = make(keep_double(value, old), old, inherited)
     # 只經 `<<` 繼承（或在這種值底下）、值沒變：不賦值，照舊經 `<<` 繼承，不多寫本地行（#474、#481）
     if new is old and inherited:
@@ -641,18 +647,19 @@ def _yaml_item(value: object, old: object, where: str, inherited: bool = False) 
     `keep_double` 每一層都套，巢狀的 double 改成整數樣子也帶小數點。以 `<<` 繼承、值沒變的鍵不寫成
     本地一行，照舊經 `<<` 繼承（#474；單一路徑那一半在 `_assign`）。送回的物件少了只經 `<<` 繼承的鍵
     → 具名拒絕（#477）。`where` 是這一層的欄位路徑，只用在錯誤訊息。`inherited`：舊值只經 `<<`
-    繼承來、留在 anchor 那裡，沒改的部分換成值複本，不和 anchor 共用（#481）。
+    繼承來、留在 anchor 那裡，沒改的部分換成值複本，不和 anchor 共用（#481）；被換掉的這一層不帶
+    它的註解，註解屬於 anchor 那一份（#482）。
     """
     if same(value, old):
         return old
     value = keep_double(value, old)
     if isinstance(value, dict) and isinstance(old, CommentedMap):
-        _refuse_missing_inherited(value, old, where)  # 空物件也查：不然 `<<` 被拿掉（#477）
+        refuse_missing_inherited(value, old, where)  # 空物件也查：不然 `<<` 被拿掉（#477）
     # 清成空的不借寫法：空清單寫不成分行，帶著舊註解會寫出不合法的 yaml，照引擎預設寫 `[]`／`{}`。
     if value and isinstance(value, dict) and isinstance(old, CommentedMap):
         # 鍵照原本的順序：介面經 JS 物件送回，`"10"` 這類數字樣子的鍵會被排到前面，不能跟著它排。
         keys = [key for key in old if key in value] + [key for key in value if key not in old]
-        merged = _merged_keys(old)
+        merged = merged_keys(old)
         items = {
             key: _yaml_item(value[key], old[key], _key_path(where, key), inherited or key in merged)
             if key in old
@@ -661,7 +668,7 @@ def _yaml_item(value: object, old: object, where: str, inherited: bool = False) 
         }
         # 以 `<<` 繼承、值沒變的鍵不寫成本地一行，照舊經 `<<` 繼承（#474）
         kept_map = CommentedMap(
-            (key, _own(item, old.get(key), inherited))
+            (key, owned(item, old.get(key), inherited))
             for key, item in items.items()
             if key not in merged or item is not old[key]
         )
@@ -669,21 +676,21 @@ def _yaml_item(value: object, old: object, where: str, inherited: bool = False) 
             # 和 ruamel 讀檔時一樣經 add_yaml_merge 併進繼承來的鍵：讀得到、但不算本地鍵
             kept_map.add_yaml_merge(getattr(old, merge_attrib))
         # 對照表的註解以鍵為索引，搬過去就各歸各位；刪掉的鍵留下的註解不會被寫出。
-        old.copy_attributes(kept_map)
+        carry_attributes(old, kept_map, inherited)
         return kept_map
     if value and isinstance(value, list) and isinstance(old, CommentedSeq):
         matched = twins(value, old)
         kept_seq = CommentedSeq(
             item
             if twin is None
-            else _own(
+            else owned(
                 _yaml_item(item, old[twin], f"{where}[{index}]", inherited), old[twin], inherited
             )
             for index, (item, twin) in enumerate(zip(value, matched, strict=True))
         )
         # 清單的註解與原文行列（lc）都以**位置**為索引，調序、增刪後要跟著元素走。memo 讓搬過來
         # 的是一份複本，重排的是複本，舊節點不動。
-        old.copy_attributes(kept_seq, memo={})
+        carry_attributes(old, kept_seq, inherited, memo={})
         for table in (kept_seq.ca.items, kept_seq.lc.data or {}):
             moved = {index: table[twin] for index, twin in enumerate(matched) if twin in table}
             table.clear()
@@ -694,41 +701,6 @@ def _yaml_item(value: object, old: object, where: str, inherited: bool = False) 
         # 裸字，用 YAML 1.1 讀的 ROS 會當成布林。
         return type(old)(value)
     return value
-
-
-def _inherited(node: object, key: object) -> bool:
-    """`node[key]` 只經 `<<` 繼承：鍵不是 `node` 自己寫出的（#474、#481）。"""
-    return isinstance(node, CommentedMap) and key in _merged_keys(node)
-
-
-def _own(item: object, old: object, inherited: bool) -> object:
-    """沿用的舊值屬於 anchor（`inherited`）時換成值複本：同一個物件出現兩次，ruamel 寫成
-    `&id001`／`*id001`，連 anchor 那幾行都改了（#481）。"""
-    return detached(item) if inherited and item is old else item
-
-
-def _merged_keys(node: CommentedMap) -> set[object]:
-    """以 `<<` 繼承來、不是這個對照表自己寫出的鍵（#474）。"""
-    own = {key for key, _ in node.non_merged_items()}
-    return {key for key in node if key not in own}
-
-
-def _refuse_missing_inherited(value: dict[Any, Any], old: CommentedMap, where: str) -> None:
-    """送回的物件少了只經 `<<` 繼承的鍵 → 具名拒絕，文件不動（#477）。
-
-    照寫的話少的鍵照舊經 `<<` 繼承、讀回仍在，和送出的不同；要照送出的寫，得切斷這個物件的繼承
-    或改 anchor（連帶改到其他繼承者），分不出要哪一個，不猜（不變式 2）。本來就寫在這個物件裡的
-    鍵少了，照現行刪掉那一行，不在這裡。
-    """
-    merged = _merged_keys(old)
-    missing = "、".join(f"「{key}」" for key in old if key in merged and key not in value)
-    if missing:
-        raise MissingInheritedKey(
-            f"「{where}」送回的物件少了只經 merge（<<）繼承的鍵{missing}，照寫的話讀回還會有；"
-            "要照送出的寫，得切斷這個物件的繼承或改 anchor（會連帶改到其他繼承者），"
-            f"分不出是哪一個，所以沒有改。下一步：送回時帶上{missing}、值照舊；要改值就送新的值"
-            "（寫成這個物件自己的一行），要所有繼承者一起改就改 anchor 那一份"
-        )
 
 
 def _key_path(where: str, key: object) -> str:
