@@ -2317,3 +2317,122 @@ def test_replacing_an_inherited_object_keeps_an_unchanged_timestamp_as_written()
     written = _merged_written(_STAMPED_ONLY, "der.k", {"a": 2, "t": _YAML_MOMENT_SENT})
 
     assert written == _STAMPED_ONLY + "  k:\n    a: 2\n    t: 2001-12-14t21:59:43.10-05:00\n"
+
+
+# ── T6：INI 的逗號清單改一格後照 configobj 的寫法寫回、讀回仍是清單（#484）──────────────────
+# configobj 把 `a = 1, 2` 讀成清單 `["1", "2"]`，頁面改清單任何一格都送整個清單。寫回照
+# configobj 讀清單的規則（`, ` 分隔、只有一格時尾端加逗號），讀回仍是清單：需求檔 §3.4（解析後是
+# 同一套資料結構）、§5.2（僅改動使用者實際修改的部分）、不變式 2（不靜默改型別）。每一格照單一值的
+# 規則轉成文字、加引號（F16）；寫不出來的格具名拒絕、文件一個位元組都不變。
+
+_COMMA = "[s]\na = 1, 2\n"
+
+
+def _ini_edit(text: str, path: str, value: object) -> tuple[str, object]:
+    """改 `path` 的值之後回（寫出全文, 讀回的那個值）。"""
+    parsed = parse(text, "ini")
+    set_value(parsed, path, value)
+    out = dump(parsed)
+    read = values(parse(out, "ini"))
+    for name in path.split("."):
+        read = read[name]
+    return out, read
+
+
+def _other_lines(out: str) -> list[str]:
+    """寫出全文裡 `a = ` 那一行以外的行。"""
+    return [line for line in out.split("\n") if not line.startswith("a = ")]
+
+
+def _refused_and_unchanged(text: str, value: object) -> str:
+    """`s.a` 改成 `value` 要丟具名的 `UnrepresentableValue`；回之後的文件全文。"""
+    parsed = parse(text, "ini")
+    with pytest.raises(core_errors.UnrepresentableValue):
+        set_value(parsed, "s.a", value)
+    return dump(parsed)
+
+
+def test_an_ini_comma_list_with_one_element_changed_reads_back_as_a_list():
+    # 第 1 例：只改第二格（修之前寫成 `a = "['1', '3']"`、讀回是字串）。
+    assert _ini_edit(_COMMA, "s.a", ["1", "3"]) == ("[s]\na = 1, 3\n", ["1", "3"])
+
+
+def test_an_ini_plain_value_changed_is_written_as_that_value():
+    # 護欄（第 2 例，修之前就綠）：沒有逗號的單一值照現行，只有值變。
+    parsed = parse("[s]\na = 1\n", "ini")
+
+    set_value(parsed, "s.a", "3")
+
+    assert dump(parsed) == "[s]\na = 3\n"
+
+
+def test_an_ini_list_element_containing_a_comma_reads_back_as_one_element():
+    # 含逗號的格要加引號才不被拆開；用哪一種引號照 F16，不規定。`a = ` 那一行以外逐位元組不變。
+    out, read = _ini_edit('[s]\na = "x, y", z\n', "s.a", ["x, y", "w"])
+
+    assert (read, _other_lines(out)) == (["x, y", "w"], ["[s]", ""])
+
+
+def test_an_ini_list_element_containing_one_kind_of_quote_reads_back():
+    out, read = _ini_edit(_COMMA, "s.a", ["it's", "2"])
+
+    assert (read, _other_lines(out)) == (["it's", "2"], ["[s]", ""])
+
+
+def test_an_ini_list_element_with_both_kinds_of_quotes_is_refused_and_the_document_is_unchanged():
+    # configobj 的清單格不認三引號：同時含單、雙引號的格寫不出來。
+    assert _refused_and_unchanged(_COMMA, ["a'b\"c", "2"]) == _COMMA
+
+
+def test_an_ini_one_element_list_reads_back_as_a_list():
+    # 只有一格：尾端的逗號讓 configobj 讀成清單。
+    _, read = _ini_edit("[s]\na = 1,\n", "s.a", ["3"])
+
+    assert read == ["3"]
+
+
+def test_an_ini_comma_list_without_a_section_is_written_as_a_list():
+    out, _ = _ini_edit("a = 1, 2\n", "a", ["1", "3"])
+
+    assert out == "a = 1, 3\n"
+
+
+@pytest.mark.parametrize(
+    ("value", "written", "read"),
+    [
+        pytest.param([1, 3], "[s]\na = 1, 3\n", ["1", "3"], id="int"),
+        pytest.param([True, "2"], "[s]\na = True, 2\n", ["True", "2"], id="bool"),
+        pytest.param([None, "2"], "[s]\na = None, 2\n", ["None", "2"], id="null"),
+    ],
+)
+def test_non_string_elements_in_an_ini_list_are_written_like_single_values(value, written, read):
+    # API 送得出非字串的格（頁面送不出）：照單一值現在的規則經 `str()` 轉成文字（12/3 定的）。
+    assert _ini_edit(_COMMA, "s.a", value) == (written, read)
+
+
+@pytest.mark.parametrize(
+    "value", [pytest.param([["1"], "2"], id="list"), pytest.param([{"k": "1"}, "2"], id="object")]
+)
+def test_a_list_or_object_element_in_an_ini_list_is_refused_and_the_document_is_unchanged(value):
+    # 逗號清單寫不出巢狀結構：比照 F16「無法無損表示的值」。
+    assert _refused_and_unchanged(_COMMA, value) == _COMMA
+
+
+def test_a_quoted_ini_list_element_with_a_hash_keeps_it_and_writes_it_once():
+    # 動工提醒（留言 7368970376）：引號裡的 ` #` 不是註解，清單的每一格也是。修之前改第二格回
+    # 「讀回不一樣」；只修清單的寫法、不修註解的界線，會寫出 `a = 'x #y', w #y", z`（`#y` 兩次）。
+    out, read = _ini_edit('[s]\na = "x #y", z\n', "s.a", ["x #y", "w"])
+
+    assert (out.count("#y"), read) == (1, ["x #y", "w"])
+
+
+def test_an_ini_comma_list_keeps_its_inline_comment():
+    # 護欄：清單後面的行內註解照原樣留著。
+    out, _ = _ini_edit("[s]\na = 1, 2  # c\n", "s.a", ["1", "3"])
+
+    assert out == "[s]\na = 1, 3  # c\n"
+
+
+def test_an_ini_list_emptied_is_written_as_a_lone_comma_and_reads_back_empty():
+    # 清空成空清單照 configobj 的寫法寫成 `,`（2026-12-05 定的；修之前寫成 `[]`、讀回是字串）。
+    assert _ini_edit(_COMMA, "s.a", []) == ("[s]\na = ,\n", [])

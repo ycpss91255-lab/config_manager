@@ -7461,6 +7461,20 @@ def test_editing_an_inherited_object_in_a_list_writes_its_comment_once(open_page
     ) == (1, True, 2), sent
 
 
+# ── 頁面改 INI 逗號清單的一格，進版後仍是清單（#484）──────────────────────────────────────────
+# configobj 把 `a = 1, 2` 讀成清單，欄位表每一格一列；改了任何一格就整份清單送出。寫回照
+# configobj 的清單寫法（需求檔 §5.2「僅改動使用者實際修改的部分」、§7.5.1 型別由系統決定）。
+
+
+def test_editing_one_element_of_an_ini_comma_list_keeps_it_a_list(open_page, repo):
+    # 只把 s.a[1] 改成 3；目標檔只有那一格變（修之前寫成 `a = "['1', '3']"`）。
+    written, sent = _written_after_editing(
+        open_page, repo, "[s]\na = 1, 2\n", {"s.a[1]": "3"}, "ini"
+    )
+
+    assert written == "[s]\na = 1, 3\n", sent
+
+
 # ── 處置與進版後回到的欄位表跟著回到一致（人工驗收 U27、U28 的回歸，F12）────────────
 # 成功之後頁面同時要清單（樹）與這一份的內容（回到的欄位表）。欄位表標頭的狀態與偏離橫幅讀的是
 # 清單；清單比內容晚回來時，欄位表照舊的清單畫成「偏離」，之後樹重畫也帶不到它。驗收環境份數多、

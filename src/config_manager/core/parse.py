@@ -847,13 +847,13 @@ def _ini_with(text: str, segments: list[str | int], value: object, path: str) ->
     """原地替換：只改那一行 `鍵 = 值` 的值文字，區段／註解／其餘行逐位元組不動。
 
     值的寫法照 configobj 讀的規則（F16）：含 `#`、`,`、`;`、兩端空白、引號或空字串就加引號
-    （`_ini_quoted`）；行內註解只認「空白後的 `#`」——`a;b` 整個是值，不是 `a` 加註解；原本
-    加了引號的值整個算值（引號裡的 ` #` 不是註解）。寫完立刻用 configobj 讀回：這個鍵的值與
-    型別、以及**其他所有鍵**都要和預期一樣，不一樣就丟 `UnrepresentableValue`、文件不變。
+    （`_ini_quoted`），清單寫成逗號分隔（`_ini_rendered`，#484）；行內註解只認「空白後的 `#`」
+    ——`a;b` 整個是值，不是 `a` 加註解；原本加了引號的值（清單的每一格也是）整個算值（引號裡的
+    ` #` 不是註解）。寫完立刻用 configobj 讀回：這個鍵的值與型別、以及**其他所有鍵**都要和
+    預期一樣，不一樣就丟 `UnrepresentableValue`、文件不變。
     """
     section, key = _ini_target(segments, path)
-    plain = _ini_text(value, path)
-    rendered = _ini_quoted(plain, path)
+    plain, rendered = _ini_rendered(value, path)
     lines = text.split("\n")
     current: str | None = None
     for index, line in enumerate(lines):
@@ -880,10 +880,10 @@ def _ini_line_with(line: str, key: str, rendered: str) -> str | None:
     return f"{match.group(1)}{rendered}{match.group(3) or ''}{tail}"
 
 
-# 值與行內註解：加了引號的值（三引號、單、雙）整個是值；其餘到「空白後的 #」為止。`;` 不是行內註解。
-_INI_VALUE_AND_COMMENT = (
-    "('''.*?'''|" + '"""' + ".*?" + '"""' + "|'[^']*'|\"[^\"]*\"|.*?)" + r"(\s+#.*)?$"
-)
+# 值與行內註解：值是逗號分隔的一格或多格（清單，#484），加了引號的格（三引號、單、雙）整格是值、
+# 其餘到逗號為止；值後面「空白後的 #」起是行內註解。`;` 不是行內註解。
+_INI_CELL = "'''.*?'''|" + '"""' + ".*?" + '"""' + "|'[^']*'|\"[^\"]*\"|[^,]*?"
+_INI_VALUE_AND_COMMENT = rf"((?:{_INI_CELL})(?:\s*,\s*(?:{_INI_CELL}))*)(\s+#.*)?$"
 # 需要加引號的值：含 `#`、`,`、`;`、任一種引號、兩端有空白、或是空字串。
 _INI_NEEDS_QUOTES = re.compile(r"""[#,;'"]|^\s|\s$|^$""")
 _INI_QUOTES = ("'", '"', "'''", '"""')
@@ -897,6 +897,34 @@ def _ini_target(segments: list[str | int], path: str) -> tuple[str | None, str]:
             f"ini 的路徑只能是「區段.鍵」或「鍵」，「{path}」不合。下一步：改成那兩種形式之一"
         )
     return (names[0] if len(names) == _INI_MAX_DEPTH else None), names[-1]
+
+
+def _ini_rendered(value: object, path: str) -> tuple[str | list[str], str]:
+    """值 → (讀回時預期的值, 寫進那一行的文字)。清單照 configobj 寫清單的規則（#484）：`, ` 分隔、
+    只有一格時尾端加逗號（configobj 才讀成清單）、空清單寫一個逗號；每一格見 `_ini_cell`。"""
+    if not isinstance(value, list):
+        plain = _ini_text(value, path)
+        return plain, _ini_quoted(plain, path)
+    pairs = [_ini_cell(item, path) for item in value]
+    rendered = ", ".join(cell for _, cell in pairs) + ("," if len(pairs) == 1 else "")
+    return [text for text, _ in pairs], rendered or ","
+
+
+def _ini_cell(item: object, path: str) -> tuple[str, str]:
+    """清單的一格 → (文字, 寫法)：照單一值的規則轉成文字（數字、布林、null 經 `str()`）再加引號。
+    格是清單或物件、或同時含單雙引號（configobj 的清單格不認三引號）都寫不出來 → 具名拒絕。"""
+    if isinstance(item, list | dict):
+        raise UnrepresentableValue(
+            f"「{path}」的清單裡有一格是清單或物件，ini 的逗號清單寫不出巢狀結構。"
+            "下一步：把那一格改成文字，或改用 yaml／toml 納管這份設定"
+        )
+    text = _ini_text(item, path)
+    if "'" in text and '"' in text:
+        raise UnrepresentableValue(
+            f"「{path}」的清單裡有一格同時含有單引號與雙引號，ini 的清單沒有能原樣讀回的寫法。"
+            "下一步：改掉其中一種引號，或改用 yaml／toml 納管這份設定"
+        )
+    return text, _ini_quoted(text, path)
 
 
 def _ini_text(value: object, path: str) -> str:
@@ -925,10 +953,11 @@ def _ini_quoted(text: str, path: str) -> str:
 
 
 def _ini_reads_back(
-    before: str, after: str, target: tuple[str | None, str], expected: str, path: str
+    before: str, after: str, target: tuple[str | None, str], expected: str | list[str], path: str
 ) -> None:
-    """寫完就讀回比對（F16 的防守線）：改的那個鍵要是 `expected`、型別是字串；其他鍵一個都
-    不能變。不一樣就是「寫得出、讀不回」，丟 `UnrepresentableValue`，呼叫端不會把 `after` 存下。
+    """寫完就讀回比對（F16 的防守線）：改的那個鍵要是 `expected`（字串；清單是每一格的字串）；
+    其他鍵一個都不能變。不一樣就是「寫得出、讀不回」，丟 `UnrepresentableValue`，呼叫端不會把
+    `after` 存下。
     """
     try:
         document = cast(Any, _ini_document(after)).dict()
