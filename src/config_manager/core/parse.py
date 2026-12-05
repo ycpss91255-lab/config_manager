@@ -46,7 +46,7 @@ from config_manager.core.errors import (
 )
 from config_manager.core.ini_edit import ini_line_with, ini_rendered
 from config_manager.core.toml_edit import toml_item
-from config_manager.core.value_match import keep_double, same, twins
+from config_manager.core.value_match import keep_double, keyed_like, matched_key, same, twins
 from config_manager.core.yaml_copy import detached
 from config_manager.core.yaml_constructor import LocatingConstructor, yaml12_values
 from config_manager.core.yaml_merge import (
@@ -54,6 +54,7 @@ from config_manager.core.yaml_merge import (
     is_inherited,
     merged_keys,
     owned,
+    put,
     refuse_missing_inherited,
 )
 
@@ -642,7 +643,7 @@ def _segments(path: str) -> list[str | int]:
     return segments
 
 
-def _child(node: Any, segment: str | int, path: str) -> Any:
+def _child(node: Any, segment: object, path: str) -> Any:
     try:
         return node[segment]
     except (KeyError, IndexError, TypeError) as error:
@@ -653,7 +654,7 @@ def _child(node: Any, segment: str | int, path: str) -> Any:
 
 
 # 沿路第一個只經 `<<` 繼承的值：（容器, 鍵, 往下剩的路徑）
-_Owner = tuple[Any, str | int, list[str | int]]
+_Owner = tuple[Any, object, list[str | int]]
 
 
 def _assign(
@@ -668,10 +669,11 @@ def _assign(
     node: Any = root
     owner: _Owner | None = None  # 沿路第一個只經 `<<` 繼承的值
     for depth, segment in enumerate(segments[:-1]):
-        if owner is None and is_inherited(node, segment):
-            owner = (node, segment, segments[depth + 1 :])
-        node = _child(node, segment, path)
-    last = segments[-1]
+        key = matched_key(segment, node)  # 日期、時間戳鍵照 API 給的寫法對（#488）
+        if owner is None and is_inherited(node, key):
+            owner = (node, key, segments[depth + 1 :])
+        node = _child(node, key, path)
+    last = matched_key(segments[-1], node)
     old = _child(node, last, path)
     inherited = owner is not None or is_inherited(node, last)
     new = make(keep_double(value, old), old, inherited)
@@ -681,7 +683,7 @@ def _assign(
     if owner is not None:
         _assign_own(owner, value, path, make)
         return
-    node[last] = new
+    put(node, last, new)
 
 
 def _assign_own(
@@ -692,7 +694,7 @@ def _assign_own(
     holder, key, rest = owner
     own = detached(holder[key])
     _assign(own, rest, value, path, make)
-    holder[key] = own
+    put(holder, key, own)
 
 
 def _yaml_item(value: object, old: object, where: str, inherited: bool = False) -> object:
@@ -712,6 +714,7 @@ def _yaml_item(value: object, old: object, where: str, inherited: bool = False) 
         return old
     value = keep_double(value, old)
     if isinstance(value, dict) and isinstance(old, CommentedMap):
+        value = keyed_like(value, old)  # 日期、時間戳鍵照 API 給的寫法對到舊鍵（#488）
         refuse_missing_inherited(value, old, where)  # 空物件也查：不然 `<<` 被拿掉（#477）
     # 清成空的不借寫法：空清單寫不成分行，帶著舊註解會寫出不合法的 yaml，照引擎預設寫 `[]`／`{}`。
     if value and isinstance(value, dict) and isinstance(old, CommentedMap):
@@ -724,9 +727,10 @@ def _yaml_item(value: object, old: object, where: str, inherited: bool = False) 
             else value[key]
             for key in keys
         }
-        # 以 `<<` 繼承、值沒變的鍵不寫成本地一行，照舊經 `<<` 繼承（#474）
+        # 以 `<<` 繼承、值沒變的鍵不寫成本地一行，照舊經 `<<` 繼承（#474）；沿用 anchor 的鍵物件
+        # 也換成複本，日期這類鍵才不會寫成 `&id001`（#488）
         kept_map = CommentedMap(
-            (key, owned(item, old.get(key), inherited))
+            (owned(key, key, inherited or key in merged), owned(item, old.get(key), inherited))
             for key, item in items.items()
             if key not in merged or item is not old[key]
         )
