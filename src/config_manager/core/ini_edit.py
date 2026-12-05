@@ -1,10 +1,11 @@
 """core/ini_edit — `set_value` 改 INI 的值時，新值怎麼寫、怎麼換進那一行（T6）。
 
 值的寫法照 configobj 讀的規則（F16）：含 `#`、`,`、`;`、兩端空白、引號或空字串就加引號；清單照
-configobj 寫清單的規則寫成逗號分隔（#484）；單一值送物件具名拒絕（#485）。換進那一行時，行內註解與
-行尾的 CR 原樣留著。找哪個區段的哪一行、寫完讀回比對留在 `core/parse` 的 `_ini_with`：讀回要用同一支
-讀 INI 的 `_ini_document`，它的語法錯誤經 `core/parse` 的 `_syntax_error` 說明，一起搬過來就要反過來
-import `core/parse`。
+configobj 寫清單的規則寫成逗號分隔（#484）；單一值送物件具名拒絕（#485）。被改的單一值原本加了
+引號時照原本的引號寫，新值含那種引號的字元才照 F16 換（#486，需求檔 §5.2、§7.5.2）。換進那一行時，
+行內註解與行尾的 CR 原樣留著。找哪個區段的哪一行、寫完讀回比對留在 `core/parse` 的 `_ini_with`：
+讀回要用同一支讀 INI 的 `_ini_document`，它的語法錯誤經 `core/parse` 的 `_syntax_error` 說明，一起
+搬過來就要反過來 import `core/parse`。
 
 從 `core/parse.py` 原樣搬出（#486），因為那支已經貼近 pylint 的 1000 行上限。
 """
@@ -16,14 +17,33 @@ import re
 from config_manager.core.errors import UnrepresentableValue
 
 
-def ini_line_with(line: str, key: str, rendered: str) -> str | None:
-    """這一行是 `key = 值` 就把值換成 `rendered`（行內註解、CR 原樣留著），不是就回 None。"""
+def ini_line_with(line: str, key: str, plain: str | list[str], rendered: str) -> str | None:
+    """這一行是 `key = 值` 就把值換成新的寫法（行內註解、CR 原樣留著），不是就回 None。
+
+    `rendered` 是照 F16 的寫法；被改的是單一值（`plain` 是字串）時先看原本的引號
+    （`_ini_kept_quotes`，#486）。清單的每一格照 F16（#484），不看原本的引號。
+    """
     pattern = re.compile(rf"^(\s*{re.escape(key)}\s*[=:]\s*)" + _INI_VALUE_AND_COMMENT)
     match = pattern.match(line.rstrip("\r"))
     if match is None:
         return None
+    if isinstance(plain, str):
+        rendered = _ini_kept_quotes(match.group(2), plain, rendered)
     tail = "\r" if line.endswith("\r") else ""
     return f"{match.group(1)}{rendered}{match.group(3) or ''}{tail}"
+
+
+def _ini_kept_quotes(old: str, plain: str, rendered: str) -> str:
+    """原本的值 `old` 整個是一個加了引號的字串、新值 `plain` 又不含那種引號的字元 → 照原本的引號寫；
+    否則用照 F16 的 `rendered`。看的是引號的字元（修法 A）：單引號與單引號的三引號看 `'`，雙引號與
+    雙引號的三引號看 `"`——引號裡就不會出現和外框同一種的字元，不必靠讀取器寬鬆或往回找。"""
+    whole = _INI_ONE_QUOTED.fullmatch(old)
+    if whole is None:
+        return rendered
+    quote, inside = whole.groups()
+    if quote in inside or quote[0] in plain:
+        return rendered
+    return f"{quote}{plain}{quote}"
 
 
 # 值與行內註解：值是逗號分隔的一格或多格（清單，#484），加了引號的格（三引號、單、雙）整格是值、
@@ -33,6 +53,9 @@ _INI_VALUE_AND_COMMENT = rf"((?:{_INI_CELL})(?:\s*,\s*(?:{_INI_CELL}))*)(\s+#.*)
 # 需要加引號的值：含 `#`、`,`、`;`、任一種引號、兩端有空白、或是空字串。
 _INI_NEEDS_QUOTES = re.compile(r"""[#,;'"]|^\s|\s$|^$""")
 _INI_QUOTES = ("'", '"', "'''", '"""')
+# 原本的值整個是一個加了引號的字串：開頭與結尾是同一種引號（三引號先比）。中間又有那種引號的（例如
+# 每一格都加了引號的逗號清單 `'a', 'b'`）不算，由 `_ini_kept_quotes` 判斷。
+_INI_ONE_QUOTED = re.compile(f"({'|'.join(reversed(_INI_QUOTES))})(.*)\\1")
 
 
 def ini_rendered(value: object, path: str) -> tuple[str | list[str], str]:

@@ -848,7 +848,8 @@ def _ini_with(text: str, segments: list[str | int], value: object, path: str) ->
     """原地替換：只改那一行 `鍵 = 值` 的值文字，區段／註解／其餘行逐位元組不動。
 
     值的寫法照 configobj 讀的規則（F16）：含 `#`、`,`、`;`、兩端空白、引號或空字串就加引號，
-    清單寫成逗號分隔（#484），見 `core/ini_edit`；行內註解只認「空白後的 `#`」
+    清單寫成逗號分隔（#484）；被改的單一值原本加了引號時照原本的引號寫，新值含那種引號的字元
+    才照這個規則換（#486），見 `core/ini_edit`；行內註解只認「空白後的 `#`」
     ——`a;b` 整個是值，不是 `a` 加註解；原本加了引號的值（清單的每一格也是）整個算值（引號裡的
     ` #` 不是註解）。寫完立刻用 configobj 讀回：這個鍵的值與型別、以及**其他所有鍵**都要和
     預期一樣，不一樣就丟 `UnrepresentableValue`、文件不變。
@@ -861,7 +862,9 @@ def _ini_with(text: str, segments: list[str | int], value: object, path: str) ->
         header = _INI_HEADER.match(line)
         if header:
             current = header.group(1).strip()
-        elif current == section and (edited := ini_line_with(line, key, rendered)) is not None:
+        elif current == section and (
+            edited := ini_line_with(line, key, plain, rendered)
+        ) is not None:
             lines[index] = edited
             _ini_reads_back(text, "\n".join(lines), (section, key), plain, path)
             return "\n".join(lines)
