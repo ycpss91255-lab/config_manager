@@ -2533,7 +2533,11 @@ function paramRow(row, table) {
   if (row.container) {
     if (row.working) {
       // 清單的擁有者：新增元素的入口在這一列；清單整體有沒有改動也標在這一列（#46）。
-      node.appendChild(listAdd(row, table));
+      // 後端對清單本身的問題與規則的警告也標在這一列，用和值的列同一個驗證欄（#493：
+      // 沒有它，標的時候丟例外）。
+      node.append(listAdd(row, table), element("span", {
+        class: "param-validation", "data-testid": "param-validation",
+      }));
       entries.push({ row, node, refresh: () => updateOwner(row, onChange) });
       updateOwner(row, null);
     } else if (row.type === "list" && row.owner) {
@@ -2616,7 +2620,11 @@ function setAt(target, segments, value) {
 function updateOwner(owner, onChange) {
   owner.node.dataset.dirty = String(!same(owner.working, owner.listBaseline));
   owner.node.dataset.changed = String(!same(owner.working, owner.value));
+  // 清單一有變動就重算（同值的列的 refreshParamRow）：後端標的問題與規則的警告清掉，由下一次儲存
+  // 重標（#493）。
   owner.node.dataset.valid = "true";
+  delete owner.node.dataset.warning;
+  owner.node.querySelector("[data-testid='param-validation']").textContent = "";
   if (onChange) onChange();
 }
 
