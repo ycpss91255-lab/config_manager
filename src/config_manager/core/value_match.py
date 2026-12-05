@@ -103,8 +103,7 @@ def _alike(value: object, old: object) -> int:
 def _bucket(value: object) -> object:
     """分桶的鍵：值相同的一定同桶（1、1.0、True 同桶無妨，桶內再由 `same` 細比）。"""
     if isinstance(value, dict):
-        # 鍵也照 API 給的寫法分桶：日期鍵和送回的字串鍵同桶（#488）
-        return frozenset((_bucket(key), _bucket(item)) for key, item in value.items())
+        return frozenset((key, _bucket(item)) for key, item in value.items())
     if isinstance(value, list):
         return tuple(_bucket(item) for item in value)
     # 日期類照 API 給的寫法分桶：送回的字串才和它同桶（調序之後也找得到，#475）
