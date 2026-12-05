@@ -7356,12 +7356,16 @@ def test_a_big_integer_value_is_checked_against_a_multiple_exactly(open_page, re
     ) == ("3", "", "true")
 
 
-def _draft_via_api(repo, api, content: str, edits: dict) -> None:
-    """另一個瀏覽器身分（API）先存一份和來源不同的草稿；要在頁面取得編輯權之前做（`_api_json`）。"""
+def _draft_via_api(repo, api, content: str, edits: dict, overrides: dict | None = None) -> None:
+    """另一個瀏覽器身分（API）先存一份和來源不同的草稿；要在頁面取得編輯權之前做（`_api_json`）。
+    `overrides`：違反第 3 層規則時帶的略過理由（規則代號 → 理由，#493），給了才送。"""
     _listing_many(repo, {"p": content})
     _commit_listing(repo)
     _api_json(api, "POST", "/api/session", {"name": _NAME, "email": _EMAIL, "role": "user"})
-    _api_json(api, "POST", "/api/drafts", {"uid": _PARAM_UID, "edits": edits})
+    body: dict = {"uid": _PARAM_UID, "edits": edits}
+    if overrides:
+        body["overrides"] = overrides
+    _api_json(api, "POST", "/api/drafts", body)
 
 
 def _draft_after_saving_another_field(open_page, api) -> dict:
@@ -12014,3 +12018,144 @@ def test_a_config_with_yaml_1_2_strings_opens_with_string_rows(open_page, repo):
     assert (failed, rows) == (
         False, {"eq": ("=", "string"), "mg": ("<<", "string"), "s": ("0x1F", "string")},
     )
+
+
+# ── T11：清單那一列收到後端的問題或規則的警告（#493）──────────────────────────────────
+# 後端回的問題（422）或規則的警告（409、重開的草稿、帶理由存成）指到清單時，頁面照後端的訊息顯示、
+# 標在清單那一列，不說成後端沒有回應。斷言一次比一組：pytest 只印第一個不成立的斷言。那一列的字
+# 讀整列：修之前清單那一列沒有驗證欄，讀驗證欄會等到逾時，紅不在斷言。
+
+_ITEMS_AND_COUNT = "items: [1, 2]\ncount: 3\n"
+_ITEMS_AT_LEAST_TWO = {"items": {"type": "array", "minItems": 2}}
+# 清單和數字比不了：一律回報成警告，不當成通過（`core/rules.py`）。
+_ITEMS_BELOW_5 = '[[rules]]\nid = "items-below-5"\nleft = "items"\nop = "<"\nvalue = 5\n'
+_SAVE_ERROR = f"[data-testid='panel-{_PARAM_UID}'] [data-testid='panel-save-error']"
+_ITEMS_REASON = "[data-testid='override-reason-items-below-5']"
+
+
+def _a_list_refused_by_the_schema(open_page, repo, case: tuple):
+    """移除清單的第二項再存：schema 要至少兩項，後端回 422。等儲存錯誤出現。"""
+    content, schema, path = case
+    _listing_with_schema(repo, content, schema)
+    page = _open_panel(open_page())
+    page.click(f"{_row(f'{path}[1]')} [data-testid='list-remove']")
+    _save(page)
+    page.wait_for_selector(_SAVE_ERROR, state="visible")
+    return page
+
+
+def _a_rule_warning_on_a_list(open_page, repo):
+    """改 `count` 再存：規則的 `left` 是清單，後端回 409。等警告區或儲存錯誤其中一個出現——儲存錯誤
+    平常就在 DOM 裡、只是隱藏，所以要排除隱藏的那個。"""
+    _listing_with_rules(repo, _ITEMS_AND_COUNT, _ITEMS_BELOW_5)
+    page = _open_panel(open_page())
+    page.fill(_param_value("count"), "4")
+    _save(page)
+    page.wait_for_selector(f"{_RULE_WARNINGS}, {_SAVE_ERROR}:not([hidden])")
+    return page
+
+
+def _warned(page) -> tuple:
+    """警告區列出這條規則、有它的理由欄；清單那一列標成警告、字裡有那則警告的原因。"""
+    warnings = page.locator(_RULE_WARNINGS)
+    return (
+        warnings.count() == 1 and "items-below-5" in warnings.inner_text(),
+        page.locator(_ITEMS_REASON).count(),
+        page.get_attribute(_row("items"), "data-warning"),
+        "比不了" in page.inner_text(_row("items")),
+    )
+
+
+_REFUSED_LISTS = {
+    "top-level": (_ITEMS_AND_COUNT, _ITEMS_AT_LEAST_TWO, "items"),
+    "inside-an-object": (
+        "a:\n  items: [1, 2]\n",
+        {"a": {"type": "object", "properties": _ITEMS_AT_LEAST_TWO}},
+        "a.items",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_REFUSED_LISTS.values()), ids=list(_REFUSED_LISTS))
+def test_a_list_the_schema_refuses_shows_the_backend_reason_in_the_save_error(
+    open_page, repo, case
+):
+    # 驗收 1、其他寫法（物件裡的清單）：面板的儲存錯誤是後端那一則（欄位與規則），
+    # 不是「後端沒有回應」。
+    page = _a_list_refused_by_the_schema(open_page, repo, case)
+
+    said = page.inner_text(_SAVE_ERROR)
+    assert (
+        case[2] in said, "minItems" in said, "後端沒有回應" in said,
+    ) == (True, True, False), said
+
+
+def test_a_list_the_schema_refuses_is_marked_on_its_row_with_the_fix(open_page, repo):
+    # 驗收 2：清單那一列標紅、寫出原因與建議（比照 T11 的 #40「標在那一列」）。元素的列和它是兄弟、
+    # 不在它裡面，所以讀到的只有清單那一列自己的字；建議比後端那一句，不只比「建議」兩個字。
+    page = _a_list_refused_by_the_schema(open_page, repo, _REFUSED_LISTS["top-level"])
+
+    shown = page.inner_text(_row("items"))
+    assert (
+        page.get_attribute(_row("items"), "data-valid"), "minItems" in shown,
+        "依 schema 對這個欄位的規定修正" in shown,
+    ) == ("false", True, True), shown
+
+
+def test_changing_a_refused_list_again_clears_its_mark_and_allows_saving(open_page, repo):
+    # 驗收 3（護欄）：再改清單，那一列的標記與原因清掉、儲存按得下去（比照 #40「再改動即清掉」）。
+    page = _a_list_refused_by_the_schema(open_page, repo, _REFUSED_LISTS["top-level"])
+
+    page.fill(_param_value("items[0]"), "7")
+
+    shown = page.inner_text(_row("items"))
+    assert (
+        page.get_attribute(_row("items"), "data-valid"), "minItems" in shown,
+        page.is_enabled(_save_button()),
+    ) == ("true", False, True), shown
+
+
+def test_a_rule_warning_on_a_list_shows_the_warnings_and_marks_the_list_row(open_page, repo):
+    # 其他寫法（規則的 `left` 指到清單）：警告區與理由欄畫得出來，面板不說後端沒有回應。
+    page = _a_rule_warning_on_a_list(open_page, repo)
+
+    shown = (*_warned(page), "後端沒有回應" in (page.text_content(_SAVE_ERROR) or ""))
+    assert shown == (True, 1, "true", True, False), shown
+
+
+def test_reopening_a_draft_with_a_rule_warning_on_a_list_opens_its_table(open_page, repo, api):
+    # 其他寫法（重開帶這種警告的草稿）：區塊打得開，警告區、理由欄與清單那一列的警告都在。
+    _listing_with_rules(repo, _ITEMS_AND_COUNT, _ITEMS_BELOW_5)
+    _draft_via_api(
+        repo, api, _ITEMS_AND_COUNT, {"count": 4}, {"items-below-5": "清單和數字本來就比不了"}
+    )
+    page = _open_panel_or_say_why(open_page())
+    page.wait_for_selector(_RULE_WARNINGS, state="visible")
+
+    shown = _warned(page)
+    assert shown == (True, 1, "true", True), shown
+
+
+def test_saving_a_rule_warning_on_a_list_with_a_reason_saves_the_draft(open_page, repo):
+    # 護欄：填了理由存得成、警告區改為「已略過」（比照 #45）。修好之前走不到這一步：警告區畫不出來，
+    # 沒有理由欄可填。
+    page = _a_rule_warning_on_a_list(open_page, repo)
+
+    page.fill(_ITEMS_REASON, "清單和數字本來就比不了")
+    page.click("[data-testid='save-with-overrides']")
+    page.wait_for_selector(_draft_dot(_PARAM_UID), state="visible")
+
+    said = (page.inner_text(_RULE_WARNINGS), page.text_content(_SAVE_ERROR) or "")
+    assert ("已略過" in said[0], "後端沒有回應" in said[1]) == (True, False), said
+
+
+def test_changing_a_list_with_a_rule_warning_clears_the_warning_on_its_row(open_page, repo):
+    # 清單那一列的警告：再改清單即清掉，由下一次儲存重標（比照 #44「值一改即清除」）。
+    page = _a_rule_warning_on_a_list(open_page, repo)
+
+    page.fill(_param_value("items[0]"), "7")
+
+    shown = page.inner_text(_row("items"))
+    assert (
+        page.get_attribute(_row("items"), "data-warning") is None, "比不了" in shown,
+    ) == (True, False), shown
