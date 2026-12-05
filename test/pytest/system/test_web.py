@@ -7422,6 +7422,26 @@ def test_editing_a_sibling_in_a_merged_list_element_adds_no_local_line(open_page
     assert written == content.replace("    m: 1\n", "    m: 2\n"), sent
 
 
+# ── 在只經 merge 繼承的物件裡改一個欄位，進版後 anchor 與其他繼承者不動（#481）────────────────────
+# 物件不在清單裡時，欄位表每一格各自一列，改了只送那一格的路徑（`der.k.a`）。`k` 只經 `<<: *b`
+# 繼承，使用者改的是 `der` 那一格：`base` 與 `other` 不是他改的，不能跟著變（需求檔 §5.2「僅改動
+# 使用者實際修改的部分」）。
+
+
+def test_editing_a_field_inside_an_inherited_object_leaves_the_anchor_alone(open_page, repo):
+    # 第 5 條：只把 der 底下的 k.a 改成 2；base 那幾行逐字不變，other 讀回不變。
+    content = "base: &b\n  k:\n    a: 1\nder:\n  <<: *b\n  m: 1\nother:\n  <<: *b\n"
+    written, sent = _written_after_editing(open_page, repo, content, {"der.k.a": "2"})
+    read = core_parse.values(core_parse.parse(written, "yaml"))
+
+    assert (
+        written.startswith("base: &b\n  k:\n    a: 1\nder:\n"),
+        written.endswith("other:\n  <<: *b\n"),
+        read["der"]["k"]["a"],
+        read["other"]["k"]["a"],
+    ) == (True, True, 2, 1), sent
+
+
 # ── 處置與進版後回到的欄位表跟著回到一致（人工驗收 U27、U28 的回歸，F12）────────────
 # 成功之後頁面同時要清單（樹）與這一份的內容（回到的欄位表）。欄位表標頭的狀態與偏離橫幅讀的是
 # 清單；清單比內容晚回來時，欄位表照舊的清單畫成「偏離」，之後樹重畫也帶不到它。驗收環境份數多、

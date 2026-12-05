@@ -1953,3 +1953,215 @@ def test_a_missing_local_key_of_a_merged_object_is_still_removed():
     text = "base: &b\n  k: 1\nder:\n  <<: *b\n  m: null\n  x: 1\n"
 
     assert _merged_written(text, "der", {"m": None, "k": 1}) == text.replace("  x: 1\n", "")
+
+
+# ── #481：在只經 merge 繼承的物件裡改一個欄位，寫成繼承者自己的一份、anchor 不動 ────────────────
+# 需求檔 §5.2「僅改動使用者實際修改的部分」：`der`、`other` 都經 `<<: *b` 繼承物件 `k`，使用者
+# 只改 `der` 底下的 `k.a`；`base` 與 `other` 不是他改的，不能跟著變。所以把繼承來的 `k` 複製一份
+# 寫成 `der` 自己的（YAML 的 merge 是淺的，要寫出整個 `k`），只改那一格。只複製值：註解屬於 `base`
+# 那份、不帶，一行寫法照舊；不新增 anchor／alias（協調工作階段 2026-12-03 依 §5.2 定的）。值沒變
+# 就照舊經 `<<` 繼承（同 #474）；改 anchor 來源本身照現行，所有繼承者一起變。
+
+_HEIRS = "base: &b\n  k:\n    a: 1\nder:\n  <<: *b\n  m: 1\nother:\n  <<: *b\n"
+
+
+def _edited(text, path, value):
+    """`path` 換成 `value` 之後（寫出的文字, 重新讀回的值）。"""
+    written = _merged_written(text, path, value)
+    return written, values(parse(written, "yaml"))
+
+
+def _at(tree, keys):
+    """`tree` 裡沿 `keys`（鍵或索引）一路取到的值。"""
+    for key in keys:
+        tree = tree[key]
+    return tree
+
+
+def test_an_edit_inside_an_inherited_object_leaves_the_anchor_and_the_other_heir_alone():
+    # 第 1 條：只改 der 底下的 k.a；base 那幾行逐字不變，other 讀回不變。
+    written, read = _edited(_HEIRS, "der.k.a", 2)
+
+    assert (
+        written.startswith("base: &b\n  k:\n    a: 1\nder:\n"),
+        written.endswith("other:\n  <<: *b\n"),
+        read["der"]["k"]["a"],
+        read["other"]["k"]["a"],
+    ) == (True, True, 2, 1)
+
+
+def test_an_edit_inside_an_inherited_object_adds_no_alias_and_gives_the_heir_its_own_copy():
+    # 第 2 條：anchor／alias 和原文一樣只有 `&b` 與兩個 `*b`；讀回的 der.k 是 der 自己的。
+    written, read = _edited(_HEIRS, "der.k.a", 2)
+    own = read["der"]["k"] is not read["base"]["k"]
+
+    assert (written.count("&"), written.count("*"), own) == (1, 2, True)
+
+
+def test_an_edit_inside_an_inherited_object_writes_the_copy_after_the_heirs_own_keys():
+    # 第 3 條：本地 k 是一般的值，接在 der 原有的鍵之後；`<<: *b`、`m: 1` 原位不動。
+    expected = (
+        "base: &b\n  k:\n    a: 1\nder:\n  <<: *b\n  m: 1\n  k:\n    a: 2\nother:\n  <<: *b\n"
+    )
+
+    assert _merged_written(_HEIRS, "der.k.a", 2) == expected
+
+
+_COMMENTED_HEIRS = (
+    "base: &b\n  k:\n    a: 1  # 原值\n# der 的設定\nder:\n  <<: *b\n  m: 1\nother:\n  <<: *b\n"
+)
+
+
+def test_an_edit_inside_an_inherited_object_copies_no_comment():
+    # 第 4 條：兩則註解都只出現一次、原位不動，der 的 k 不帶註解（註解屬於 base 那份）。
+    expected = (
+        "base: &b\n  k:\n    a: 1  # 原值\n# der 的設定\nder:\n  <<: *b\n  m: 1\n  k:\n    a: 2\n"
+        "other:\n  <<: *b\n"
+    )
+
+    assert _merged_written(_COMMENTED_HEIRS, "der.k.a", 2) == expected
+
+
+def test_an_edit_inside_the_anchor_itself_still_changes_every_heir():
+    # 護欄（第 6 條）：改的是 anchor 來源本身，照現行改到 base，der、other 跟著變。
+    written, read = _edited(_HEIRS, "base.k.a", 2)
+    expected = _HEIRS.replace("    a: 1\n", "    a: 2\n")
+
+    assert (written, read["der"]["k"]["a"], read["other"]["k"]["a"]) == (expected, 2, 2)
+
+
+def test_an_inherited_field_sent_its_own_value_leaves_the_file_unchanged():
+    # 護欄（第 7 條）：送同值，文件逐位元組不變，der 底下沒有多出本地 k（同 #474）。
+    assert _merged_written(_HEIRS, "der.k.a", 1) == _HEIRS
+
+
+# 第 8 條與 Q1（多來源，協調工作階段 2026-12-05 定併進）：同一個原因、同一種修法的其他寫法。斷言：
+# anchor 那幾行逐字不變、另一個繼承者（沒有時用 anchor 本身）讀回不變、被改的讀回是新值、`&`／`*`
+# 個數和原文相同。
+_TAIL = "der:\n  <<: *b\n  m: 1\nother:\n  <<: *b\n"
+_NESTED_HEAD = "base: &b\n  k:\n    x:\n      y: 1\n"
+_LIST_HEAD = "base: &b\n  l:\n  - 1\n  - 2\n"
+_ITEM_HEAD = "base: &b\n  k:\n    a: 1\n"
+_MULTI_HEAD = "base: &a\n  k:\n    a: 1\nalt: &c\n  j: 2\n"
+
+
+@pytest.mark.parametrize(
+    ("head", "tail", "path", "value", "reads"),
+    [
+        pytest.param(
+            _NESTED_HEAD,
+            _TAIL,
+            "der.k.x.y",
+            2,
+            {("other", "k", "x", "y"): 1, ("der", "k", "x", "y"): 2},
+            id="nested",
+        ),
+        pytest.param(
+            _LIST_HEAD, _TAIL, "der.l[1]", 3, {("other", "l"): [1, 2], ("der", "l"): [1, 3]},
+            id="list-index",
+        ),
+        pytest.param(
+            _ITEM_HEAD,
+            "items:\n- <<: *b\n  m: 1\n",
+            "items[0].k.a",
+            2,
+            {("base", "k", "a"): 1, ("items", 0, "k", "a"): 2},
+            id="in-a-list",
+        ),
+        pytest.param(
+            _MULTI_HEAD,
+            "der:\n  <<: [*a, *c]\n  m: 1\nother:\n  <<: *a\n",
+            "der.k.a",
+            2,
+            {("other", "k", "a"): 1, ("der", "k", "a"): 2},
+            id="several-anchors",
+        ),
+        pytest.param(
+            _LIST_HEAD, _TAIL, "der.l", [1, 3], {("other", "l"): [1, 2], ("der", "l"): [1, 3]},
+            id="list-whole",
+        ),
+    ],
+)
+def test_an_edit_inside_an_inherited_value_leaves_the_anchor_alone(head, tail, path, value, reads):
+    # `reads`：讀回時另一個繼承者（沒有時用 anchor 本身）與被改的那一個各該是什麼。`list-whole` 是
+    # 護欄（頁面的送法：整份清單送回，main 上就建新的清單，不碰 base 的）。
+    text = head + tail
+    written, read = _edited(text, path, value)
+
+    assert (
+        written.startswith(head + tail.split("\n", 1)[0] + "\n"),
+        {keys: _at(read, keys) for keys in reads},
+        written.count("&"),
+        written.count("*"),
+    ) == (True, reads, text.count("&"), text.count("*"))
+
+
+_STAMPED_HEAD = "base: &b\n  k:\n    a: 1\n    t: 2001-12-14t21:59:43.10-05:00\n    d: 2001-12-14\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        pytest.param("der.k.a", 2, id="path"),
+        pytest.param(
+            "der", {"m": 1, "k": {"a": 2, "t": _YAML_MOMENT_SENT, "d": _YAML_DAY_SENT}}, id="whole"
+        ),
+    ],
+)
+def test_an_edit_inside_an_inherited_object_keeps_its_dates_and_timestamps(path, value):
+    # 動工提醒（7371993272）：k 裡另有時間戳與日期；der 那份的值不變（CI 的 ruamel 0.19.1 上
+    # `copy.deepcopy` 會丟掉時間戳的小數秒與時區，探測量到），也不和 anchor 共用物件（共用會寫成
+    # `&id001`／`*id001`：`whole` 在 main 上就是這樣）。
+    written, read = _edited(_STAMPED_HEAD + _TAIL, path, value)
+    kept = {"t": _YAML_MOMENT, "d": _YAML_DAY}
+
+    assert (
+        written.startswith(_STAMPED_HEAD + "der:\n"),
+        written.count("&"),
+        _typed(read["der"]["k"]),
+        _typed(read["other"]["k"]),
+    ) == (True, 1, _typed({"a": 2, **kept}), _typed({"a": 1, **kept}))
+
+
+_PARTIAL_HEAD = "base: &b\n  k:\n    a: 1\n    b:\n      c: 1\n"
+_PARTIAL_K = {"a": 2, "b": {"c": 1}}
+
+
+@pytest.mark.parametrize(
+    ("tail", "path", "value", "edited"),
+    [
+        pytest.param(
+            "der:\n  <<: *b\n  m: 1\n", "der", {"m": 1, "k": _PARTIAL_K}, ("der", "k"), id="der"
+        ),
+        pytest.param(
+            "items:\n- <<: *b\n  m: 1\n", "items", [{"m": 1, "k": _PARTIAL_K}], ("items", 0, "k"),
+            id="items",
+        ),
+        pytest.param("der:\n  <<: *b\n  m: 1\n", "der.k", _PARTIAL_K, ("der", "k"), id="path"),
+    ],
+)
+def test_an_inherited_object_sent_back_with_one_field_changed_adds_no_alias(
+    tail, path, value, edited
+):
+    # 動工提醒（7417832480）：整個物件送回、只改繼承物件裡的一格；沒改的子物件 b 不和 anchor 共用
+    # （共用會寫成 `b: &id001`／`b: *id001`，連 anchor 那幾行都改了）。`items`：清單元素整份送回
+    # （協調工作階段 2026-12-05 定併進）；`path`：直接呼叫 API 送整個 k。
+    written, read = _edited(_PARTIAL_HEAD + tail, path, value)
+
+    assert (
+        written.startswith(_PARTIAL_HEAD + tail.split("\n", 1)[0] + "\n"),
+        "&id" in written or "*id" in written,
+        _at(read, edited),
+    ) == (True, False, _PARTIAL_K)
+
+
+def test_an_edit_inside_an_inherited_one_line_object_keeps_it_on_one_line():
+    # 一行寫法照舊（協調工作階段 2026-12-05 定的；依據 §5.2 與 #482 方向 1「只拿掉註解，其他屬性
+    # 照搬」）。
+    text = "base: &b\n  k: {a: 1, b: 2}\n" + _TAIL
+    expected = (
+        "base: &b\n  k: {a: 1, b: 2}\nder:\n  <<: *b\n  m: 1\n  k: {a: 2, b: 2}\n"
+        "other:\n  <<: *b\n"
+    )
+
+    assert _merged_written(text, "der.k.a", 2) == expected
