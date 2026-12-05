@@ -901,7 +901,13 @@ def _ini_target(segments: list[str | int], path: str) -> tuple[str | None, str]:
 
 def _ini_rendered(value: object, path: str) -> tuple[str | list[str], str]:
     """值 → (讀回時預期的值, 寫進那一行的文字)。清單照 configobj 寫清單的規則（#484）：`, ` 分隔、
-    只有一格時尾端加逗號（configobj 才讀成清單）、空清單寫一個逗號；每一格見 `_ini_cell`。"""
+    只有一格時尾端加逗號（configobj 才讀成清單）、空清單寫一個逗號；每一格見 `_ini_cell`。
+    物件寫不出來（一個鍵只有一個值，INI 的巢狀只有區段）→ 具名拒絕（#485）。"""
+    if isinstance(value, dict):
+        raise UnrepresentableValue(
+            f"「{path}」的值是物件，ini 的一個鍵只能寫一個值、寫不出巢狀結構。"
+            "下一步：把值改成文字，或改用 yaml／toml 納管這份設定"
+        )
     if not isinstance(value, list):
         plain = _ini_text(value, path)
         return plain, _ini_quoted(plain, path)
