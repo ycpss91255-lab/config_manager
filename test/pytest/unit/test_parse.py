@@ -2490,3 +2490,85 @@ def test_a_number_boolean_or_null_sent_to_an_ini_value_is_written_as_text(value,
     set_value(parsed, "s.a", value)
 
     assert dump(parsed) == written
+
+
+# ── T6：INI 改一個單一值時照原本的引號寫（#486）──────────────────────────────────────────────
+# 需求檔 §5.2「保留原檔的註解、引號樣式與鍵順序」、§7.5.2「引號由系統處理，使用者不需知道何時
+# 要加」：使用者改的是值的內容，原本的引號不是使用者改的部分。修之前只看新值需不需要加引號（F16），
+# `'x'` 改成 `y` 寫出 `y`。新值含原本那種引號的字元時照 F16 換成寫得出的（修法 A，協調工作階段
+# 2026-12-03 依需求檔定的）：單引號與單引號的三引號看 `'`，雙引號與雙引號的三引號看 `"`。
+
+_SINGLE = "[s]\nname = 'x'\n"
+_DOUBLE = '[s]\nname = "x"\n'
+_TRIPLE_SINGLE = "[s]\nname = '''x'''\n"
+_TRIPLE_DOUBLE = '[s]\nname = """x"""\n'
+
+
+@pytest.mark.parametrize(
+    ("text", "written"),
+    [
+        pytest.param(_SINGLE, "[s]\nname = 'y'\n", id="single"),
+        pytest.param(_DOUBLE, '[s]\nname = "y"\n', id="double"),
+    ],
+)
+def test_changing_a_quoted_ini_value_keeps_its_quotes(text, written):
+    # 第 1、2 例（修之前都寫成 `name = y`）。
+    assert _ini_edit(text, "s.name", "y")[0] == written
+
+
+def test_changing_an_unquoted_ini_value_changes_only_its_value():
+    # 護欄（第 3 例，修之前就綠）：原本沒有引號的照 F16。
+    assert _ini_edit("[s]\nname = x\n", "s.name", "y")[0] == "[s]\nname = y\n"
+
+
+def test_a_new_ini_value_with_the_original_quote_and_a_hash_reads_back_the_same():
+    # 護欄（修之前就綠）：擋「一律沿用原本的引號」——照原本的單引號寫成 `'a' #b'`，`#b'` 會被讀成
+    # 註解。用哪一種引號不規定：寫出的文件解析得過、讀回的是新值。
+    assert _ini_edit(_SINGLE, "s.name", "a' #b")[1] == "a' #b"
+
+
+@pytest.mark.parametrize(
+    ("text", "value", "written"),
+    [
+        pytest.param(_SINGLE, "it's", "[s]\nname = \"it's\"\n", id="single"),
+        pytest.param(_TRIPLE_SINGLE, "it's", "[s]\nname = \"it's\"\n", id="triple-single"),
+        pytest.param(_DOUBLE, 'say "hi"', "[s]\nname = 'say \"hi\"'\n", id="double"),
+        pytest.param(_TRIPLE_DOUBLE, 'say "hi"', "[s]\nname = 'say \"hi\"'\n", id="triple-double"),
+        pytest.param(_SINGLE, "it's \"a\"", "[s]\nname = '''it's \"a\"'''\n", id="both-quotes"),
+    ],
+)
+def test_a_new_ini_value_with_the_original_kind_of_quote_is_quoted_by_the_f16_rule(
+    text, value, written
+):
+    # 護欄（修之前就綠）：修法 A 看引號的字元。前三則擋「先照原本的引號寫、讀回不一樣才換」
+    # （`'it's'` 要靠讀取器寬鬆才讀得回）、「三引號只看新值含不含整個三引號」與「只處理單引號」；
+    # 後兩則（動工補充第 1 點）擋「雙引號的三引號只看外框」與「換成另一種單字元引號、不照 F16」。
+    assert _ini_edit(text, "s.name", value)[0] == written
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "value", "written"),
+    [
+        pytest.param("name = 'x'\n", "name", "y", "name = 'y'\n", id="no-section"),
+        pytest.param(
+            "[s]\nname = 'x'  # 說明\n", "s.name", "y", "[s]\nname = 'y'  # 說明\n", id="comment"
+        ),
+        pytest.param(_DOUBLE, "s.name", "a b ", '[s]\nname = "a b "\n', id="needs-quotes"),
+        pytest.param(
+            _TRIPLE_SINGLE, "s.name", "y", "[s]\nname = '''y'''\n", id="triple-single"
+        ),
+        pytest.param(
+            _TRIPLE_DOUBLE, "s.name", "y", '[s]\nname = """y"""\n', id="triple-double"
+        ),
+    ],
+)
+def test_changing_a_quoted_ini_value_elsewhere_keeps_its_quotes(text, path, value, written):
+    # 同一個原因、同一種修法的其他寫法：沒有區段的鍵、帶行內註解、新值要加引號而原本是雙引號
+    # （修之前照 F16 先選單引號）、單引號與雙引號的三引號。
+    assert _ini_edit(text, path, value)[0] == written
+
+
+def test_a_comma_list_changed_to_one_ini_value_is_written_by_the_f16_rule():
+    # 護欄（修之前就綠）：原本是逗號清單（每一格都加了引號）的鍵送單一值，不把整串清單當成一個加了
+    # 引號的值，照 F16 寫。跨型別另判（#484、#485 那兩列）；那邊若改成拒絕，同一個 PR 改寫這則。
+    assert _ini_edit("[s]\nname = 'a', 'b'\n", "s.name", "y")[0] == "[s]\nname = y\n"

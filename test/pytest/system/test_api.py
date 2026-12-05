@@ -7696,3 +7696,25 @@ def test_an_ini_draft_sending_an_object_to_a_value_is_refused_and_not_stored(api
         before,
         "1",
     )
+
+
+# ── T9：INI 改一個單一值，進版後目標檔照原本的引號寫（#486）──────────────────────────────────
+# 照頁面改一格純量的送法：經 `POST /api/drafts` 只送那個鍵，存草稿、進版後讀目標檔（含結尾換行）。
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "expected"),
+    [
+        pytest.param("kept_single.ini", b"[s]\nname = 'x'\n", b"[s]\nname = 'y'\n", id="single"),
+        pytest.param("kept_double.ini", b'[s]\nname = "x"\n', b'[s]\nname = "y"\n', id="double"),
+    ],
+)
+def test_promoting_a_changed_quoted_ini_value_keeps_its_quotes_in_the_target(
+    api, sources_root, name, content, expected
+):
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, name, content, "ini")
+
+    _promote_value(api, entry["uid"], "s.name", "y")
+
+    assert pathlib.Path(entry["target"]).read_bytes() == expected
