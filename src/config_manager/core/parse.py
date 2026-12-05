@@ -24,7 +24,6 @@ import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from functools import partial
 from typing import Any, cast
 
 import tomlkit
@@ -48,6 +47,7 @@ from config_manager.core.errors import (
 )
 from config_manager.core.toml_edit import toml_item
 from config_manager.core.value_match import keep_double, same, twins
+from config_manager.core.yaml_copy import detached
 from config_manager.core.yaml_constructor import LocatingConstructor, yaml12_values
 
 
@@ -551,9 +551,15 @@ def set_value(parsed: Parsed, path: str, value: object) -> None:
         case "ini":
             parsed.document = _ini_with(cast(str, parsed.document), segments, value, path)
         case "toml":
-            _assign(parsed.document, segments, value, path, toml_item)
+            _assign(parsed.document, segments, value, path, lambda new, old, _: toml_item(new, old))
         case _:
-            _assign(parsed.document, segments, value, path, partial(_yaml_item, where=path))
+            _assign(
+                parsed.document,
+                segments,
+                value,
+                path,
+                lambda new, old, inherited: _yaml_item(new, old, path, inherited),
+            )
 
 
 def _segments(path: str) -> list[str | int]:
@@ -582,26 +588,50 @@ def _child(node: Any, segment: str | int, path: str) -> Any:
         ) from error
 
 
+# 沿路第一個只經 `<<` 繼承的值：（容器, 鍵, 往下剩的路徑）
+_Owner = tuple[Any, str | int, list[str | int]]
+
+
 def _assign(
     root: object,
     segments: list[str | int],
     value: object,
     path: str,
-    make: Callable[[object, object], object],
+    make: Callable[[object, object, bool], object],
 ) -> None:
+    """把 `segments` 指到的值換成 `make` 建的新值。`make` 收三個值：新值、舊值、舊值是不是只經
+    `<<` 繼承來的。"""
     node: Any = root
-    for segment in segments[:-1]:
+    owner: _Owner | None = None  # 沿路第一個只經 `<<` 繼承的值
+    for depth, segment in enumerate(segments[:-1]):
+        if owner is None and _inherited(node, segment):
+            owner = (node, segment, segments[depth + 1 :])
         node = _child(node, segment, path)
     last = segments[-1]
     old = _child(node, last, path)
-    new = make(keep_double(value, old), old)
-    # 以 `<<` 繼承、值沒變的鍵不賦值：對它賦值就成了本地鍵，多寫一行（#474）
-    if new is old and isinstance(node, CommentedMap) and last in _merged_keys(node):
+    inherited = owner is not None or _inherited(node, last)
+    new = make(keep_double(value, old), old, inherited)
+    # 只經 `<<` 繼承（或在這種值底下）、值沒變：不賦值，照舊經 `<<` 繼承，不多寫本地行（#474、#481）
+    if new is old and inherited:
+        return
+    if owner is not None:
+        _assign_own(owner, value, path, make)
         return
     node[last] = new
 
 
-def _yaml_item(value: object, old: object, where: str) -> object:
+def _assign_own(
+    owner: _Owner, value: object, path: str, make: Callable[[object, object, bool], object]
+) -> None:
+    """沿路的值只經 `<<` 繼承，就是 anchor 那一份：就地改會連帶改到來源與其他繼承者。改在這個物件
+    自己的值複本上、寫成它的本地鍵（#481）；複本裡沒有 `<<`，往下不會再碰到繼承。"""
+    holder, key, rest = owner
+    own = detached(holder[key])
+    _assign(own, rest, value, path, make)
+    holder[key] = own
+
+
+def _yaml_item(value: object, old: object, where: str, inherited: bool = False) -> object:
     """yaml 的新值：沒改的部分沿用舊節點，逐行不動（#46、F9）。
 
     介面改清單裡任何一處，送來的都是最外層的**整個**清單，而且是純 dict／list；寫法（一行的
@@ -610,7 +640,8 @@ def _yaml_item(value: object, old: object, where: str) -> object:
     round-trip 物件、搬舊節點的屬性（一行或分行、註解），裡面再逐項往下比。內容與順序照新值。
     `keep_double` 每一層都套，巢狀的 double 改成整數樣子也帶小數點。以 `<<` 繼承、值沒變的鍵不寫成
     本地一行，照舊經 `<<` 繼承（#474；單一路徑那一半在 `_assign`）。送回的物件少了只經 `<<` 繼承的鍵
-    → 具名拒絕（#477）。`where` 是這一層的欄位路徑，只用在錯誤訊息。
+    → 具名拒絕（#477）。`where` 是這一層的欄位路徑，只用在錯誤訊息。`inherited`：舊值只經 `<<`
+    繼承來、留在 anchor 那裡，沒改的部分換成值複本，不和 anchor 共用（#481）。
     """
     if same(value, old):
         return old
@@ -623,14 +654,16 @@ def _yaml_item(value: object, old: object, where: str) -> object:
         keys = [key for key in old if key in value] + [key for key in value if key not in old]
         merged = _merged_keys(old)
         items = {
-            key: _yaml_item(value[key], old[key], _key_path(where, key))
+            key: _yaml_item(value[key], old[key], _key_path(where, key), inherited or key in merged)
             if key in old
             else value[key]
             for key in keys
         }
         # 以 `<<` 繼承、值沒變的鍵不寫成本地一行，照舊經 `<<` 繼承（#474）
         kept_map = CommentedMap(
-            (key, item) for key, item in items.items() if key not in merged or item is not old[key]
+            (key, _own(item, old.get(key), inherited))
+            for key, item in items.items()
+            if key not in merged or item is not old[key]
         )
         if merged:
             # 和 ruamel 讀檔時一樣經 add_yaml_merge 併進繼承來的鍵：讀得到、但不算本地鍵
@@ -641,7 +674,11 @@ def _yaml_item(value: object, old: object, where: str) -> object:
     if value and isinstance(value, list) and isinstance(old, CommentedSeq):
         matched = twins(value, old)
         kept_seq = CommentedSeq(
-            item if twin is None else _yaml_item(item, old[twin], f"{where}[{index}]")
+            item
+            if twin is None
+            else _own(
+                _yaml_item(item, old[twin], f"{where}[{index}]", inherited), old[twin], inherited
+            )
             for index, (item, twin) in enumerate(zip(value, matched, strict=True))
         )
         # 清單的註解與原文行列（lc）都以**位置**為索引，調序、增刪後要跟著元素走。memo 讓搬過來
@@ -657,6 +694,17 @@ def _yaml_item(value: object, old: object, where: str) -> object:
         # 裸字，用 YAML 1.1 讀的 ROS 會當成布林。
         return type(old)(value)
     return value
+
+
+def _inherited(node: object, key: object) -> bool:
+    """`node[key]` 只經 `<<` 繼承：鍵不是 `node` 自己寫出的（#474、#481）。"""
+    return isinstance(node, CommentedMap) and key in _merged_keys(node)
+
+
+def _own(item: object, old: object, inherited: bool) -> object:
+    """沿用的舊值屬於 anchor（`inherited`）時換成值複本：同一個物件出現兩次，ruamel 寫成
+    `&id001`／`*id001`，連 anchor 那幾行都改了（#481）。"""
+    return detached(item) if inherited and item is old else item
 
 
 def _merged_keys(node: CommentedMap) -> set[object]:
