@@ -1,4 +1,5 @@
-"""core/yaml_merge — yaml 的 merge（`<<`）繼承：哪些鍵只經繼承、少了繼承鍵的拒絕、沿用值的複本.
+"""core/yaml_merge — yaml 的 merge（`<<`）繼承：哪些鍵只經繼承、少了繼承鍵的拒絕、沿用值的複本、
+繼承來的舊值換掉時不帶註解.
 
 `core/parse` 的 `set_value` 改 yaml 的值時用（`_assign`、`_yaml_item`），行為由 T6 的規格觀察。從
 `core/parse` 原樣搬出（#482）：`core/parse.py` 貼近 pylint 的 1000 行上限，這一帶接著還要改。
@@ -8,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ruamel.yaml.comments import CommentedMap
+from ruamel.yaml.comments import Comment, CommentedMap, CommentedSeq
 
 from config_manager.core.errors import MissingInheritedKey
 from config_manager.core.yaml_copy import detached
@@ -47,3 +48,21 @@ def refuse_missing_inherited(value: dict[Any, Any], old: CommentedMap, where: st
             f"分不出是哪一個，所以沒有改。下一步：送回時帶上{missing}、值照舊；要改值就送新的值"
             "（寫成這個物件自己的一行），要所有繼承者一起改就改 anchor 那一份"
         )
+
+
+def carry_attributes(
+    old: CommentedMap | CommentedSeq,
+    new: CommentedMap | CommentedSeq,
+    inherited: bool,
+    memo: dict[int, Any] | None = None,
+) -> None:
+    """新節點照舊節點的屬性寫（ruamel 的 `copy_attributes`：一行或分行、註解、原文行列等）；舊值只經
+    `<<` 繼承（`inherited`）時不帶註解：註解屬於 anchor 那一份，搬過來就寫兩次（#482）。
+
+    拿掉的是新節點身上的註解屬性，不清註解物件本身：沒給 `memo` 時兩邊共用同一個，清了連 anchor
+    那一份也沒了。其他屬性照搬：一行寫法照舊，原文行列讓沒改的時間戳照原文寫（`_yaml_timestamps`
+    靠位置）。
+    """
+    old.copy_attributes(new, memo=memo)
+    if inherited and hasattr(new, Comment.attrib):
+        delattr(new, Comment.attrib)

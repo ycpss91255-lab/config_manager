@@ -49,6 +49,7 @@ from config_manager.core.value_match import keep_double, same, twins
 from config_manager.core.yaml_copy import detached
 from config_manager.core.yaml_constructor import LocatingConstructor, yaml12_values
 from config_manager.core.yaml_merge import (
+    carry_attributes,
     is_inherited,
     merged_keys,
     owned,
@@ -646,7 +647,8 @@ def _yaml_item(value: object, old: object, where: str, inherited: bool = False) 
     `keep_double` 每一層都套，巢狀的 double 改成整數樣子也帶小數點。以 `<<` 繼承、值沒變的鍵不寫成
     本地一行，照舊經 `<<` 繼承（#474；單一路徑那一半在 `_assign`）。送回的物件少了只經 `<<` 繼承的鍵
     → 具名拒絕（#477）。`where` 是這一層的欄位路徑，只用在錯誤訊息。`inherited`：舊值只經 `<<`
-    繼承來、留在 anchor 那裡，沒改的部分換成值複本，不和 anchor 共用（#481）。
+    繼承來、留在 anchor 那裡，沒改的部分換成值複本，不和 anchor 共用（#481）；被換掉的這一層不帶
+    它的註解，註解屬於 anchor 那一份（#482）。
     """
     if same(value, old):
         return old
@@ -674,7 +676,7 @@ def _yaml_item(value: object, old: object, where: str, inherited: bool = False) 
             # 和 ruamel 讀檔時一樣經 add_yaml_merge 併進繼承來的鍵：讀得到、但不算本地鍵
             kept_map.add_yaml_merge(getattr(old, merge_attrib))
         # 對照表的註解以鍵為索引，搬過去就各歸各位；刪掉的鍵留下的註解不會被寫出。
-        old.copy_attributes(kept_map)
+        carry_attributes(old, kept_map, inherited)
         return kept_map
     if value and isinstance(value, list) and isinstance(old, CommentedSeq):
         matched = twins(value, old)
@@ -688,7 +690,7 @@ def _yaml_item(value: object, old: object, where: str, inherited: bool = False) 
         )
         # 清單的註解與原文行列（lc）都以**位置**為索引，調序、增刪後要跟著元素走。memo 讓搬過來
         # 的是一份複本，重排的是複本，舊節點不動。
-        old.copy_attributes(kept_seq, memo={})
+        carry_attributes(old, kept_seq, inherited, memo={})
         for table in (kept_seq.ca.items, kept_seq.lc.data or {}):
             moved = {index: table[twin] for index, twin in enumerate(matched) if twin in table}
             table.clear()
