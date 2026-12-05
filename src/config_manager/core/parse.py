@@ -34,7 +34,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq, merge_attrib
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarstring import ScalarString
-from ruamel.yaml.nodes import MappingNode, SequenceNode
+from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
 from ruamel.yaml.representer import RoundTripRepresenter
 
 from config_manager.core.errors import (
@@ -237,7 +237,8 @@ def _dump_yaml(document: object, indent: tuple[int, int] | None = None, text: st
     `01000.5`；開頭的 `---` 不見、流式對照表 `{ x: 1 }` 裡的空白與 `<< :` 被改、註解換位置）。
     所以照常寫出之後，再把原文重新讀一份、用同一套設定寫出：兩份一字不差，就是文件沒被改過
     （或改了也等於沒改），回原文。不一樣就是有改，照 ruamel 寫出的——改了值之後這些寫法怎麼
-    寫回，不在 #400 的範圍；只有沒動過的時間戳照原文寫（#401，見 `_yaml_timestamps`）。
+    寫回，不在 #400 的範圍；只有沒動過的時間戳照原文寫（#401，見 `_yaml_timestamps`；鍵見
+    `_yaml_timestamp_keys`，#488）。
     """
     fresh = _parse_yaml(text)
     written = _write_yaml(document, indent, text, fresh)
@@ -255,6 +256,7 @@ def _write_yaml(
     engine.Representer = _SpellingKeepingRepresenter
     engine.representer.nulls = _yaml_nulls(text, document)
     engine.representer.timestamps = _yaml_timestamps(text, document, fresh)
+    engine.representer.key_timestamps = _yaml_timestamp_keys(text, document, fresh)
     buffer = io.StringIO()
     engine.dump(document, buffer)
     return buffer.getvalue()
@@ -341,6 +343,30 @@ def _yaml_timestamps(text: str, document: object, fresh: object) -> dict[tuple[i
     }
 
 
+def _yaml_timestamp_keys(
+    text: str, document: object, fresh: object
+) -> dict[tuple[int, object], str]:
+    """沒動過的時間戳**鍵** → 原文的寫法（#488；值那一半見 `_yaml_timestamps`，對法相同，位置用
+    鍵的起始行列）。頁面沒有改鍵名的控制項；新鍵與換成複本的鍵沒有原文位置，照 ruamel 寫。"""
+    stamped = [
+        (container, key) for container, key, _ in _yaml_items(document) if isinstance(key, datetime)
+    ]
+    if not stamped:
+        return {}
+    written = {
+        _at(node): node.value
+        for node in _plain_keys(_yaml().compose(text))
+        if node.tag == _TIMESTAMP_TAG
+    }
+    original = {_key_start(container, key): key for container, key, _ in _yaml_items(fresh)}
+    return {
+        (id(container), key): written[position]
+        for container, key in stamped
+        if (position := _key_start(container, key)) in written
+        and _same_moment(key, original.get(position))
+    }
+
+
 def _same_moment(value: datetime, old: object) -> bool:
     """種類、時刻、時區位移都相同。帶時區的 datetime 用 `==` 只比時刻（`-05:00` 與 `Z` 的同一刻
     也相等），位移要另外比。"""
@@ -383,6 +409,23 @@ def _plain_values(root: Any) -> Iterator[Any]:
             yield node
 
 
+def _plain_keys(root: Any) -> Iterator[Any]:
+    """compose 出的節點樹裡，沒加引號的**鍵**純量節點（#488；值見 `_plain_values`）。"""
+    stack: list[Any] = [root]
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if id(node) in seen or not isinstance(node, (MappingNode, SequenceNode)):
+            continue
+        seen.add(id(node))
+        mapping = isinstance(node, MappingNode)
+        pairs = node.value if mapping else [(None, item) for item in node.value]
+        for key, value in pairs:
+            stack.append(value)
+            if isinstance(key, ScalarNode) and key.style is None:
+                yield key
+
+
 def _at(node: Any) -> tuple[int, int]:
     """節點在原文的起始行列，和 `_start` 讀到的同一種寫法。"""
     return node.start_mark.line, node.start_mark.column
@@ -394,6 +437,14 @@ def _start(container: CommentedMap | CommentedSeq, key: Any) -> object:
         if isinstance(container, CommentedMap):
             return container.lc.value(key)
         return container.lc.item(key)
+    except KeyError:
+        return None
+
+
+def _key_start(container: object, key: object) -> object:
+    """鍵在原文的起始行列；不是對照表的鍵、沒有原文位置（新鍵、換成複本的鍵）回 None。"""
+    try:
+        return container.lc.key(key) if isinstance(container, CommentedMap) else None
     except KeyError:
         return None
 
@@ -413,6 +464,7 @@ class _SpellingKeepingRepresenter(RoundTripRepresenter):
     # (id(容器), 鍵或索引)；_dump_yaml 每次 dump 前設定，那時容器都在 document 裡活著，id 不會撞。
     nulls: frozenset[tuple[int, object]] = frozenset()
     timestamps: Mapping[tuple[int, object], str] = {}  # 同上，值是原文的寫法
+    key_timestamps: Mapping[tuple[int, object], str] = {}  # 同上，鍵是時間戳的那幾項（#488）
 
     def represent_mapping(self, tag: Any, mapping: Any, flow_style: Any = None) -> Any:
         node = super().represent_mapping(tag, mapping, flow_style)
@@ -422,10 +474,15 @@ class _SpellingKeepingRepresenter(RoundTripRepresenter):
             if isinstance(mapping, CommentedMap)
             else list(mapping)
         )
-        value_nodes = [value for key, value in node.value if key.tag != _MERGE_TAG]
-        if len(value_nodes) == len(own):
-            self._respell(mapping, own, value_nodes)
+        pairs = [(key, value) for key, value in node.value if key.tag != _MERGE_TAG]
+        if len(pairs) == len(own):
+            self._respell(mapping, own, [value for _key, value in pairs])
+            for key, (key_node, _value) in zip(own, pairs, strict=True):
+                spelled = self.key_timestamps.get((id(mapping), key))
+                if spelled is not None:
+                    key_node.value = spelled
         return node
+
 
     def represent_sequence(self, tag: Any, sequence: Any, flow_style: Any = None) -> Any:
         node = super().represent_sequence(tag, sequence, flow_style)
