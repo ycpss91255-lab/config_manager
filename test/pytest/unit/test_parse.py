@@ -2572,3 +2572,257 @@ def test_a_comma_list_changed_to_one_ini_value_is_written_by_the_f16_rule():
     # 護欄（修之前就綠）：原本是逗號清單（每一格都加了引號）的鍵送單一值，不把整串清單當成一個加了
     # 引號的值，照 F16 寫。跨型別另判（#484、#485 那兩列）；那邊若改成拒絕，同一個 PR 改寫這則。
     assert _ini_edit("[s]\nname = 'a', 'b'\n", "s.name", "y")[0] == "[s]\nname = y\n"
+
+
+# ── #488：YAML 物件的鍵是日期或時間戳時，照 API 給的寫法對到舊鍵 ─────────────────────────────
+# `GET /api/configs/{uid}` 把日期、時間戳鍵給成字串（JSON 的鍵只能是字串），頁面與 API 送回的鍵也是
+# 字串。型別由系統決定、使用者不能改（需求檔 §7.5.1），送回的鍵等於舊鍵在 API 給的寫法，就是那個
+# 舊鍵（§5.2「僅改動使用者實際修改的部分」；比對同 #475 對值的做法）：路徑找得到、清單整份送回時
+# 沿用舊鍵（原文寫法、位置不變）。沒改的時間戳鍵照原文寫（同 #401 對值）。字面相同的鍵照現行先比。
+# 路徑照 `types` 給的寫法（鍵裡的點寫成 `\.`）；送回的鍵照抄 API 給的寫法（`_YAML_MOMENT_SENT`）。
+
+_KEYED = "m: {2001-12-14: a, 2001-12-14t21:59:43.10-05:00: b, n: 1}\n"
+_MOMENT_PATH = "2001-12-14T21:59:43\\.100000-05:00"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        pytest.param(
+            f"m.{_YAML_DAY_SENT}",
+            "m: {2001-12-14: c, 2001-12-14t21:59:43.10-05:00: b, n: 1}\n",
+            id="date",
+        ),
+        pytest.param(
+            f"m.{_MOMENT_PATH}",
+            "m: {2001-12-14: a, 2001-12-14t21:59:43.10-05:00: c, n: 1}\n",
+            id="timestamp",
+        ),
+    ],
+)
+def test_a_value_under_a_date_or_timestamp_key_is_changed_by_its_api_spelled_path(path, expected):
+    # 驗收第 1 例兩則：另一個鍵（沒改的時間戳鍵）也照原文寫。
+    assert _merged_written(_KEYED, path, "c") == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "sent", "expected"),
+    [
+        pytest.param(
+            "l: [{2001-12-14: a, n: 1}]\n",
+            [{_YAML_DAY_SENT: "a", "n": 2}],
+            "l: [{2001-12-14: a, n: 2}]\n",
+            id="date",
+        ),
+        pytest.param(
+            "l: [{2001-12-14t21:59:43.10-05:00: a, n: 1}]\n",
+            [{_YAML_MOMENT_SENT: "a", "n": 2}],
+            "l: [{2001-12-14t21:59:43.10-05:00: a, n: 2}]\n",
+            id="timestamp",
+        ),
+    ],
+)
+def test_a_date_or_timestamp_key_in_a_list_sent_back_whole_keeps_its_place_and_spelling(
+    text, sent, expected
+):
+    # 驗收第 2、3 例：照頁面改清單一格的送法，整份送回、只把 n 改成 2。
+    assert _merged_written(text, "l", sent) == expected
+
+
+def test_an_unchanged_timestamp_key_is_written_as_it_was():
+    # 驗收：改同一個物件裡別的值，沒改的時間戳鍵照原文寫（和鍵的配對無關）。
+    written = _merged_written("m: {2001-12-14t21:59:43.10-05:00: b, n: 1}\n", "m.n", 2)
+
+    assert written == "m: {2001-12-14t21:59:43.10-05:00: b, n: 2}\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "value", "expected"),
+    [
+        pytest.param(
+            "m: {'2001-12-14': a, n: 1}\n", "m.2001-12-14", "c", "m: {'2001-12-14': c, n: 1}\n",
+            id="path",
+        ),
+        pytest.param(
+            "l: [{'2001-12-14': a, n: 1}]\n",
+            "l",
+            [{"2001-12-14": "a", "n": 2}],
+            "l: [{'2001-12-14': a, n: 2}]\n",
+            id="list",
+        ),
+    ],
+)
+def test_a_quoted_date_like_string_key_is_still_matched_as_written(text, path, value, expected):
+    # 護欄：字面相同的字串鍵照現行（先比字面）。
+    assert _merged_written(text, path, value) == expected
+
+
+# merge 共用的日期鍵（協調工作階段 2026-12-03 定的方向 4）：沿用的舊鍵是 anchor 那一份的鍵物件，
+# 寫成別的物件的鍵時不得默默改到 anchor 那幾行、不得新增 `&id`／`*id`。
+
+_DATE_BASE = "base: &b\n  2001-12-14: a\n"
+_MOMENT_BASE = "base: &b\n  2001-12-14t21:59:43.10-05:00: a\n"
+_DER = "der:\n  <<: *b\n  n: 1\n"
+_ITEMS = "items:\n- <<: *b\n  n: 1\n"
+
+
+def _aliased(written):
+    return "&id" in written or "*id" in written
+
+
+def test_a_list_item_inheriting_a_date_key_sent_back_unchanged_keeps_it_inherited():
+    # (a)：清單裡帶 `<<` 的物件，照頁面改 n 的送法整份送回。日期鍵只經繼承、值沒變，不寫成本地一行
+    # （#474），所以 `2001-12-14` 只出現一次。
+    written, read = _edited(_DATE_BASE + _ITEMS, "items", [{_YAML_DAY_SENT: "a", "n": 2}])
+    item = read["items"][0]
+
+    assert (
+        written.startswith(_DATE_BASE),
+        _aliased(written),
+        written.count("2001-12-14"),
+        read["base"][_YAML_DAY],
+        (item[_YAML_DAY], item["n"], _YAML_DAY_SENT in item),
+    ) == (True, False, 1, "a", ("a", 2, False))
+
+
+@pytest.mark.parametrize(
+    ("head", "path", "key", "sent"),
+    [
+        pytest.param(_DATE_BASE, f"der.{_YAML_DAY_SENT}", _YAML_DAY, _YAML_DAY_SENT, id="date"),
+        pytest.param(
+            _MOMENT_BASE, f"der.{_MOMENT_PATH}", _YAML_MOMENT, _YAML_MOMENT_SENT, id="timestamp"
+        ),
+    ],
+)
+def test_changing_an_inherited_date_or_timestamp_key_adds_no_alias_and_leaves_the_anchor_alone(
+    head, path, key, sent
+):
+    # (b)、(c)：單一路徑改只經繼承的日期鍵、時間戳鍵。時間戳那則另擋「複製鍵物件時丟掉小數秒
+    # 或時區」。
+    written, read = _edited(head + _DER, path, "c")
+    der = read["der"]
+    odd = [own for own in der if not isinstance(own, str)]
+
+    assert (
+        written.startswith(head),
+        _aliased(written),
+        read["base"][key],
+        (der[key], len(odd), sent in der),
+    ) == (True, False, "a", ("c", 1, False))
+
+
+# 方向 4 的另外四條路（協調工作階段 2026-12-06 定併進）：斷言同上——anchor 那幾行開頭不變、
+# 沒有 `&id`／`*id`、讀回新值、放日期鍵的那個物件沒有字串鍵。`reads` 是（新值的位置, 新值,
+# 放日期鍵的物件）。
+
+_DATE_OBJECT_BASE = "base: &b\n  2001-12-14:\n    a: 1\n"
+_DATE_INSIDE_BASE = "base: &b\n  k:\n    2001-12-14: a\n    x: 1\n"
+
+
+@pytest.mark.parametrize(
+    ("head", "tail", "path", "value", "reads"),
+    [
+        # d：清單裡帶 `<<` 的物件，改繼承的日期鍵的值
+        pytest.param(
+            _DATE_BASE,
+            _ITEMS,
+            "items",
+            [{_YAML_DAY_SENT: "c", "n": 1}],
+            (("items", 0, _YAML_DAY), "c", ("items", 0)),
+            id="list-item",
+        ),
+        # e：路徑經繼承的日期鍵再往下
+        pytest.param(
+            _DATE_OBJECT_BASE,
+            _DER,
+            f"der.{_YAML_DAY_SENT}.a",
+            2,
+            (("der", _YAML_DAY, "a"), 2, ("der",)),
+            id="through-the-key",
+        ),
+        # f：在繼承的物件裡改別的欄位，物件裡有日期鍵（#481 的值複本）
+        pytest.param(
+            _DATE_INSIDE_BASE,
+            _DER,
+            "der.k.x",
+            2,
+            (("der", "k", "x"), 2, ("der", "k")),
+            id="inside-a-copy",
+        ),
+        # g：整個 der 送回，繼承的物件裡有日期鍵、改別的欄位
+        pytest.param(
+            _DATE_INSIDE_BASE,
+            _DER,
+            "der",
+            {"n": 1, "k": {_YAML_DAY_SENT: "a", "x": 2}},
+            (("der", "k", "x"), 2, ("der", "k")),
+            id="whole-object",
+        ),
+    ],
+)
+def test_an_inherited_date_key_carried_elsewhere_adds_no_alias_and_leaves_the_anchor_alone(
+    head, tail, path, value, reads
+):
+    written, read = _edited(head + tail, path, value)
+    changed, expected, holder = reads
+
+    assert (
+        written.startswith(head),
+        _aliased(written),
+        _at(read, changed),
+        _YAML_DAY_SENT in _at(read, holder),
+    ) == (True, False, expected, False)
+
+
+# 同一個原因、同一種修法的其他寫法（斷言照第 1、2 例：整份文字）。
+
+_TWO_DAYS = "l: [{2001-12-14: a, n: 1}, {2001-12-15: b, n: 1}]\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "value", "expected"),
+    [
+        pytest.param(
+            "m:\n  2001-12-14: a\n  n: 1\n", "m.2001-12-14", "c", "m:\n  2001-12-14: c\n  n: 1\n",
+            id="multiline",
+        ),
+        pytest.param(
+            "m: {2001-12-14T21:59:43Z: a, n: 1}\n",
+            "m.2001-12-14T21:59:43Z",
+            "c",
+            "m: {2001-12-14T21:59:43Z: c, n: 1}\n",
+            id="zulu",
+        ),
+        pytest.param(
+            "l: [{2001-12-14: a, n: 1}]\n", "l[0].2001-12-14", "c", "l: [{2001-12-14: c, n: 1}]\n",
+            id="list-index",
+        ),
+        pytest.param(
+            "m: {2001-12-14: {a: 1}, n: 1}\n",
+            "m.2001-12-14.a",
+            2,
+            "m: {2001-12-14: {a: 2}, n: 1}\n",
+            id="mid-path",
+        ),
+        pytest.param(
+            "m: {2001-12-14: a, n: 1}\n",
+            "m",
+            {"2001-12-14": "c", "n": 1},
+            "m: {2001-12-14: c, n: 1}\n",
+            id="whole-object",
+        ),
+        pytest.param(
+            _TWO_DAYS, "l", [{"2001-12-15": "b", "n": 1}], "l: [{2001-12-15: b, n: 1}]\n",
+            id="drop-first",
+        ),
+        pytest.param(
+            _TWO_DAYS,
+            "l",
+            [{"2001-12-15": "b", "n": 1}, {"2001-12-14": "a", "n": 1}],
+            "l: [{2001-12-15: b, n: 1}, {2001-12-14: a, n: 1}]\n",
+            id="reorder",
+        ),
+    ],
+)
+def test_other_spellings_of_a_date_key_keep_it_as_written(text, path, value, expected):
+    assert _merged_written(text, path, value) == expected
