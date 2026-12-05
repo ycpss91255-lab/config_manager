@@ -7627,3 +7627,33 @@ def test_promoting_a_changed_single_quoted_toml_string_keeps_its_quotes_in_the_t
     _promote_value(api, entry["uid"], key, value)
 
     assert pathlib.Path(entry["target"]).read_bytes() == expected
+
+
+# ── T9：送回的物件少了只經 merge 繼承的鍵 → 422、草稿與來源不動（#477）──────────────────────────
+# 直接呼叫 API 的用戶端送得出這種請求，後端仍要守住（需求檔 N-3「保證來自後端，介面只是入口」）。
+
+_MISSING_INHERITED = b"base: &b\n  k: 1\nder:\n  <<: *b\n  m: null\n"
+
+
+def test_a_draft_sending_back_an_object_without_its_inherited_key_is_refused_and_not_stored(
+    api, sources_root
+):
+    # 第 1 例：`der` 送回少了 k → 422，指名這份的檔案、那筆改動的路徑、鍵與下一步；草稿沒有存下、
+    # 來源複本不變（存草稿本來就不寫來源複本，這一項是護欄）。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "missing_inherited.yaml", _MISSING_INHERITED)
+    before = _get(api, "/api/drafts")
+
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"der": {"m": None}}})
+
+    detail = _detail(exc.value)
+    problem = detail["problems"][0]
+    kept = (_get(api, "/api/drafts"), _get(api, f"/api/configs/{entry['uid']}")["values"]["der"])
+    named = (detail["file"], problem["path"], "「k」" in problem["message"])
+    assert (exc.value.code, kept, named, "下一步：" in detail["message"]) == (
+        _UNPROCESSABLE,
+        (before, {"m": None, "k": 1}),
+        (entry["source"], "der", True),
+        True,
+    )

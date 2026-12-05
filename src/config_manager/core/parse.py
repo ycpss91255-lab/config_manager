@@ -24,6 +24,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from typing import Any, cast
 
 import tomlkit
@@ -38,6 +39,7 @@ from ruamel.yaml.nodes import MappingNode, SequenceNode
 from ruamel.yaml.representer import RoundTripRepresenter
 
 from config_manager.core.errors import (
+    MissingInheritedKey,
     ParseError,
     SyntaxParse,
     UnknownPath,
@@ -551,7 +553,7 @@ def set_value(parsed: Parsed, path: str, value: object) -> None:
         case "toml":
             _assign(parsed.document, segments, value, path, toml_item)
         case _:
-            _assign(parsed.document, segments, value, path, _yaml_item)
+            _assign(parsed.document, segments, value, path, partial(_yaml_item, where=path))
 
 
 def _segments(path: str) -> list[str | int]:
@@ -599,7 +601,7 @@ def _assign(
     node[last] = new
 
 
-def _yaml_item(value: object, old: object) -> object:
+def _yaml_item(value: object, old: object, where: str) -> object:
     """yaml 的新值：沒改的部分沿用舊節點，逐行不動（#46、F9）。
 
     介面改清單裡任何一處，送來的都是最外層的**整個**清單，而且是純 dict／list；寫法（一行的
@@ -607,18 +609,24 @@ def _yaml_item(value: object, old: object) -> object:
     `ports: [8301]` 被拆成分行）。所以逐層比：值沒變就放回舊節點本身；變了的清單／對照表建新的
     round-trip 物件、搬舊節點的屬性（一行或分行、註解），裡面再逐項往下比。內容與順序照新值。
     `keep_double` 每一層都套，巢狀的 double 改成整數樣子也帶小數點。以 `<<` 繼承、值沒變的鍵不寫成
-    本地一行，照舊經 `<<` 繼承（#474；單一路徑那一半在 `_assign`）。
+    本地一行，照舊經 `<<` 繼承（#474；單一路徑那一半在 `_assign`）。送回的物件少了只經 `<<` 繼承的鍵
+    → 具名拒絕（#477）。`where` 是這一層的欄位路徑，只用在錯誤訊息。
     """
     if same(value, old):
         return old
     value = keep_double(value, old)
+    if isinstance(value, dict) and isinstance(old, CommentedMap):
+        _refuse_missing_inherited(value, old, where)  # 空物件也查：不然 `<<` 被拿掉（#477）
     # 清成空的不借寫法：空清單寫不成分行，帶著舊註解會寫出不合法的 yaml，照引擎預設寫 `[]`／`{}`。
     if value and isinstance(value, dict) and isinstance(old, CommentedMap):
         # 鍵照原本的順序：介面經 JS 物件送回，`"10"` 這類數字樣子的鍵會被排到前面，不能跟著它排。
         keys = [key for key in old if key in value] + [key for key in value if key not in old]
         merged = _merged_keys(old)
         items = {
-            key: _yaml_item(value[key], old[key]) if key in old else value[key] for key in keys
+            key: _yaml_item(value[key], old[key], _key_path(where, key))
+            if key in old
+            else value[key]
+            for key in keys
         }
         # 以 `<<` 繼承、值沒變的鍵不寫成本地一行，照舊經 `<<` 繼承（#474）
         kept_map = CommentedMap(
@@ -633,8 +641,8 @@ def _yaml_item(value: object, old: object) -> object:
     if value and isinstance(value, list) and isinstance(old, CommentedSeq):
         matched = twins(value, old)
         kept_seq = CommentedSeq(
-            item if twin is None else _yaml_item(item, old[twin])
-            for item, twin in zip(value, matched, strict=True)
+            item if twin is None else _yaml_item(item, old[twin], f"{where}[{index}]")
+            for index, (item, twin) in enumerate(zip(value, matched, strict=True))
         )
         # 清單的註解與原文行列（lc）都以**位置**為索引，調序、增刪後要跟著元素走。memo 讓搬過來
         # 的是一份複本，重排的是複本，舊節點不動。
@@ -655,6 +663,30 @@ def _merged_keys(node: CommentedMap) -> set[object]:
     """以 `<<` 繼承來、不是這個對照表自己寫出的鍵（#474）。"""
     own = {key for key, _ in node.non_merged_items()}
     return {key for key in node if key not in own}
+
+
+def _refuse_missing_inherited(value: dict[Any, Any], old: CommentedMap, where: str) -> None:
+    """送回的物件少了只經 `<<` 繼承的鍵 → 具名拒絕，文件不動（#477）。
+
+    照寫的話少的鍵照舊經 `<<` 繼承、讀回仍在，和送出的不同；要照送出的寫，得切斷這個物件的繼承
+    或改 anchor（連帶改到其他繼承者），分不出要哪一個，不猜（不變式 2）。本來就寫在這個物件裡的
+    鍵少了，照現行刪掉那一行，不在這裡。
+    """
+    merged = _merged_keys(old)
+    missing = "、".join(f"「{key}」" for key in old if key in merged and key not in value)
+    if missing:
+        raise MissingInheritedKey(
+            f"「{where}」送回的物件少了只經 merge（<<）繼承的鍵{missing}，照寫的話讀回還會有；"
+            "要照送出的寫，得切斷這個物件的繼承或改 anchor（會連帶改到其他繼承者），"
+            f"分不出是哪一個，所以沒有改。下一步：送回時帶上{missing}、值照舊；要改值就送新的值"
+            "（寫成這個物件自己的一行），要所有繼承者一起改就改 anchor 那一份"
+        )
+
+
+def _key_path(where: str, key: object) -> str:
+    r"""`where` 底下鍵 `key` 的欄位路徑：鍵內字面的點寫成 `\.`（同 `_segments` 的文法）。"""
+    escaped = str(key).replace(".", "\\.")
+    return f"{where}.{escaped}"
 
 
 # json 的原地替換（F9）：整份 json.dumps 重寫會把沒改的一行陣列拆成一項一行、把空白與跳脫

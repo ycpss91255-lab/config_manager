@@ -1860,3 +1860,96 @@ def test_a_nested_merged_object_sent_back_whole_adds_no_line_for_its_unchanged_i
     assert _merged_written(text, "top", {"der": {"m": 2, "k": 1}}) == text.replace(
         "m: null", "m: 2"
     )
+
+
+# ── #477：送回的物件少了只經 merge 繼承的鍵，具名拒絕、文件不動 ─────────────────────────────────
+# 不變式 2「絕不是仍然顯示成功的靜默跳過」：物件以 `<<: *b` 繼承 anchor 的鍵，送回的物件少了那個鍵，
+# 照寫的話讀回還有它（和送出的不同）；要照送出的寫，得切斷這個物件的繼承或改 anchor（連帶改到其他
+# 繼承者），後端分不出要哪一個，比照「歧義值報錯而非猜測」具名拒絕、文件不動。本來就寫在本地的鍵
+# 少了照現行刪掉。新例外繼承 `UnrepresentableValue`（存草稿照同一條路回 422）：`pytest.raises` 接
+# main 上已有的它，新名字離開 `with` 之後才取。
+
+_NESTED_MERGED = "base: &b\n  k: 1\ntop:\n  der:\n    <<: *b\n    m: null\n"
+
+
+def _refusal(text, path, value):
+    """送出 `value` 被拒絕：回（是不是 #477 的具名例外, 訊息, 之後 dump 的全文）。"""
+    parsed = parse(text, "yaml")
+    with pytest.raises(core_errors.UnrepresentableValue) as refused:
+        set_value(parsed, path, value)
+    named = getattr(core_errors, "MissingInheritedKey", None)
+    return named is not None and isinstance(refused.value, named), str(refused.value), dump(parsed)
+
+
+def _says(message, where, key="k"):
+    """訊息有三要素：物件路徑與鍵名（都帶「」比，免得子字串碰巧出現）、merge、下一步。"""
+    return all(part in message for part in (f"「{where}」", f"「{key}」", "merge", "下一步："))
+
+
+def test_an_object_sent_back_without_its_inherited_key_is_refused_and_left_unchanged():
+    # 第 1 例：整個 `der` 送回、少了只經繼承的 k。
+    named, message, written = _refusal(_MERGED, "der", {"m": None})
+
+    assert (named, _says(message, "der"), written) == (True, True, _MERGED)
+
+
+def test_an_object_sent_back_empty_while_it_inherits_is_refused_and_keeps_its_merge():
+    # 第 2 例：兩個繼承者，`other` 送 `{}`；`other` 底下的 `<<: *b` 也在全文比對裡。
+    named, message, written = _refusal(_MERGED_TWO, "other", {})
+
+    assert (named, _says(message, "other"), written) == (True, True, _MERGED_TWO)
+
+
+def test_a_nested_object_sent_back_without_its_inherited_key_is_refused_and_left_unchanged():
+    # 同一個原因：帶 `<<` 的物件在另一個物件裡、整個外層物件送回；訊息說出完整路徑。
+    named, message, written = _refusal(_NESTED_MERGED, "top", {"der": {"m": None}})
+
+    assert (named, _says(message, "top.der"), written) == (True, True, _NESTED_MERGED)
+
+
+def test_a_list_element_sent_back_without_its_inherited_key_is_refused_and_left_unchanged():
+    # 同一個原因：清單元素帶 `<<`、送回的元素少了 k（頁面送回 GET 的值帶著 k，直接呼叫 API
+    # 才送得出）。
+    named, message, written = _refusal(_MERGED_ITEMS, "items", [{"m": 2}])
+
+    assert (named, _says(message, "items[0]"), written) == (True, True, _MERGED_ITEMS)
+
+
+def test_an_object_merging_several_anchors_sent_back_without_one_of_their_keys_is_refused():
+    # 同一個原因：多來源 `<<: [*a, *c]`，送回的 `der` 少了從 `alt` 繼承的 j。
+    named, message, written = _refusal(_MERGED_TWICE, "der", {"m": None, "k": 1})
+
+    assert (named, _says(message, "der", "j"), written) == (True, True, _MERGED_TWICE)
+
+
+def test_a_local_key_of_a_merged_object_changed_by_path_is_still_written():
+    # 護欄：單一路徑改本地的鍵照常接受，只有那一行變。
+    assert _merged_written(_MERGED, "der.m", 2) == _MERGED.replace("m: null", "m: 2")
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "value"),
+    [
+        pytest.param(_MERGED, "der", {"k": 1, "m": 2}, id="object"),
+        pytest.param(
+            "base: &b\n  k: 1\nitems:\n- <<: *b\n  m: 1\n- m: 2\n",
+            "items",
+            [{"k": 1, "m": 3}, {"m": 2}],
+            id="list",
+        ),
+    ],
+)
+def test_an_object_sent_back_with_its_inherited_keys_is_not_refused(text, path, value):
+    # 護欄（擋「帶 merge 的物件整個送回就一律拒絕」）：繼承的鍵都在、改了一個值，照常接受，記憶體裡
+    # 讀回等於送出。寫出的文字歸 #474，不在這裡比。
+    parsed = parse(text, "yaml")
+    set_value(parsed, path, value)
+
+    assert values(parsed)[path] == value
+
+
+def test_a_missing_local_key_of_a_merged_object_is_still_removed():
+    # 護欄（擋「少了任何鍵都拒絕」）：本來就寫在本地的 x 少了，照現行刪掉那一行。
+    text = "base: &b\n  k: 1\nder:\n  <<: *b\n  m: null\n  x: 1\n"
+
+    assert _merged_written(text, "der", {"m": None, "k": 1}) == text.replace("  x: 1\n", "")
