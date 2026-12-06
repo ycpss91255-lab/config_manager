@@ -240,7 +240,7 @@ def _dump_yaml(document: object, indent: tuple[int, int] | None = None, text: st
     所以照常寫出之後，再把原文重新讀一份、用同一套設定寫出：兩份一字不差，就是文件沒被改過
     （或改了也等於沒改），回原文。不一樣就是有改，照 ruamel 寫出的——改了值之後這些寫法怎麼
     寫回，不在 #400 的範圍；只有沒動過的時間戳照原文寫（#401，見 `_yaml_timestamps`；鍵見
-    `_yaml_timestamp_keys`，#488）。
+    `_yaml_key_spellings`，#488，空值鍵同理，#508）。
     """
     fresh = _parse_yaml(text)
     written = _write_yaml(document, indent, text, fresh)
@@ -258,7 +258,7 @@ def _write_yaml(
     engine.Representer = _SpellingKeepingRepresenter
     engine.representer.nulls = _yaml_nulls(text, document)
     engine.representer.timestamps = _yaml_timestamps(text, document, fresh)
-    engine.representer.key_timestamps = _yaml_timestamp_keys(text, document, fresh)
+    engine.representer.key_spellings = _yaml_key_spellings(text, document, fresh)
     buffer = io.StringIO()
     engine.dump(document, buffer)
     return buffer.getvalue()
@@ -315,6 +315,8 @@ def _yaml_nulls(text: str, document: object) -> frozenset[tuple[int, object]]:
 # ── yaml 時間戳的寫法（#401）：沒動過的照原文寫 ──
 
 _TIMESTAMP_TAG = "tag:yaml.org,2002:timestamp"
+# 照原文寫的鍵的標籤（#488、#508）；tuple 逐一用 `==` 比，和下面比值的標籤同一種比法。
+_KEPT_KEY_TAGS = (_TIMESTAMP_TAG, "tag:yaml.org,2002:null")
 # 帶時刻的時間戳（日期之後接 `T`／`t` 或空白，再接時）：多數檔案沒有，不必再組成一次。
 _YAML_DATETIME = re.compile(r"\d{4}-\d\d?-\d\d?(?:[Tt]|[ \t]+)\d")
 
@@ -345,27 +347,31 @@ def _yaml_timestamps(text: str, document: object, fresh: object) -> dict[tuple[i
     }
 
 
-def _yaml_timestamp_keys(
+def _yaml_key_spellings(
     text: str, document: object, fresh: object
 ) -> dict[tuple[int, object], str]:
-    """沒動過的時間戳**鍵** → 原文的寫法（#488；值那一半見 `_yaml_timestamps`，對法相同，位置用
-    鍵的起始行列）。頁面沒有改鍵名的控制項；新鍵與換成複本的鍵沒有原文位置，照 ruamel 寫。"""
-    stamped = [
-        (container, key) for container, key, _ in _yaml_items(document) if isinstance(key, datetime)
+    """沒動過的時間戳**鍵**與空值**鍵** → 原文的寫法（#488、#508；值那一半見 `_yaml_timestamps`，
+    對法相同，位置用鍵的起始行列）。空值鍵讀進來只剩 None，`~`、`null` 的寫法只在原文。頁面沒有
+    改鍵名的控制項；新鍵與換成複本的鍵沒有原文位置，照 ruamel 寫。"""
+    kept = [
+        (container, key)
+        for container, key, _ in _yaml_items(document)
+        if key is None or isinstance(key, datetime)
     ]
-    if not stamped:
+    if not kept:
         return {}
     written = {
         _at(node): node.value
         for node in _plain_keys(_yaml().compose(text))
-        if node.tag == _TIMESTAMP_TAG
+        if node.tag in _KEPT_KEY_TAGS
     }
     original = {_key_start(container, key): key for container, key, _ in _yaml_items(fresh)}
     return {
         (id(container), key): written[position]
-        for container, key in stamped
+        for container, key in kept
         if (position := _key_start(container, key)) in written
-        and _same_moment(key, original.get(position))
+        and position in original
+        and (original[position] is None if key is None else _same_moment(key, original[position]))
     }
 
 
@@ -466,7 +472,7 @@ class _SpellingKeepingRepresenter(RoundTripRepresenter):
     # (id(容器), 鍵或索引)；_dump_yaml 每次 dump 前設定，那時容器都在 document 裡活著，id 不會撞。
     nulls: frozenset[tuple[int, object]] = frozenset()
     timestamps: Mapping[tuple[int, object], str] = {}  # 同上，值是原文的寫法
-    key_timestamps: Mapping[tuple[int, object], str] = {}  # 同上，鍵是時間戳的那幾項（#488）
+    key_spellings: Mapping[tuple[int, object], str] = {}  # 同上，時間戳鍵、空值鍵（#488、#508）
 
     def represent_mapping(self, tag: Any, mapping: Any, flow_style: Any = None) -> Any:
         node = super().represent_mapping(tag, mapping, flow_style)
@@ -480,7 +486,7 @@ class _SpellingKeepingRepresenter(RoundTripRepresenter):
         if len(pairs) == len(own):
             self._respell(mapping, own, [value for _key, value in pairs])
             for key, (key_node, _value) in zip(own, pairs, strict=True):
-                spelled = self.key_timestamps.get((id(mapping), key))
+                spelled = self.key_spellings.get((id(mapping), key))
                 if spelled is not None:
                     key_node.value = spelled
         return node
