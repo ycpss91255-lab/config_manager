@@ -2740,6 +2740,7 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 | `script/check_file.sh` | T19（單檔檢查的派工規則；hook 模式只提醒、不開 docker，#412） | 已落地 |
 | `script/test.sh` | T19（缺工具不得靜默通過，#72；worktree 的 git 目錄要掛進容器，#103；分段執行與映像的快取，#358） | 已落地 |
 | `script/fetch_tool.sh` | T19（建測試工具映像時下載 GitHub release 上的工具，#452） | 已落地（在建 `docker/Dockerfile.test-tools` 時執行，不由 `test.sh --lint` 執行） |
+| `script/apt_install.sh` | T19（建測試工具映像時裝 apt 套件，#500） | 已落地（在建 `docker/Dockerfile.test-tools` 時執行，不由 `test.sh --lint` 執行） |
 | `script/coverage_gate.sh` | T19（每層門檻各自獨立、指名的只有轉紅的那一層） | 已落地 |
 | `script/coverage_badge.sh` | T19（badge 只由版本與四層的數字決定、沒量完整的數字不畫，#354） | 已落地 |
 | `script/ci_rollup.sh` | T19（該跑卻被跳過不是通過、workflow 有而 needs 沒列的 job 要擋，#358；排在它之後的 job 不算漏列、非 main 的手動觸發失敗，#407） | 已落地（CI 的 `ci-rollup` job 執行，不由 `test.sh` 執行） |
