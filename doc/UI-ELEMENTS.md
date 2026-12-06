@@ -114,6 +114,7 @@ figures/w*.svg   →   HTML 元素   →   測試選取器
 | 產生 schema 按鈕 | 文字「產生 schema」（`data-testid="panel-schema-draft"`） | **僅開發者出現**，且只在這份還沒有 schema 時；經 W6 確認後 `POST /api/configs/{uid}/schema`，成功後就地換成「有 schema」標示、不重畫欄位表（#38） |
 | 有 schema 標示 | `data-testid="panel-schema-<uid>"` | 這份 config 有 schema 時出現在標頭（`GET /api/configs/{uid}` 回 `schema`） |
 | schema 錯誤橫幅 | `data-testid="panel-schema-error"` | schema 讀不出來時出現在標頭下：明說修好之前存不了、附後端的原因（指名檔案）。值照樣顯示（#40） |
+| 同寫法鍵的警告 | `data-testid="panel-key-warnings"` | 來源裡同一個 yaml 對照表有鍵在 API 給的寫法相同時（`GET /api/configs/{uid}` 的 `warnings`）出現在 schema 錯誤橫幅之後：每則一段，指名對照表的路徑、每個鍵的原文寫法與行號、下一步。那個對照表在欄位表只列得出其中一個，改寫它會被拒絕；列本身不另外標示（#507） |
 | 未驗證標示 | `data-testid="panel-unvalidated-<uid>"` | 文字「未驗證」；**僅 `raw`**——唯一不受把關的格式（§3.4） |
 | schema 已產生通知 | `data-testid="schema-drafted-notice"` | 產生成功後出現在標頭下，寫出 schema 的路徑 |
 | 解除納管按鈕 | 文字「解除納管」（`data-testid="panel-unmanage"`） | 在區塊標頭（`raw` 也有）；唯讀時不出現。經 W6 確認（寫明目標檔案保留、歷史仍在）後 `DELETE /api/configs/{uid}`；成功後這份從樹與工作區消失、`promote-done` 寫出目標路徑；後端拒絕（有草稿、寫入失敗）時原因顯示在 `promote-error`（#287） |

@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from config_manager.api.attributes import register_attributes
 from config_manager.api.host_name import register_host_name
-from config_manager.api.checks import checks_for
+from config_manager.api.checks import checks_for, content_warnings, source_warnings
 from config_manager.api.drafts import register_drafts
 from config_manager.api.drift import register_drift
 from config_manager.api.history import (
@@ -460,7 +460,7 @@ def _onboard_config(
         # 帶訊息的 500（伺服器側的錯、非使用者輸入），不裸 500——OnboardLeftBehind 指名殘留與
         # 下一步的可行動訊息要保住，不被 FastAPI 的「Internal Server Error」蓋掉。
         raise HTTPException(status_code=500, detail=str(error)) from error
-    return _as_entry(entry)
+    return {**_as_entry(entry), "warnings": source_warnings(repo, entry)}
 
 
 # ord < 32 是 C0 控制字元（含 io/git 的 \x1e／\x1f 分隔符）；保留可見字元與換行、tab。
@@ -507,6 +507,8 @@ def _config_detail(
     欄位表據此設輸入框；
     `manual_types`（欄位路徑→人工指定的型別，#285）：`types` 裡那幾個欄位已蓋成指定的型別；
     schema 讀不出來→兩者空、`schema_error` 說原因（值照樣回，介面明說存不了）。
+    另回來源內容的 `warnings`（#507：同一個 yaml 對照表裡在 API 給的寫法相同的鍵，`values` 只給得出
+    其中一個；介面在區塊上顯示）。
     """
     config_list = read_config_list(repo)
     entry = require_entry(config_list, uid)
@@ -535,6 +537,7 @@ def _config_detail(
         "target_error": None,
         "target_types": {},
         "target_leaf_types": {},
+        "warnings": [],
     }
     if entry.format == "raw":
         return detail
@@ -542,7 +545,9 @@ def _config_detail(
     detail.update(schema_view(repo, entry))
     manual = cast(dict[str, str], detail["manual_types"])
     try:
-        data = values(parse(read_source_copy(repo, entry.source), entry.format))
+        parsed = parse(read_source_copy(repo, entry.source), entry.format)
+        data = values(parsed)
+        detail["warnings"] = content_warnings(parsed)
         inferred = infer_types(data)
         # 人工指定優先於推斷（#285）；指定過、但這份內容已經沒有的欄位不憑空多出一列。
         detail["types"] = {**inferred, **{p: t for p, t in manual.items() if p in inferred}}

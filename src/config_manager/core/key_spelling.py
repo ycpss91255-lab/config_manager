@@ -2,8 +2,8 @@
 
 `GET /api/configs/{uid}` 把值樹寫成 JSON，而 JSON 的鍵只能是字串：日期鍵 `2001-12-14` 與字串鍵
 `'2001-12-14'`（整數 `1` 與 `'1'`、布林 `true` 與 `'true'` 同理）寫成同一個鍵，API 與欄位表只給
-得出其中一個。這裡把它們找出來：會改寫那個對照表的寫入具名拒絕、文件不動
-（`refuse_same_spelled`，不變式 2）。
+得出其中一個。這裡把它們找出來：GET 與納管附一則具名警告（`same_spelled_warnings`），會改寫那個
+對照表的寫入具名拒絕、文件不動（`refuse_same_spelled`，不變式 2）。
 
 `core/parse` 的 `set_value` 改 yaml 之前呼叫；`core/parse.py` 貼近 pylint 的 1000 行上限，所以
 獨立成一個模組。
@@ -22,6 +22,7 @@ from ruamel.yaml.comments import CommentedMap, CommentedSeq, TaggedScalar, merge
 from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
 from config_manager.core.errors import SameSpelledKeys
+from config_manager.core.problem import WARNING, Problem
 from config_manager.core.value_match import api_spelling, matched_key, same
 
 # GET 的值怎麼寫成 JSON：和 `core/value_match` 的 `_API_JSON` 同一個序列化器
@@ -95,6 +96,33 @@ def _alike_under(root: object, where: str) -> Iterator[_Alike]:
         else:
             children = [(_index_path(path, index), item) for index, item in enumerate(node)]
         stack.extend(reversed(children))
+
+
+def same_spelled_warnings(document: object, text: str) -> list[Problem]:
+    """文件裡每一組同寫法的鍵一則警告：指名對照表的路徑、每個鍵的原文寫法與行號、下一步。
+
+    `document` 是 `parse` 出來的文件、`text` 是它的原文；不是 yaml 的文件沒有 `CommentedMap`，
+    回空的。
+    """
+    found = list(_alike_under(document, ""))
+    if not found:
+        return []
+    spelled_at = _key_texts(text)
+    problems: list[Problem] = []
+    for where, mapping, keys in found:
+        listed = _listed(mapping, keys, spelled_at)
+        tail = "改這幾個鍵的寫入會被拒絕" if not where else "改寫這個對照表的寫入會被拒絕"
+        problems.append(
+            Problem(
+                listed[0][0],
+                f"{_described(where, keys, listed)}。API 與欄位表只給得出其中一個，{tail}",
+                _NEXT_STEP,
+                severity=WARNING,
+                lines=tuple(line for line, _ in listed if line is not None),
+                path=where or None,
+            )
+        )
+    return problems
 
 
 def refuse_same_spelled(

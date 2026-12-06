@@ -2,7 +2,8 @@
 
 儲存草稿、進版、偏離處置都要同一組檢查：第 2 層的 schema（#39）與第 3 層的規則（#41）。集中
 在這裡讀，三個呼叫端就不會各讀各的、漏掉其中一層。另有這份在頁面上有沒有欄位表（`has_table`，
-#465）：先納入擋不擋、被擋時的下一步怎麼說，依它而定。
+#465）：先納入擋不擋、被擋時的下一步怎麼說，依它而定。還有來源內容的警告（`content_warnings`，
+#507）：GET 與納管都附上。
 """
 
 from __future__ import annotations
@@ -10,11 +11,13 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
+from config_manager.api.shapes import as_problem
 from config_manager.core.drafts import Checks
-from config_manager.core.errors import SyntaxParse
+from config_manager.core.errors import ParseError, SyntaxParse
+from config_manager.core.key_spelling import same_spelled_warnings
 from config_manager.core.models import FileEntry
 from config_manager.core.lintrc import rules_for
-from config_manager.core.parse import parse, values
+from config_manager.core.parse import Parsed, parse, values
 from config_manager.io.lintrc import read_lintrc
 from config_manager.io.parsers import read_source
 from config_manager.io.rules import read_rules
@@ -65,6 +68,23 @@ def source_has_table(repo: str, entry: FileEntry) -> bool:
     except (OSError, UnicodeDecodeError):
         return True
     return has_table(text, entry.format)
+
+
+def content_warnings(parsed: Parsed) -> list[dict[str, object]]:
+    """這份內容的警告（`as_problem` 的形狀）：同一個 yaml 對照表裡在 API 給的寫法相同的鍵（#507）。
+    GET 的值樹只給得出其中一個，改寫那個對照表的寫入會被拒絕；先讓人看到。"""
+    found = same_spelled_warnings(parsed.document, parsed.yaml_text)
+    return [as_problem(problem) for problem in found]
+
+
+def source_warnings(repo: str, entry: FileEntry) -> list[dict[str, object]]:
+    """`entry` 那份來源複本此刻的 `content_warnings`。讀不到或解析不了回空的：呼叫端（納管）已經
+    成功，之後讀單筆內容時會照常說讀不了。"""
+    try:
+        parsed = parse(read_source(repo, entry.source, entry.format), entry.format)
+    except (OSError, UnicodeDecodeError, ParseError, RecursionError):
+        return []
+    return content_warnings(parsed)
 
 
 def overrides_in(body: str) -> list[dict[str, str]]:
