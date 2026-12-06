@@ -202,11 +202,18 @@ def _key_position(mapping: CommentedMap, key: object) -> tuple[tuple[int, int] |
         found = None
     if found is not None:
         return (found[0], found[1]), False
-    for _, source in getattr(mapping, merge_attrib, []):
+    for source in _merge_sources(mapping):
         position, _ = _key_position(source, key)
         if position is not None:
             return position, True
     return None, False
+
+
+def _merge_sources(mapping: CommentedMap) -> list[CommentedMap]:
+    """`<<` 併進來的那幾個對照表。ruamel 0.17 存成（位置, 對照表），CI 的 0.19.1 直接存對照表
+    （#507 FULL 那一輪量到：當成配對解包會丟 ValueError），兩種都認。"""
+    sources = getattr(mapping, merge_attrib, [])
+    return [item[1] if isinstance(item, tuple) else item for item in sources]
 
 
 def _key_texts(text: str) -> dict[tuple[int, int], str]:
