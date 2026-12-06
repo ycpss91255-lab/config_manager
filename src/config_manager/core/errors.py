@@ -284,6 +284,15 @@ class MissingInheritedKey(UnrepresentableValue):
     """
 
 
+class SameSpelledKeys(UnrepresentableValue):
+    """yaml 同一個對照表裡有兩個以上的鍵在 API 給的寫法相同，送來的改動會改寫它（#507）。
+
+    `GET /api/configs/{uid}` 的 JSON 只給得出其中一個：照寫可能改到看不到的那一個，或在整個物件、
+    整份清單送回時悄悄丟掉它（不變式 2）。具名拒絕、文件不動；是 `UnrepresentableValue` 的一種：
+    存草稿照同一條路回 422、指名那筆改動。
+    """
+
+
 class DraftError(Exception):
     """T18 草稿層的錯誤基底（#18）。與 ParseError／ConfigListError 分族：講的是編輯階段裡的
     草稿操作，處置是改草稿內容或指對 uid，不是改檔案或清單檔。"""

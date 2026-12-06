@@ -45,6 +45,7 @@ from config_manager.core.errors import (
     UnsupportedFormat,
 )
 from config_manager.core.ini_edit import ini_line_with, ini_rendered
+from config_manager.core.key_spelling import refuse_same_spelled
 from config_manager.core.toml_edit import toml_item
 from config_manager.core.value_match import keep_double, keyed_like, matched_key, same, twins
 from config_manager.core.yaml_copy import detached
@@ -602,7 +603,8 @@ def set_value(parsed: Parsed, path: str, value: object) -> None:
     `core/toml_edit` 建：沒改的沿用舊項，改過的陣列、行內表格只動改過的格與值，#480）。json
     原地替換那個值的原文，其餘逐位元組不動（F9）；
     ini 原地文字替換（configobj 寫回會毀格式，#217）——#17 的 D2。
-    改 double 一定寫出小數點：Python float 序列化本就帶 `.0`（ADR-00000013）。
+    改 double 一定寫出小數點：Python float 序列化本就帶 `.0`（ADR-00000013）。yaml 改寫到同寫法的鍵
+    （GET 只給得出其中一個）具名拒絕（`refuse_same_spelled`，#507）。
     """
     if parsed.fmt == "raw":
         raise UnsupportedFormat(
@@ -618,6 +620,7 @@ def set_value(parsed: Parsed, path: str, value: object) -> None:
         case "toml":
             _assign(parsed.document, segments, value, path, lambda new, old, _: toml_item(new, old))
         case _:
+            refuse_same_spelled(parsed.document, segments, value, parsed.yaml_text)
             _assign(
                 parsed.document,
                 segments,
