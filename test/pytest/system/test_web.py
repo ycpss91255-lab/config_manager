@@ -1868,6 +1868,7 @@ def _promote_and_press_again(open_page, repo):
     assert page.inner_text(button) == "進版中…"
     page.evaluate("document.querySelector(\"[data-testid='promote-all']\").click()")  # 再按一下
     page.wait_for_timeout(200)
+    wait_until_held(page, held)  # 數之前等到扣住（#499）；上面的固定等待留給誤送的第二次
     assert len(held) == 1  # 沒有送出第二次
 
     release()
@@ -1938,6 +1939,7 @@ def _enter_and_press_enter_again(open_page):
     # 等的時候在欄位裡再按一次 Enter：表單會再送出一次，但不會多打一發請求。
     page.press("[data-testid='identity-name']", "Enter")
     page.wait_for_timeout(200)
+    wait_until_held(page, held)  # 數之前等到扣住（#499）；上面的固定等待留給誤送的第二次
     assert len(held) == 1
     release()
     page.wait_for_selector("[data-testid='config-tree']", state="visible")
@@ -1967,6 +1969,7 @@ def _discard_and_trigger_again(open_page, repo):
     page.wait_for_timeout(200)
 
     assert page.is_hidden("[data-testid='confirm-dialog']")
+    wait_until_held(page, held)  # 數之前等到扣住（#499）；上面的固定等待留給誤送的第二次
     assert len(held) == 1
     release()
     page.wait_for_function("document.querySelector(\"[data-testid='discard-all']\").disabled")
@@ -5443,6 +5446,7 @@ def _write_out_and_press_again(open_page, repo):
     assert page.inner_text(_APPLY) == "寫出中…"
     page.evaluate("selector => document.querySelector(selector).click()", _APPLY)
     page.wait_for_timeout(200)
+    wait_until_held(page, held)  # 數之前等到扣住（#499）；上面的固定等待留給誤送的第二次
     assert len(held) == 1
 
     release()
@@ -11232,6 +11236,7 @@ def _promote_with_no_answer(open_page, repo, late=0.0):
 
     page.click(button)
     page.wait_for_selector(f"{button}[aria-busy='true']")
+    wait_until_held(page, held)  # 快轉之前等到扣住（#499）；下面的固定等待留給頁面對快轉作出反應
     page.clock.run_for(20_000)
     page.wait_for_timeout(300)
 
