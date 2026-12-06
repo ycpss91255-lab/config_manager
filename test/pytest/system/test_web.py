@@ -1783,10 +1783,10 @@ def test_removing_a_root_lists_the_affected_configs_in_the_same_dialog(open_page
 # 不會送出第二次。這裡把請求扣住不放，看那段期間的畫面。
 
 
-def _hold(page, pattern, method="POST"):
+def _hold(page, pattern, method="POST", late=0.0):
     """把符合的請求扣住不回；回 (被扣住的清單, 放行函式)。其他方法照常放行。
 
-    放行之前先等到真的扣住（`take_held`）。
+    放行之前先等到真的扣住（`take_held`）。`late` 見 `_note_held`。
     """
     held = []
 
@@ -1794,7 +1794,7 @@ def _hold(page, pattern, method="POST"):
         if route.request.method != method:
             route.continue_()
         elif hold_back(route):
-            held.append(route)
+            _note_held(held, route, late)
 
     page.route(pattern, handler)
 
@@ -1810,7 +1810,53 @@ def _busy(page, selector) -> bool:
     return page.get_attribute(selector, "aria-busy") == "true"
 
 
-def test_promote_shows_it_is_running_and_cannot_be_sent_twice(open_page, repo):
+# ── 請求晚到（#499）──────────────────────────────────────────────────────────
+# 頁面先標進行中、再送請求：看到「…中」時，請求不一定已經到攔截器手上。晚到的版本把那個請求延後
+# _LATE_MS 毫秒（真實時間），比「從按下到數」長、比等到扣住的上限短（held_routes._HOLD_LIMIT，
+# 5 秒）。
+
+_LATE_MS = 2_500
+# 方法與網址結尾都相符的請求，先等 late.ms 毫秒才交給原本的 fetch；其餘照常。apiFetch 每次呼叫時才取
+# 全域的 fetch（同 `_track_requests`），所以開頁前包住就攔得到。
+_LATE_FETCH = """late => {
+  const fetch_ = window.fetch;
+  window.fetch = (url, init = {}) => {
+    if ((init.method || "GET") !== late.method || !String(url).endsWith(late.path)) {
+      return fetch_(url, init);
+    }
+    const wait = new Promise((resolve) => { setTimeout(resolve, late.ms); });
+    return wait.then(() => fetch_(url, init));
+  };
+}"""
+
+
+def _sent_late(open_page, method: str, path: str):
+    """開頁前包住頁面 fetch 的 `open_page`：方法是 `method`、網址以 `path` 結尾的請求，在頁面裡延後
+    `_LATE_MS` 毫秒才送出。用頁面自己的 `setTimeout`，所以只給沒有裝假時鐘的規格用。"""
+    late = json.dumps({"method": method, "path": path, "ms": _LATE_MS})
+    script = f"({_LATE_FETCH})({late});"
+    return functools.partial(open_page, prepare=lambda page: page.add_init_script(script))
+
+
+def _note_held(held: list, route, late: float) -> None:
+    """把扣住的請求記進清單；`late` 秒不是 0 時，真實時間晚那麼久才記（請求晚到的版本，#499）。
+
+    給頁面時鐘被停住的規格用：頁面的計時器只有快轉推得動，在頁面裡延後會被快轉一起推過去。
+    計時器另起一條執行緒，只做 `list.append`、不呼叫 Playwright，所以不受頁面的假時鐘控制，
+    也不會卡住規格本身。
+
+    限制：和 `release()` 同時用時，記進來的那一刻若落在 `take_held` 複製清單與清空之間，
+    那一個會被清掉、不放行；用到 `late` 的規格不呼叫 `release()`。
+    """
+    if not late:
+        held.append(route)
+        return
+    timer = threading.Timer(late, held.append, (route,))
+    timer.daemon = True
+    timer.start()
+
+
+def _promote_and_press_again(open_page, repo):
     _listing_many(repo, {"a": "count: 3\n"})
     page = _enter_identity(open_page())
     _save_draft_for(page, _PARAM_UID, "count", "4")
@@ -1831,6 +1877,14 @@ def test_promote_shows_it_is_running_and_cannot_be_sent_twice(open_page, repo):
     page.wait_for_selector(f"{button}:not([aria-busy='true'])")
     assert page.inner_text(button) == "進版 (0)"
     assert not _busy(page, button)
+
+
+def test_promote_shows_it_is_running_and_cannot_be_sent_twice(open_page, repo):
+    _promote_and_press_again(open_page, repo)
+
+
+def test_promote_cannot_be_sent_twice_even_when_the_request_arrives_late(open_page, repo):
+    _promote_and_press_again(_sent_late(open_page, "POST", "/api/promote"), repo)
 
 
 def test_saving_a_draft_shows_it_is_running(open_page, repo):
@@ -1872,7 +1926,7 @@ def test_a_confirmed_action_is_busy_only_after_the_confirmation(open_page, repo)
     assert page.inner_text(button) == "捨棄變更"
 
 
-def test_entering_the_identity_shows_it_is_running(open_page):
+def _enter_and_press_enter_again(open_page):
     page = open_page()
     page.wait_for_selector("[data-testid='identity-form']", state="visible")
     held, release = _hold(page, "**/api/session")
@@ -1889,7 +1943,17 @@ def test_entering_the_identity_shows_it_is_running(open_page):
     page.wait_for_selector("[data-testid='config-tree']", state="visible")
 
 
-def test_a_running_action_does_not_reopen_its_confirmation(open_page, repo):
+def test_entering_the_identity_shows_it_is_running(open_page):
+    _enter_and_press_enter_again(open_page)
+
+
+def test_entering_the_identity_shows_it_is_running_even_when_the_request_arrives_late(
+    open_page,
+):
+    _enter_and_press_enter_again(_sent_late(open_page, "POST", "/api/session"))
+
+
+def _discard_and_trigger_again(open_page, repo):
     # 捨棄中又被觸發一次：不再跳一次確認對話框、也不多送一發。
     _listing_many(repo, {"a": "count: 3\n"})
     page = _enter_identity(open_page())
@@ -1906,6 +1970,16 @@ def test_a_running_action_does_not_reopen_its_confirmation(open_page, repo):
     assert len(held) == 1
     release()
     page.wait_for_function("document.querySelector(\"[data-testid='discard-all']\").disabled")
+
+
+def test_a_running_action_does_not_reopen_its_confirmation(open_page, repo):
+    _discard_and_trigger_again(open_page, repo)
+
+
+def test_a_running_action_does_not_reopen_its_confirmation_even_when_the_request_arrives_late(
+    open_page, repo
+):
+    _discard_and_trigger_again(_sent_late(open_page, "DELETE", "/api/drafts"), repo)
 
 
 def test_checking_for_differences_marks_the_button_busy(open_page, listing):
@@ -5359,7 +5433,7 @@ def test_a_refused_write_out_shows_the_backend_reason(open_page, repo):
     assert page.is_hidden("[data-testid='promote-done']")
 
 
-def test_writing_out_shows_it_is_running_and_cannot_be_sent_twice(open_page, repo):
+def _write_out_and_press_again(open_page, repo):
     _missing(repo)
     page = _open_missing(open_page)
     held, release = _hold(page, "**/apply")
@@ -5373,6 +5447,14 @@ def test_writing_out_shows_it_is_running_and_cannot_be_sent_twice(open_page, rep
 
     release()
     page.wait_for_selector("[data-testid='promote-done']:not([hidden])")
+
+
+def test_writing_out_shows_it_is_running_and_cannot_be_sent_twice(open_page, repo):
+    _write_out_and_press_again(open_page, repo)
+
+
+def test_writing_out_cannot_be_sent_twice_even_when_the_request_arrives_late(open_page, repo):
+    _write_out_and_press_again(_sent_late(open_page, "POST", "/apply"), repo)
 
 
 def test_an_unreachable_backend_while_writing_out_names_the_action(open_page, repo):
@@ -11139,13 +11221,13 @@ def test_a_late_answer_to_a_timed_out_rescan_does_not_overwrite_the_next_one(ope
     assert (meanwhile, "全部一致" in page.inner_text(_SCAN)) == ((True, True), True)
 
 
-def test_a_promote_with_no_answer_is_not_cut_off_by_the_read_deadline(open_page, repo):
+def _promote_with_no_answer(open_page, repo, late=0.0):
     # 寫入不套讀取期限：進版送出後 20 秒沒有回應，仍是進行中、「退出」仍停用（F3 照舊）。
     _listing_many(repo, {"a": "count: 3\n"})
     page = _enter_identity(_with_clock(open_page)())
     _save_draft_for(page, _PARAM_UID, "count", "4")
     _freeze(page)
-    held, _release = _hold(page, "**/api/promote")
+    held, _release = _hold(page, "**/api/promote", late=late)
     button = "[data-testid='promote-all']"
 
     page.click(button)
@@ -11154,6 +11236,17 @@ def test_a_promote_with_no_answer_is_not_cut_off_by_the_read_deadline(open_page,
     page.wait_for_timeout(300)
 
     assert (len(held), _busy(page, button), page.is_disabled(_EXIT)) == (1, True, True)
+
+
+def test_a_promote_with_no_answer_is_not_cut_off_by_the_read_deadline(open_page, repo):
+    _promote_with_no_answer(open_page, repo)
+
+
+def test_a_promote_with_no_answer_is_not_cut_off_even_when_the_request_arrives_late(
+    open_page, repo
+):
+    # 頁面的時鐘停住了，所以不在頁面延後，改由規格這邊晚 _LATE_MS 毫秒才記進扣住的清單。
+    _promote_with_no_answer(open_page, repo, late=_LATE_MS / 1000)
 
 
 def _startup_held(open_page, **options):
