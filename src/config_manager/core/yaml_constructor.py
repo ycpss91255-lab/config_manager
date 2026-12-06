@@ -9,7 +9,8 @@ spike 量到 9 個字樣）。這裡在建構每個節點時接住這兩種，�
 讀值照 YAML 1.2（`yaml12_values`，#473）：需求檔 §6.3「明確指定 YAML 1.2」。1.2 的 core schema
 沒有 value、merge 兩種型別，值位置的裸 `=`、`<<` 是字串，`!!str` 明寫成字串；ruamel 的 rt 模式
 卻照 1.1 把它們讀成 `TaggedScalar`，轉不了 JSON、推斷成 unknown。`core/parse.values()` 經這裡
-換成字串，round-trip 文件不動。
+換成字串，round-trip 文件不動。鍵也照這樣換：`!!str 5` 這種鍵留著 `TaggedScalar` 的話，GET
+整份序列化不了（#508）。
 
 獨立成一支模組，是因為 `core/parse.py` 已經貼近 pylint 的 1000 行上限。
 """
@@ -62,9 +63,9 @@ def yaml12_values(document: object, text: str) -> object:
     """`document` 照 YAML 1.2 讀的值：值位置的裸 `=`、裸 `<<` 與 `!!str` 標的純量換成字串（#473）。
 
     回複本、不就地改：round-trip 文件留給寫回，就地換掉的話，之後同一份再寫出就不是原本的寫法。
-    只重建往下有換到值的容器（成為一般的 dict、list，順序與 merge 併進來的鍵照 `items()`），
-    其餘沿用原物件；沒有要換的就回 `document` 本身。鍵不換；其他標籤（自訂標籤、明寫的
-    `!!value`）照原樣。
+    只重建往下有換到鍵或值的容器（成為一般的 dict、list，順序與 merge 併進來的鍵照 `items()`），
+    其餘沿用原物件；沒有要換的就回 `document` 本身。帶標籤的鍵照同一套換（#508）；其他標籤
+    （自訂標籤、明寫的 `!!value`）照原樣。
     """
     if not any(mark in text for mark in _YAML12_MARKS):
         return document
@@ -89,10 +90,13 @@ def _rebuilt(
     node: dict[Any, Any] | list[Any], done: dict[int, object], busy: set[int]
 ) -> object:
     if isinstance(node, dict):
-        pairs = [(key, old, _read(old, done, busy)) for key, old in node.items()]
-        if all(new is old for _key, old, new in pairs):
+        pairs = [
+            (key, _read(key, done, busy), old, _read(old, done, busy))
+            for key, old in node.items()
+        ]
+        if all(read is key and new is old for key, read, old, new in pairs):
             return node
-        return {key: new for key, _old, new in pairs}
+        return {read: new for _key, read, _old, new in pairs}
     items = [(old, _read(old, done, busy)) for old in node]
     if all(new is old for old, new in items):
         return node

@@ -6,28 +6,22 @@
 對照表的寫入具名拒絕、文件不動（`refuse_same_spelled`，不變式 2）。
 
 `core/parse` 的 `set_value` 改 yaml 之前呼叫；`core/parse.py` 貼近 pylint 的 1000 行上限，所以
-獨立成一個模組。
+獨立成一個模組。鍵在 GET 的寫法（`key_spelling`）放在 `core/value_match`：改值時對舊鍵的
+`matched_key` 也用它，放在這裡會循環 import（#508）。
 """
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
 from typing import Any
 
-from pydantic import TypeAdapter
-from pydantic_core import PydanticSerializationError
 from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedMap, CommentedSeq, TaggedScalar, merge_attrib
+from ruamel.yaml.comments import CommentedMap, CommentedSeq, merge_attrib
 from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
 from config_manager.core.errors import SameSpelledKeys
 from config_manager.core.problem import WARNING, Problem
-from config_manager.core.value_match import api_spelling, matched_key, same
-
-# GET 的值怎麼寫成 JSON：和 `core/value_match` 的 `_API_JSON` 同一個序列化器
-# （`TypeAdapter(object)`，FastAPI 照執行時的型別寫出），算出來的鍵才和頁面拿到的相同。
-_API_JSON: TypeAdapter[object] = TypeAdapter(object)
+from config_manager.core.value_match import key_spelling, matched_key, same
 
 _TOP = "最上層"
 _NEXT_STEP = (
@@ -36,25 +30,6 @@ _NEXT_STEP = (
 
 # 一組寫法相同的鍵：（對照表的欄位路徑, 對照表, 那幾個鍵）
 _Alike = tuple[str, CommentedMap, list[Any]]
-
-
-def key_spelling(key: object) -> str | None:
-    """`key` 在 `GET /api/configs/{uid}` 的 JSON 裡寫成的字串；算不出來回 None。
-
-    字串鍵就是它自己。帶標籤的鍵（`!!str 5`）GET 序列化不了（整份回 500），照 YAML 1.2 的讀法算
-    （`api_spelling`，得 `5`）：#508 讓 GET 給得出它之後，它和 `5`、`'5'` 就是這裡說的情況，不必回頭
-    改。其他（日期、時間戳、數字、布林、`~`）交給 GET 同一個序列化器直接寫成 JSON 文字、再讀回那個
-    鍵；序列化不了的（複合鍵這類）回 None，不算進任何一組。
-    """
-    if isinstance(key, str):
-        return key
-    if isinstance(key, TaggedScalar):
-        return api_spelling(key)
-    try:
-        written = _API_JSON.dump_json({key: None})
-    except (PydanticSerializationError, TypeError, ValueError):
-        return None
-    return next((spelled for spelled in json.loads(written) if isinstance(spelled, str)), None)
 
 
 def _alike_groups(mapping: CommentedMap) -> list[list[Any]]:

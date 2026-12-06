@@ -7982,7 +7982,7 @@ def test_keys_alike_only_across_two_maps_are_not_warned_or_refused(api, sources_
 
 def test_an_edit_through_a_map_with_a_tagged_key_is_saved_and_promoted(api, sources_root):
     # 護欄：路徑經過有帶標籤鍵的對照表，存草稿、進版都成功，不是 500——擋「偵測時把每個鍵交給 GET
-    # 的序列化器、序列化不了就丟錯」的修法。不讀 GET（main 上這份 GET 回 500，#508 才修）。
+    # 的序列化器、序列化不了就丟錯」的修法。不讀 GET：#507 當時這份 GET 回 500，GET 由 #508 那段量。
     _clear_drafts(api)
     entry = _onboard(api, sources_root, "tagged_key.yaml", b"m:\n  !!str 5: a\n  n: 1\n")
 
@@ -8048,3 +8048,79 @@ def test_other_spellings_of_keys_alike_are_warned_and_refused(api, sources_root,
         _names_the_keys(_said(detail), where, quoted, lines),
         _source_copy(repo, entry),
     ) == (where, lines, True, _UNPROCESSABLE, _NAMED, content)
+
+
+# ── T9：YAML 物件的鍵不是字串，照 GET 給的寫法改值、進版；型別的路徑和 values 同一種寫法（#508）──
+# GET 把整數、浮點、布林、`~` 鍵寫成 JSON 的字串鍵，帶標籤的鍵（`!!str 5`）照 YAML 1.2 是字串
+# `5`。照欄位表改一格的送法（路徑照 GET 給的寫法）存草稿、進版，讀目標檔（含結尾換行）。GET 用
+# `_detail_or_status`、存草稿不用 `pytest.raises`：修之前是 500、422，紅在斷言。
+
+_OK = 200
+
+
+def _promoted_or_refused(api, uid, edits):
+    """存草稿，存成就進版；回存草稿的狀態碼（存不成就不進版）。"""
+    code, _ = _saved_or_refused(api, uid, edits)
+    if code == _OK:
+        _post(api, "/api/promote", {})
+    return code
+
+
+def test_a_tagged_key_is_given_by_get_and_a_value_under_it_is_promoted(api, sources_root):
+    # 驗收（帶標籤的鍵）：GET 回 200、`m` 有 `5` 這個鍵；用路徑 `m.5` 改值、進版，標籤照原文。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "tagged_key_get.yaml", b"m:\n  !!str 5: a\n  n: 1\n")
+
+    read = _picked(_detail_or_status(api, f"/api/configs/{entry['uid']}"), "values.m")
+    code = _promoted_or_refused(api, entry["uid"], {"m.5": "c"})
+    _clear_drafts(api)
+
+    assert (read, code, pathlib.Path(entry["target"]).read_bytes()) == (
+        ({"5": "a", "n": 1},), _OK, b"m:\n  !!str 5: c\n  n: 1\n"
+    )
+
+
+def test_a_bool_key_is_spelled_the_same_in_values_and_in_every_type_map(api, sources_root):
+    # 驗收（布林鍵）：`values` 的鍵是 `true`，`types`、`leaf_types`、`target_types` 的路徑也是
+    # `m.true`、不是 `m.True`——欄位表才對得到那一列的型別。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "bool_key.yaml", b"m:\n  true: a\n  n: 1\n")
+
+    detail = _get(api, f"/api/configs/{entry['uid']}")
+
+    maps = [detail["types"], detail["leaf_types"], detail["target_types"]]
+    assert (
+        "true" in detail["values"]["m"],
+        [("m.true" in found, "m.True" in found) for found in maps],
+    ) == (True, [(True, False)] * 3)
+
+
+def test_promoting_a_value_under_an_int_key_by_its_path_writes_it_in_the_target(
+    api, sources_root
+):
+    # 驗收（第 1 例經 API）：送 `{"m.1": "c"}` 存草稿、進版，目標檔只改那個值，鍵照原文。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "int_key.yaml", b"m:\n  1: a\n  n: 1\n")
+
+    code = _promoted_or_refused(api, entry["uid"], {"m.1": "c"})
+    _clear_drafts(api)
+
+    assert (code, pathlib.Path(entry["target"]).read_bytes()) == (_OK, b"m:\n  1: c\n  n: 1\n")
+
+
+def test_a_tagged_key_alike_a_quoted_one_comes_with_the_named_warning_and_is_refused(
+    api, sources_root, repo
+):
+    # 本文限定（和 #507 的分界）：`!!str 5` 照 YAML 1.2 是字串 `5`，和 `'5'` 在 GET 的寫法相同。
+    # GET 給得出之後（修之前 500）附 #507 的具名警告；改寫這個對照表的存草稿具名拒絕，來源複本
+    # 不變。
+    content = b"m:\n  !!str 5: a\n  '5': b\n  n: 1\n"
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "tagged_key_alike.yaml", content)
+
+    detail = _detail_or_status(api, f"/api/configs/{entry['uid']}")
+    code, _ = _saved_or_refused(api, entry["uid"], {"m.n": 2})
+    _clear_drafts(api)
+
+    warned = detail if isinstance(detail, int) else _first_warning(detail).get("path")
+    assert (warned, code, _source_copy(repo, entry)) == ("m", _UNPROCESSABLE, content)

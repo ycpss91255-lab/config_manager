@@ -12433,3 +12433,23 @@ def test_the_panel_shows_the_named_warning_for_keys_spelled_alike(open_page, rep
     shown = " ".join(page.locator(_KEY_WARNINGS).all_inner_texts())
     named = ("「m」" in shown, "'2001-12-14'" in shown, "第 2 行" in shown, "第 3 行" in shown)
     assert (named, page.locator(_row("other")).count()) == ((True, True, True, True), 1), shown
+
+
+# ── T11：布林鍵那一列照值顯示型別，改值存草稿成功（#508）──────────────────────────────────────
+# 列的路徑來自 `values` 的鍵（`m.true`），型別查 `types` 的同一個路徑。先收那一列的型別與這次存草稿
+# 的回應狀態，再一起斷言；不等「存好」的元素：修之前型別是 unknown、存草稿回 422，紅在斷言、不是
+# 逾時。
+
+
+def test_a_bool_key_row_shows_the_type_of_its_value_and_its_edit_is_saved(open_page, repo):
+    _listing_with(repo, "m:\n  true: a\n  n: 1\n")
+    page = _open_panel(open_page())
+
+    kind = page.inner_text(f"{_row('m.true')} [data-testid='param-type']")
+    page.fill(_param_value("m.true"), "c")
+    with page.expect_response(
+        lambda response: response.request.method == "POST" and response.url.endswith("/api/drafts")
+    ) as answer:
+        _save(page)
+
+    assert (kind, answer.value.status) == ("string", 200)

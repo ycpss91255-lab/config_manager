@@ -27,6 +27,8 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from config_manager.core.value_match import key_spelling
+
 _UNKNOWN = "unknown"
 
 
@@ -52,7 +54,8 @@ def _walk(value: object, path: str, out: dict[str, str]) -> None:
 
     if isinstance(value, Mapping):
         for key, item in value.items():
-            escaped = _escape_key(str(key))
+            # 鍵照 GET 給的寫法（布林是 `true` 不是 `True`），欄位表才對得到這一列（#508）
+            escaped = _escape_key(key_spelling(key) or str(key))
             child = f"{path}.{escaped}" if path else escaped
             _walk(item, child, out)
         return
