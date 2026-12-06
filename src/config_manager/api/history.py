@@ -21,6 +21,7 @@ from config_manager.core.errors import SyntaxParse
 from config_manager.core.inference import infer_types
 from config_manager.core.models import ConfigList, FileEntry
 from config_manager.core.parse import parse, values
+from config_manager.core.value_match import key_spelling
 from config_manager.io.allowed_roots import root_prefixes
 from config_manager.io.git import KINDS, Change, history, show
 from config_manager.io.parsers import read_source as read_source_copy
@@ -177,7 +178,8 @@ def leaf_types(data: object) -> dict[str, str]:
             out[path] = infer_types({"v": value})["v"]
         if isinstance(value, dict):
             for key, item in value.items():
-                escaped = str(key).replace(".", "\\.")
+                # 鍵照 GET 給的寫法，和 `infer_types` 的路徑相同（#508）
+                escaped = (key_spelling(key) or str(key)).replace(".", "\\.")
                 walk(item, f"{path}.{escaped}" if path else escaped)
         elif isinstance(value, list):
             for index, item in enumerate(value):
