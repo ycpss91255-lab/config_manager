@@ -218,19 +218,24 @@ def _merge_sources(mapping: CommentedMap) -> list[CommentedMap]:
 
 def _key_texts(text: str) -> dict[tuple[int, int], str]:
     """原文裡每個純量鍵的（行, 列）→ 原文那一段（加引號的連引號）；位置和 `lc.key` 同一種寫法。"""
-    stack: list[Any] = [YAML(typ="rt").compose(text)]
-    seen: set[int] = set()
     found: dict[tuple[int, int], str] = {}
-    while stack:
-        node = stack.pop()
-        if id(node) in seen or not isinstance(node, (MappingNode, SequenceNode)):
-            continue
-        seen.add(id(node))
-        mapping = isinstance(node, MappingNode)
-        pairs = node.value if mapping else [(None, item) for item in node.value]
-        for key, item in pairs:
-            stack.append(item)
-            if isinstance(key, ScalarNode):
-                start, end = key.start_mark, key.end_mark
-                found[(start.line, start.column)] = text[start.index : end.index]
+    for key in _key_nodes(YAML(typ="rt").compose(text)):
+        start, end = key.start_mark, key.end_mark
+        found[(start.line, start.column)] = text[start.index : end.index]
     return found
+
+
+def _key_nodes(root: Any) -> Iterator[Any]:
+    """compose 出的節點樹裡每個純量鍵；別名指回的同一個節點只走一次。"""
+    pending: list[Any] = [root]
+    visited: set[int] = set()
+    while pending:
+        node = pending.pop()
+        if id(node) in visited:
+            continue
+        visited.add(id(node))
+        if isinstance(node, SequenceNode):
+            pending.extend(node.value)
+        elif isinstance(node, MappingNode):
+            pending.extend(item for _, item in node.value)
+            yield from (key for key, _ in node.value if isinstance(key, ScalarNode))
