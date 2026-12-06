@@ -7982,7 +7982,7 @@ def test_keys_alike_only_across_two_maps_are_not_warned_or_refused(api, sources_
 
 def test_an_edit_through_a_map_with_a_tagged_key_is_saved_and_promoted(api, sources_root):
     # 護欄：路徑經過有帶標籤鍵的對照表，存草稿、進版都成功，不是 500——擋「偵測時把每個鍵交給 GET
-    # 的序列化器、序列化不了就丟錯」的修法。不讀 GET（main 上這份 GET 回 500，#508 才修）。
+    # 的序列化器、序列化不了就丟錯」的修法。不讀 GET：#507 當時這份 GET 回 500，GET 由 #508 那段量。
     _clear_drafts(api)
     entry = _onboard(api, sources_root, "tagged_key.yaml", b"m:\n  !!str 5: a\n  n: 1\n")
 
