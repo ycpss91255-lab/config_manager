@@ -678,7 +678,7 @@ def _assign(
     node: Any = root
     owner: _Owner | None = None  # 沿路第一個只經 `<<` 繼承的值
     for depth, segment in enumerate(segments[:-1]):
-        key = matched_key(segment, node)  # 日期、時間戳鍵照 API 給的寫法對（#488）
+        key = matched_key(segment, node)  # 不是字串的鍵照 GET 給的寫法對（#488、#508）
         if owner is None and is_inherited(node, key):
             owner = (node, key, segments[depth + 1 :])
         node = _child(node, key, path)
@@ -723,7 +723,7 @@ def _yaml_item(value: object, old: object, where: str, inherited: bool = False) 
         return old
     value = keep_double(value, old)
     if isinstance(value, dict) and isinstance(old, CommentedMap):
-        value = keyed_like(value, old)  # 日期、時間戳鍵照 API 給的寫法對到舊鍵（#488）
+        value = keyed_like(value, old)  # 不是字串的鍵照 GET 給的寫法對到舊鍵（#488、#508）
         refuse_missing_inherited(value, old, where)  # 空物件也查：不然 `<<` 被拿掉（#477）
     # 清成空的不借寫法：空清單寫不成分行，帶著舊註解會寫出不合法的 yaml，照引擎預設寫 `[]`／`{}`。
     if value and isinstance(value, dict) and isinstance(old, CommentedMap):

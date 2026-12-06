@@ -8,19 +8,22 @@
 送來的字串等於舊值在 API 給的寫法，也算沒改（`api_spelling`，#475）：型別是 unknown 的值（日期、
 時間戳，YAML 1.2 是字串的 `=`、`<<`、`!!str`），頁面沒改時送回的是 `GET /api/configs/{uid}` 給的
 那個字串；型別由系統決定、使用者不能改（需求檔 §7.5.1），所以字串相同就不是使用者改的（§5.2
-「僅改動使用者實際修改的部分」）。物件的鍵同理：YAML 的日期、時間戳鍵送回的是 API 給的寫法的
-字串，照同一個寫法對到舊鍵（`matched_key`、`keyed_like`，#488）。
+「僅改動使用者實際修改的部分」）。物件的鍵同理：YAML 不是字串的鍵（日期、時間戳，#488；整數、
+浮點、布林、`~`、帶標籤的，#508）送回的是 GET 給的寫法的字串，照同一個寫法對到舊鍵（`key_spelling`、
+`matched_key`、`keyed_like`）。
 
 比對與配對那幾支從 `core/parse.py` 原樣搬出來（#475），因為那支已經貼近 pylint 的 1000 行上限。
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Hashable, Mapping, Sequence
 from datetime import date, time
 from typing import Any
 
 from pydantic import TypeAdapter
+from pydantic_core import PydanticSerializationError
 from ruamel.yaml.comments import TaggedScalar
 from tomlkit.items import Bool
 
@@ -160,20 +163,39 @@ def api_spelling(old: object) -> str | None:
     return None
 
 
-def matched_key(key: object, old: object) -> object:
-    """送來的鍵 `key` 在舊對照表 `old` 裡對到的鍵（#488）。
+def key_spelling(key: object) -> str | None:
+    """`key` 在 `GET /api/configs/{uid}` 的 JSON 裡寫成的字串；算不出來回 None（#507）。
 
-    字面相同的優先（照現行）；找不到時，舊鍵在 API 給的寫法（`api_spelling`）等於 `key` 的剛好
-    一個，就是那個舊鍵：YAML 的日期、時間戳鍵讀進來不是字串，`GET /api/configs/{uid}` 給的是字串
-    （JSON 的鍵只能是字串），頁面與 API 送回的鍵也是字串。對不到或不只一個，回 `key` 本身。
-    只認日期類的舊鍵：帶標籤的鍵（`!!str 1`）GET 序列化不了、沒有 API 給的寫法，照現行。
+    字串鍵就是它自己。帶標籤的鍵（`!!str 5`）照 YAML 1.2 的讀法算（`api_spelling`，得 `5`；
+    `values()` 給 GET 的也是這個讀法，#508）。其他（日期、時間戳、數字、布林、`~`）交給 GET 同一個
+    序列化器直接寫成 JSON 文字、再讀回那個鍵；序列化不了的（複合鍵這類）回 None。
+    """
+    if isinstance(key, str):
+        return key
+    if isinstance(key, TaggedScalar):
+        return api_spelling(key)
+    try:
+        written = _API_JSON.dump_json({key: None})
+    except (PydanticSerializationError, TypeError, ValueError):
+        return None
+    return next((spelled for spelled in json.loads(written) if isinstance(spelled, str)), None)
+
+
+def matched_key(key: object, old: object) -> object:
+    """送來的鍵 `key` 在舊對照表 `old` 裡對到的鍵（#488、#508）。
+
+    字面相同的優先（照現行）；找不到時，不是字串的舊鍵在 GET 給的寫法（`key_spelling`）等於 `key`
+    的剛好一個，就是那個舊鍵：YAML 的日期、整數、布林、`~` 這類鍵讀進來不是字串，
+    `GET /api/configs/{uid}` 給的是字串（JSON 的鍵只能是字串），頁面與 API 送回的鍵也是字串。
+    對不到或不只一個，回 `key` 本身。比的是寫法、不把 `key` 轉成數字或布林：Python 裡 `True == 1`，
+    轉了會對到另一個鍵。
     """
     if not isinstance(key, str) or not isinstance(old, Mapping) or key in old:
         return key
     found = [
         candidate
         for candidate in old
-        if isinstance(candidate, (date, time)) and api_spelling(candidate) == key
+        if not isinstance(candidate, str) and key_spelling(candidate) == key
     ]
     return found[0] if len(found) == 1 else key
 
