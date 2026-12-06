@@ -7765,3 +7765,286 @@ def test_promoting_a_list_with_a_date_or_timestamp_key_sent_back_whole_keeps_the
     _promote_value(api, entry["uid"], "l", sent)
 
     assert pathlib.Path(entry["target"]).read_bytes() == expected
+
+
+# ── T9：同一個 YAML 對照表裡兩個鍵在 GET 的寫法相同 → 附具名警告，改寫它的寫入具名拒絕（#507）──
+# 日期鍵 `2001-12-14` 與字串鍵 `'2001-12-14'` 在 GET 的 JSON 裡寫成同一個鍵，只給得出一個；
+# 頁面改清單整份送回時另一個會被刪掉（不變式 2）。警告用 `.get` 取、存草稿不用 `pytest.raises`：
+# 修之前沒有警告、存草稿回 200，紅在斷言。來源複本直接讀檔比：JSON 裡兩個鍵會併成一個，
+# `values` 比不出來。
+
+_SAME_SPELLED = b"m:\n  2001-12-14: a\n  '2001-12-14': b\n  n: 1\nother: 1\n"
+_SAME_SPELLED_IN_A_LIST = b"l:\n- 2001-12-14: a\n  '2001-12-14': b\n  n: 1\n"
+_SAME_SPELLED_MERGED = b"base: &b\n  2001-12-14: a\nder:\n  <<: *b\n  '2001-12-14': b\n"
+
+
+def _first_warning(response):
+    """回應頂層 `warnings` 的第一則；沒有就是空的 dict（修之前沒有這個鍵）。"""
+    return (response.get("warnings") or [{}])[0]
+
+
+def _saved_or_refused(api, uid, edits):
+    """存草稿，回 (狀態碼, detail)；存成時 detail 是空的 dict。"""
+    try:
+        _post(api, "/api/drafts", {"uid": uid, "edits": edits})
+    except urllib.error.HTTPError as error:
+        return error.code, _detail(error)
+    return 200, {}
+
+
+def _said(detail):
+    """422 的訊息：`_apply_edits` 那條路是 dict 的 `message`，其餘是字串。"""
+    return str(detail.get("message", "")) if isinstance(detail, dict) else str(detail)
+
+
+def _problem_paths(detail):
+    problems = detail.get("problems", []) if isinstance(detail, dict) else []
+    return [problem.get("path") for problem in problems]
+
+
+def _source_copy(repo, entry):
+    return (pathlib.Path(repo) / entry["source"]).read_bytes()
+
+
+def _names_the_keys(text, where, quoted="'2001-12-14'", lines=(2, 3)):
+    """訊息指名對照表的路徑（帶「」比）、加引號那個鍵的原文寫法、兩個鍵的行號。"""
+    return (
+        f"「{where}」" in text,
+        quoted in text,
+        *(f"第 {line} 行" in text for line in lines),
+    )
+
+
+_NAMED = (True, True, True, True)
+
+
+def test_a_map_with_keys_the_api_spells_alike_comes_with_a_named_warning(api, sources_root):
+    # 定案 1：GET 照常給，附一則具名警告——指名對照表 `m`、兩個鍵的原文寫法與行號、下一步。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "same_spelled_get.yaml", _SAME_SPELLED)
+
+    detail = _get(api, f"/api/configs/{entry['uid']}")
+
+    warning = _first_warning(detail)
+    message = str(warning.get("message", ""))
+    assert (
+        warning.get("path"),
+        warning.get("lines"),
+        _names_the_keys(message, "m"),
+        bool(warning.get("suggestion")),
+        detail["values"]["other"],
+    ) == ("m", [2, 3], _NAMED, True, 1)
+
+
+@pytest.mark.parametrize(
+    ("name", "edits"),
+    [
+        pytest.param("same_spelled_key.yaml", {"m.2001-12-14": "c"}, id="the-key"),
+        pytest.param("same_spelled_through.yaml", {"m.n": 2}, id="through-it"),
+    ],
+)
+def test_an_edit_through_such_a_map_is_refused_by_name(api, sources_root, repo, name, edits):
+    # 定案 2：路徑經過那個對照表的存草稿 → 422，訊息指名路徑、兩個鍵與行號、下一步；草稿不存、
+    # 來源複本不變。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, name, _SAME_SPELLED)
+    before = _get(api, "/api/drafts")
+
+    code, detail = _saved_or_refused(api, entry["uid"], edits)
+
+    said = _said(detail)
+    assert (
+        code,
+        _names_the_keys(said, "m"),
+        "下一步：" in said,
+        _problem_paths(detail),
+        _get(api, "/api/drafts"),
+        _source_copy(repo, entry),
+    ) == (_UNPROCESSABLE, _NAMED, True, list(edits), before, _SAME_SPELLED)
+
+
+def test_a_list_sent_back_whole_with_such_a_map_is_refused_by_name(api, sources_root, repo):
+    # 定案 2「整份清單送回時含它」：照頁面改清單的送法整份送回 → 422；修之前存得成，進版後日期鍵
+    # 那一行被刪掉。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "same_spelled_list.yaml", _SAME_SPELLED_IN_A_LIST)
+    before = _get(api, "/api/drafts")
+    edits = {"l": [{"2001-12-14": "b", "n": 2}]}
+
+    code, detail = _saved_or_refused(api, entry["uid"], edits)
+
+    said = _said(detail)
+    assert (
+        code,
+        _names_the_keys(said, "l[0]"),
+        "下一步：" in said,
+        _problem_paths(detail),
+        _get(api, "/api/drafts"),
+        _source_copy(repo, entry),
+    ) == (_UNPROCESSABLE, _NAMED, True, ["l"], before, _SAME_SPELLED_IN_A_LIST)
+
+
+def test_onboarding_such_a_map_succeeds_with_the_same_named_warning(api, sources_root):
+    # 定案 4：納管不拒絕（內容照原文收、讀得了），回應附同一則具名警告，提早讓人看到。
+    _clear_drafts(api)
+
+    entry = _onboard(api, sources_root, "same_spelled_onboard.yaml", _SAME_SPELLED)
+
+    warning = _first_warning(entry)
+    message = str(warning.get("message", ""))
+    assert (
+        entry["format"],
+        warning.get("path"),
+        warning.get("lines"),
+        _names_the_keys(message, "m"),
+        bool(warning.get("suggestion")),
+    ) == ("yaml", "m", [2, 3], _NAMED, True)
+
+
+def test_an_edit_that_does_not_touch_such_a_map_is_saved_and_promoted_as_usual(api, sources_root):
+    # 護欄（定案 3）：不碰那個對照表的寫入照常；進版後只有 `other` 那一行變了，`m` 底下三行
+    # 逐字不變。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "same_spelled_other.yaml", _SAME_SPELLED)
+
+    _promote_value(api, entry["uid"], "other", 2)
+
+    expected = _SAME_SPELLED.replace(b"other: 1\n", b"other: 2\n")
+    assert pathlib.Path(entry["target"]).read_bytes() == expected
+
+
+def test_the_refusal_is_not_lowered_by_duplicate_key_warn_in_the_lintrc(api, sources_root, repo):
+    # 定案 5：這兩個鍵不是文字上的重複鍵，`duplicate_key` 設成什麼都一樣（#460 修正要求 1、4 的
+    # 精神）。寫在共用的設定庫、結束一定刪掉；不加 CM_SYSTEM_BASE_URL 的略過，映像環境也要跑。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "same_spelled_lintrc.yaml", _SAME_SPELLED)
+    _write_lintrc(repo, '[yaml]\nduplicate_key = "warn"\n')
+    try:
+        code, detail = _saved_or_refused(api, entry["uid"], {"m.2001-12-14": "c"})
+    finally:
+        (pathlib.Path(repo) / ".lintrc.toml").unlink(missing_ok=True)
+        _clear_drafts(api)
+
+    assert (code, _names_the_keys(_said(detail), "m")) == (_UNPROCESSABLE, _NAMED)
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        pytest.param("only_date_key.yaml", b"m:\n  2001-12-14: a\n  n: 1\n", id="date"),
+        pytest.param("only_string_key.yaml", b"m:\n  '2001-12-14': b\n  n: 1\n", id="string"),
+    ],
+)
+def test_a_map_with_only_one_of_the_two_spellings_works_as_before(
+    api, sources_root, name, content
+):
+    # 護欄：只有日期鍵、或只有字串鍵的對照表照現行——GET 沒有警告，用路徑改存得成（#488）。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, name, content)
+
+    detail = _get(api, f"/api/configs/{entry['uid']}")
+    code, _ = _saved_or_refused(api, entry["uid"], {"m.2001-12-14": "c"})
+    _clear_drafts(api)
+
+    assert (not detail.get("warnings"), code) == (True, 200)
+
+
+def test_adopting_such_content_as_a_draft_and_promoting_it_keeps_both_keys(
+    api, sources_root, repo
+):
+    # 護欄（讀碼推論，這一則就是量測）：經「先納入、待修正」放進草稿、再進版，不經值的樹改寫那個
+    # 對照表——目標檔與來源複本都逐位元組等於原文、兩個鍵都在，狀態回到一致。
+    entry = _drifted(api, sources_root, "same_spelled_adopted.yaml", b"other: 1\n", _SAME_SPELLED)
+    try:
+        _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt_draft"})
+        _post(api, "/api/promote", {})
+    finally:
+        _clear_drafts(api)
+
+    assert (
+        pathlib.Path(entry["target"]).read_bytes(),
+        _source_copy(repo, entry),
+        _state_of(api, entry["uid"]),
+    ) == (_SAME_SPELLED, _SAME_SPELLED, "in_sync")
+
+
+def test_keys_alike_only_across_two_maps_are_not_warned_or_refused(api, sources_root):
+    # 護欄：兩個不同的對照表各有同名的鍵，不算——擋「在整份 JSON 文字裡找重複鍵」的修法。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "same_name_two_maps.yaml", b"a:\n  k: 1\nb:\n  k: 2\n")
+
+    detail = _get(api, f"/api/configs/{entry['uid']}")
+    code, _ = _saved_or_refused(api, entry["uid"], {"a.k": 3})
+    _clear_drafts(api)
+
+    assert (not detail.get("warnings"), code) == (True, 200)
+
+
+def test_an_edit_through_a_map_with_a_tagged_key_is_saved_and_promoted(api, sources_root):
+    # 護欄：路徑經過有帶標籤鍵的對照表，存草稿、進版都成功，不是 500——擋「偵測時把每個鍵交給 GET
+    # 的序列化器、序列化不了就丟錯」的修法。不讀 GET（main 上這份 GET 回 500，#508 才修）。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "tagged_key.yaml", b"m:\n  !!str 5: a\n  n: 1\n")
+
+    _promote_value(api, entry["uid"], "m.n", 2)
+
+    assert b"n: 2" in pathlib.Path(entry["target"]).read_bytes()
+
+
+# 其他寫法（讀碼推論，沒量）。每格：
+# (檔名, 原文, 改它的一筆改動, 對照表路徑, 加引號那個鍵, 兩個行號)。
+_OTHER_SPELLINGS_ALIKE = [
+    pytest.param(
+        ("same_spelled_int.yaml", b"m:\n  1: a\n  '1': b\n", {"m.1": "c"}, "m", "'1'", [2, 3]),
+        id="int",
+    ),
+    pytest.param(
+        ("same_spelled_bool.yaml", b"m:\n  true: a\n  'true': b\n", {"m.true": "c"}, "m",
+         "'true'", [2, 3]),
+        id="bool",
+    ),
+    pytest.param(
+        ("same_spelled_nested.yaml", b"top:\n  m:\n    2001-12-14: a\n    '2001-12-14': b\n",
+         {"top.m.2001-12-14": "c"}, "top.m", "'2001-12-14'", [3, 4]),
+        id="nested",
+    ),
+    pytest.param(
+        ("same_spelled_whole.yaml", _SAME_SPELLED, {"m": {"2001-12-14": "b", "n": 2}}, "m",
+         "'2001-12-14'", [2, 3]),
+        id="whole-object",
+    ),
+    pytest.param(
+        ("same_spelled_index.yaml", _SAME_SPELLED_IN_A_LIST, {"l[0].n": 2}, "l[0]",
+         "'2001-12-14'", [2, 3]),
+        id="list-index",
+    ),
+    pytest.param(
+        ("same_spelled_merged.yaml", _SAME_SPELLED_MERGED, {"der.2001-12-14": "c"}, "der",
+         "'2001-12-14'", [2, 5]),
+        id="merge",
+    ),
+]
+
+
+@pytest.mark.parametrize("case", _OTHER_SPELLINGS_ALIKE)
+def test_other_spellings_of_keys_alike_are_warned_and_refused(api, sources_root, repo, case):
+    # 同一個原因、同一種修法的其他寫法：GET 附警告（指名那個對照表），改它具名拒絕、來源複本不變。
+    # merge：日期鍵經 `<<` 繼承來、字串鍵寫在本地，`der` 的 JSON 裡同一個鍵出現兩次（擋只看本地鍵的
+    # 修法）。
+    name, content, edits, where, quoted, lines = case
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, name, content)
+
+    warning = _first_warning(_get(api, f"/api/configs/{entry['uid']}"))
+    code, detail = _saved_or_refused(api, entry["uid"], edits)
+    _clear_drafts(api)
+
+    message = str(warning.get("message", ""))
+    assert (
+        warning.get("path"),
+        warning.get("lines"),
+        quoted in message,
+        code,
+        _names_the_keys(_said(detail), where, quoted, lines),
+        _source_copy(repo, entry),
+    ) == (where, lines, True, _UNPROCESSABLE, _NAMED, content)

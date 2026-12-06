@@ -1784,6 +1784,14 @@ function panelNode(detail) {
       element("pre", { text: detail.schema_error }),
     ]));
   }
+  if ((detail.warnings || []).length) {
+    // 同一個對照表裡有鍵在 API 給的寫法相同（#507）：欄位表只列得出其中一個，改寫它會被拒絕——一開就說，
+    // 不讓人改了才被擋。只在區塊上方說，不另外標示列（後端怎麼判斷「改寫」不在頁面重做一份）。
+    panel.appendChild(element("div", { class: "notice warning", "data-testid": "panel-key-warnings" },
+      detail.warnings.map((problem) => element("p", {
+        text: `${problem.message}。下一步：${problem.suggestion}`,
+      }))));
+  }
   if (!hasTable(detail)) {
     // §7.5.4：沒有結構就明說「未結構化」——使用者看得到自己失去了型別保護（不變式 2）。
     panel.appendChild(element("p", {

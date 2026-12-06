@@ -12417,3 +12417,19 @@ def test_an_unreachable_backend_is_told_apart_without_the_browsers_wording(
         f"「{case[3]}」送不出去（{_NOT_THE_BROWSERS_WORDS}）" in said,
         "這個動作沒有完成" in said, "下一步：確認後端服務在執行" in said,
     ) == (True, True, True), said
+
+
+# ── T11：同一個 YAML 對照表裡兩個鍵在 GET 的寫法相同，區塊上看得到具名警告（#507）──────────────
+# 欄位表只列得出其中一個（GET 的 JSON 裡同一個鍵出現兩次，後面那個蓋掉前面那個）。先等欄位表畫好
+# 再讀警告那一塊，不「等警告出現」：修之前沒有那一塊，紅在斷言、不是逾時。
+
+_KEY_WARNINGS = "[data-testid='panel-key-warnings']"
+
+
+def test_the_panel_shows_the_named_warning_for_keys_spelled_alike(open_page, repo):
+    _listing_with(repo, "m:\n  2001-12-14: a\n  '2001-12-14': b\n  n: 1\nother: 1\n")
+    page = _open_panel(open_page())
+
+    shown = " ".join(page.locator(_KEY_WARNINGS).all_inner_texts())
+    named = ("「m」" in shown, "'2001-12-14'" in shown, "第 2 行" in shown, "第 3 行" in shown)
+    assert (named, page.locator(_row("other")).count()) == ((True, True, True, True), 1), shown
