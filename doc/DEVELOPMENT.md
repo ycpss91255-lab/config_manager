@@ -108,7 +108,9 @@ CI 呼叫的是同一支 `./script/test.sh`，不安裝任何工具。**一份�
 只有 actionlint 驗得到，而它先前只存在於 CI。
 
 逃生口是 `CM_TEST_LOCAL=1`（在本機跑），它會指名哪幾項因缺工具而沒跑——
-**明確跳過仍然不是檢查**。需要別的 apt 鏡像時用 `CM_APT_MIRROR`。
+**明確跳過仍然不是檢查**。需要別的 apt 鏡像時用 `CM_APT_MIRROR`。那個鏡像裝不起來時，
+映像會改用 `deb.debian.org` 再裝一次（#500）；本專案的開發環境連不上 `deb.debian.org`，
+兩個都失敗就停下，並印出兩個來源各自哪一步失敗與下一步。
 
 檢查工具的版本釘在 `config/pip/requirements-dev.txt`（`ruff==…` 這種寫法），那是唯一寫版本的
 地方：本機的工具映像、CI 的 `checks` 與 `build` 都從它裝，所以同一個 commit 在哪裡跑都是同一組

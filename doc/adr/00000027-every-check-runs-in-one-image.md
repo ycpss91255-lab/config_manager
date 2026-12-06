@@ -54,6 +54,12 @@
   不可能是大家都用來跑檢查的那一個**。以 `CM_APT_MIRROR` 覆寫。
   選用的鏡像同時提供 `/debian` 與 `/debian-security`——較近的兩個只有前者，
   而只改主檔案庫會讓 security 那行仍指向連不上的主機，`apt update` 照樣失敗。
+  這個鏡像裝不起來時（`apt-get update` 或 `apt-get install` 任一步失敗），
+  `script/apt_install.sh` 把來源換回 `deb.debian.org` 再裝一次，並印出哪個來源、
+  哪一步失敗（#500：2026-12-05 鏡像站連不上過一次，acceptance 的映像建不起來）。
+  GitHub runner 連得到官方來源，CI 由備援接住；本機連不上它，兩個都失敗時照樣
+  大聲停下。本機與 CI 仍是同一份 `docker/Dockerfile.test-tools`，**一份映像，
+  兩個呼叫者**不變。
 - 新增檢查工具時只改 Dockerfile 與 `test.sh` 的 `run_lint`，CI 不需同步。
 
 ---

@@ -1420,6 +1420,7 @@ schema、後端在 #40（欄位表套用 schema）之前不會送 `options`—�
 | `script/check_file.sh`、`.claude/settings.json` 的 PostToolUse（matcher `Edit\|Write`）接線（#412：hook 模式只提醒、不開 docker） | `test/bats/unit/check_file.bats` |
 | `script/test.sh` | `test/bats/unit/test.bats` |
 | `script/fetch_tool.sh`、`docker/Dockerfile.test-tools` 的下載那幾段（#452） | `test/bats/unit/fetch_tool.bats`、`test/bats/unit/fetch_tool_http.bats` |
+| `script/apt_install.sh`、`docker/Dockerfile.test-tools` 的兩層 apt（#500） | `test/bats/unit/apt_install.bats` |
 | `script/lint_checkpoints.sh` | `test/bats/unit/lint_checkpoints.bats` |
 | `script/lint_test_interfaces.sh` | `test/bats/unit/lint_test_interfaces.bats` |
 | `script/coverage_gate.sh` | `test/bats/unit/coverage_gate.bats` |
@@ -1665,6 +1666,34 @@ hadolint、actionlint、just、compose；任何一個失敗，映像就建不起
 
 **這組規格擋不住的**：真的 GitHub 回什麼、重試之後失敗率是多少；300 秒的整體上限只用假時鐘驗過；curl 在查 DNS 時卡住，
 能不能照 `--max-time` 準時停下；Dockerfile 裡的網址與版本對不對（那由建映像自己回答）。
+
+**`script/apt_install.sh` 被觀察的是「apt 從 `APT_MIRROR` 裝不起來時會發生什麼」**（#500）。建測試工具映像的兩層 apt 預設從臺灣
+的鏡像站下載（ADR-00000027）；2026-12-05 它連不上過一次，acceptance 的映像建不起來、一條檢查點都沒跑。它同屬 T19，觀察位置
+和 `fetch_tool.sh` 相同：命令列與一組受控的 `PATH` 進去，結束碼、輸出、對 `apt-get` 的呼叫與當時 sources 檔的內容出來。一次呼叫
+是 `docker/Dockerfile.test-tools` 的一層 apt。被觀察的行為：
+
+| 行為 | 通過條件 |
+|---|---|
+| 鏡像那一次 `apt-get install` 失敗 | 換成 `deb.debian.org`，重跑 `apt-get update` 與 `apt-get install`；裝起來就以 0 結束 |
+| 鏡像那一次 `apt-get update` 失敗 | 同上 |
+| 換來源之後重跑的 update 與 install | sources 檔的 `/debian` 與 `/debian-security` 兩組都已經指向 `deb.debian.org` |
+| 走到備援 | 印一行：哪一個來源、哪一步、結束碼、換成 `deb.debian.org` |
+| 兩個來源都裝不起來 | 結束碼非 0；同一行指名兩個來源各自哪一步、結束碼多少，並寫出下一步 |
+| 鏡像那一次就裝起來 | 不換來源，update、install 各一次，install 帶 `-y --no-install-recommends` |
+| 鏡像主機就是 `deb.debian.org` 而裝不起來 | 不再試同一台，結束碼非 0，說明沒有別的來源可換 |
+| 鏡像主機名裡含有 `deb.debian.org`（例如 `cdn-fastly.deb.debian.org`），sources 已經指向它（第二層的情況） | URI 不被再換一次：只換 `://<主機>/` 整段，不換主機名的一部分 |
+| 參數少於三個 | 以 2 結束並印用法，不叫 `apt-get` |
+| `docker/Dockerfile.test-tools` 的兩層 apt | 都經過這支、都給 `/etc/apt/sources.list.d/debian.sources` 與 `${APT_MIRROR}`；沒有一行直接叫 `apt-get update` 或 `apt-get install` |
+
+**規格不連網路、不開 docker**：`PATH` 最前面放假的 `apt-get`，照計畫逐次給結束碼，記下每次的參數與當時 sources 檔裡的每一行
+`URIs:`——看得出重跑的 update、install 是在換來源之後。sources 檔是規格自己的暫存檔，照 Debian bookworm 的 deb822 寫法。
+
+**每一層都先用 `APT_MIRROR`**：第二層不沿用第一層換過的來源。沿用的話，結果存在映像的層裡；那一層取自快取時，第二層怎麼裝
+由別次建置遇到的那次斷線決定（與 `fetch_tool.sh` 兩個 `RUN` 不共用等待同一個理由）。
+
+**這組規格擋不住的**：真的鏡像站與 `deb.debian.org` 回什麼；基底映像裡 sources 檔的實際內容（規格用的是照 deb822 寫的暫存檔）；
+apt 對連不上的主機，在 `update` 那一步給不給非 0 的結束碼（那決定紀錄裡寫的是 update 還是 install 失敗，兩種都會走備援）。這幾件
+由故障注入那一輪（暫時分支把 `APT_MIRROR` 的預設改成連不上的主機名）在真的建置裡看，記在 PR 描述。
 
 **`justfile` 被觀察的不是任何一個 recipe，而是「乾淨簽出上叫得動哪些指令」**（#108）。
 recipe 本體仍然是刻意的空格——它們是薄 wrapper，#74 寫下的理由到今天成立。**接線不是。**
@@ -2750,6 +2779,7 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 | `script/check_file.sh` | T19（單檔檢查的派工規則；hook 模式只提醒、不開 docker，#412） | 已落地 |
 | `script/test.sh` | T19（缺工具不得靜默通過，#72；worktree 的 git 目錄要掛進容器，#103；分段執行與映像的快取，#358） | 已落地 |
 | `script/fetch_tool.sh` | T19（建測試工具映像時下載 GitHub release 上的工具，#452） | 已落地（在建 `docker/Dockerfile.test-tools` 時執行，不由 `test.sh --lint` 執行） |
+| `script/apt_install.sh` | T19（建測試工具映像時裝 apt 套件，#500） | 已落地（在建 `docker/Dockerfile.test-tools` 時執行，不由 `test.sh --lint` 執行） |
 | `script/coverage_gate.sh` | T19（每層門檻各自獨立、指名的只有轉紅的那一層） | 已落地 |
 | `script/coverage_badge.sh` | T19（badge 只由版本與四層的數字決定、沒量完整的數字不畫，#354） | 已落地 |
 | `script/ci_rollup.sh` | T19（該跑卻被跳過不是通過、workflow 有而 needs 沒列的 job 要擋，#358；排在它之後的 job 不算漏列、非 main 的手動觸發失敗，#407） | 已落地（CI 的 `ci-rollup` job 執行，不由 `test.sh` 執行） |
