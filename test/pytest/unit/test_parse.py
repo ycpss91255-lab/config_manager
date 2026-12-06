@@ -2912,6 +2912,11 @@ def _refused_alike(text, path, value):
             _ALIKE_AT_THE_TOP, "2001-12-14", "c", ("最上層", "'2001-12-14'", (1, 2)),
             id="one-of-them-at-the-top",
         ),
+        # 帶標籤的鍵照 YAML 1.2 讀（`!!str 5` 是字串 `5`），和 `'5'` 同一組：#508 讓 GET 給得出
+        # 它之後就是這種情況。帶標籤那個鍵切出來的原文寫法沒量過，不斷言它。
+        pytest.param(
+            "m:\n  !!str 5: a\n  '5': b\n  n: 1\n", "m.n", 2, ("m", "'5'", (2, 3)), id="tagged"
+        ),
     ],
 )
 def test_set_value_refuses_to_rewrite_a_map_with_keys_spelled_alike(text, path, value, said):
@@ -2951,6 +2956,14 @@ def test_set_value_without_keys_spelled_alike_in_the_way_works_as_before(
     text, path, value, expected
 ):
     assert _refused_alike(text, path, value) == (False, "", expected)
+
+
+def test_set_value_sending_back_the_same_object_with_its_real_keys_is_not_refused():
+    # 只有直接呼叫 `set_value` 送得出（經 API 的鍵一律是字串）：送回的物件和舊值相同（帶真的
+    # 日期鍵），不算改寫——不拒絕，文件逐位元組不變。
+    same_object = {_YAML_DAY: "a", "2001-12-14": "b", "n": 1}
+
+    assert _refused_alike(_ALIKE, "m", same_object) == (False, "", _ALIKE)
 
 
 @pytest.mark.parametrize(
