@@ -12259,6 +12259,166 @@ def test_changing_a_list_with_a_rule_warning_clears_the_warning_on_its_row(open_
     ) == (True, False), shown
 
 
+# ── T11：失敗的分類（#509）───────────────────────────────────────────────────────
+# 只有 fetch 自己失敗（沒拿到回應）才說「送不出去…後端沒有回應」。後端有回應、本文卻讀不懂的，說後端
+# 回了什麼；頁面自己的程式出錯的，說是頁面處理時出錯，不說這個動作沒有完成（後端可能已經做完）。
+# 斷言一次比一組：pytest 只印第一個不成立的斷言。
+
+_BAD_GATEWAY = {"status": 502, "content_type": "text/html", "body": "<h1>Bad Gateway</h1>"}
+# 回 200、本文不是 JSON。本文不含「200」：Chromium 的 SyntaxError 訊息會帶一段本文，
+# 狀態碼要從頁面自己的字句來。
+_NOT_JSON = {"status": 200, "content_type": "text/html", "body": "<p>維護中</p>"}
+_PAGE_BUG = "畫草稿標記時出錯"
+# 不是哪個瀏覽器的字句，也不含 fetch 這個字：只比對字句的分類（例如 /fetch/i）認不出它。
+_NOT_THE_BROWSERS_WORDS = "連線在送出前就斷了"
+# 網址以 reject.path 結尾的請求非同步失敗（和真的 fetch 一樣），其餘照常。
+_REJECT_ONE_PATH = """reject => {
+  const fetch_ = window.fetch;
+  window.fetch = (url, init) => (String(url).endsWith(reject.path)
+    ? Promise.reject(new TypeError(reject.why))
+    : fetch_(url, init));
+}"""
+_BODY_READ = re.compile(r"\.(?:json|text|blob|arrayBuffer|formData|bytes)\(")
+
+
+def _one_action_fails(open_page, listing, case, answer) -> str:
+    """974 那則的準備，但先等第一次取得編輯階段完成再清掉識別碼——還在路上時 acquireSession 拿那一次
+    的 promise、不發新請求。`answer(page, endpoint)` 裝好那個請求的下場，再觸發動作；回訊息的字。"""
+    endpoint, trigger, shown, _action = case
+    listing("a")
+    page = _enter_identity(open_page())
+    page.wait_for_selector("[data-testid='promote-all']", state="visible")
+    page.wait_for_function("() => Boolean(sessionToken)")
+    page.evaluate("rememberToken(null)")
+    answer(page, endpoint)
+
+    page.evaluate(f"() => {{ {trigger}; }}")
+
+    page.wait_for_selector(f"{shown}:not([hidden])")
+    return page.inner_text(shown)
+
+
+def _bad_gateway(page, endpoint: str) -> None:
+    page.route(endpoint, lambda route: route.fulfill(**_BAD_GATEWAY))
+
+
+def _rejected(page, endpoint: str) -> None:
+    """開頁後換掉頁面的 fetch（apiFetch 每次呼叫時才取全域的 fetch，同 `_track_requests`）。"""
+    reject = {"path": endpoint.removeprefix("**"), "why": _NOT_THE_BROWSERS_WORDS}
+    page.evaluate(_REJECT_ONE_PATH, reject)
+
+
+def _body_reader_source() -> tuple[str, str]:
+    """index.html 切成（readBody 這個函式本身、其餘全部）。找不到 readBody 時本身是空字串。"""
+    html = (_WEB_DIR / "index.html").read_text(encoding="utf-8")
+    start = html.find("async function readBody(")
+    if start < 0:
+        return "", html
+    end = html.index("\n}\n", start) + len("\n}\n")
+    return html[start:end], html[:start] + html[end:]
+
+
+def test_a_save_answered_by_an_unreadable_error_page_says_what_the_backend_answered(
+    open_page, repo
+):
+    # 驗收 1：存草稿先解析本文、再看狀態碼。代理回了 502 的錯誤頁（不是 JSON）：說後端回了 502、
+    # 去看紀錄，不說後端沒有回應。
+    _listing_with(repo, "count: 3\n")
+    page = _open_panel(open_page())
+    page.route(
+        "**/api/drafts",
+        lambda route: (
+            route.fulfill(**_BAD_GATEWAY) if route.request.method == "POST" else route.continue_()
+        ),
+    )
+    page.fill(_param_value("count"), "4")
+
+    _save(page)
+
+    page.wait_for_selector(f"{_SAVE_ERROR}:not([hidden])")
+    said = page.inner_text(_SAVE_ERROR)
+    assert (
+        "後端回了 502" in said, "沒有附原因" in said, "下一步：查看後端服務的紀錄" in said,
+        "後端沒有回應" in said,
+    ) == (True, True, True, False), said
+
+
+def test_a_read_answered_with_200_but_unreadable_says_the_backend_answered(open_page, listing):
+    # 驗收 2：讀取回 200、本文不是 JSON（比照 1012 那則：樹出現後才攔）。後端有回應：說它回了 200、
+    # 內容讀不懂、去看紀錄，不說後端沒有回應。
+    listing("a")
+    page = open_page(identity=_REMEMBERED)
+    page.wait_for_selector("[data-testid='config-tree']", state="visible")
+    page.route("**/api/configs", lambda route: route.fulfill(**_NOT_JSON))
+
+    page.click("[data-testid='rescan']")
+
+    page.wait_for_selector("[data-testid='load-error']")
+    said = page.inner_text("[data-testid='load-error']")
+    assert (
+        "後端回了 200" in said, "讀不懂" in said, "下一步：查看後端服務的紀錄" in said,
+        "後端沒有回應" in said,
+    ) == (True, True, True, False), said
+
+
+def test_a_page_error_after_a_successful_save_is_not_blamed_on_the_backend(open_page, repo, api):
+    # 驗收 3：後端照常回 200、草稿存下，頁面處理回應時自己出錯：說是頁面處理時出錯、帶出例外的訊息，
+    # 不說後端沒有回應，也不說這個動作沒有完成。applyDraftsView 是頂層的函式宣告，開頁前換會被宣告
+    # 蓋回去，所以開頁後才換；換掉之後樹上的草稿標記靠不住，草稿有沒有存下問 API。
+    _listing_with(repo, "count: 3\n")
+    page = _open_panel(open_page())
+    page.wait_for_function("() => Boolean(sessionToken)")
+    page.evaluate("why => { applyDraftsView = () => { throw new TypeError(why); }; }", _PAGE_BUG)
+    page.fill(_param_value("count"), "4")
+
+    _save(page)
+
+    page.wait_for_selector(f"{_SAVE_ERROR}:not([hidden])")
+    said = page.inner_text(_SAVE_ERROR)
+    saved = [draft["uid"] for draft in _api_json(api, "GET", "/api/drafts")["drafts"]]
+    assert (
+        "頁面處理時出錯" in said, _PAGE_BUG in said, "下一步：" in said,
+        "後端沒有回應" in said, "這個動作沒有完成" in said, saved,
+    ) == (True, True, True, False, False, [_PARAM_UID]), said
+
+
+@pytest.mark.parametrize("case", _UNREACHABLE, ids=[case[3] for case in _UNREACHABLE])
+def test_an_unreadable_error_page_is_reported_by_its_status(open_page, listing, case):
+    # 其他寫法的代表規格：進版、捨棄變更、取得編輯階段也都先解析本文、再看狀態碼。代理回了 502 的
+    # 錯誤頁：說後端回了 502、去看紀錄，不說後端沒有回應。
+    said = _one_action_fails(open_page, listing, case, _bad_gateway)
+
+    assert (
+        "後端回了 502" in said, "沒有附原因" in said, "下一步：查看後端服務的紀錄" in said,
+        "後端沒有回應" in said,
+    ) == (True, True, True, False), said
+
+
+def test_every_response_body_is_read_by_the_one_reader():
+    # 結構護欄：讀回應的本文一律經 readBody，由它在讀不懂時說出後端回了什麼。共用函式以外直接讀本文
+    # 的（先解析再看狀態碼、ok 才解析、自己接住的）一處都不留。只讓 apiFetch 回傳包過的回應、各處
+    # 原文不動的改法，原文的 .json( 還在，這裡紅。
+    reader, rest = _body_reader_source()
+
+    code = [line for line in rest.splitlines() if not line.lstrip().startswith("//")]
+    direct = [line.strip() for line in code if _BODY_READ.search(line)]
+    assert (bool(reader), direct) == (True, []), direct
+
+
+@pytest.mark.parametrize("case", _UNREACHABLE, ids=[case[3] for case in _UNREACHABLE])
+def test_an_unreachable_backend_is_told_apart_without_the_browsers_wording(
+    open_page, listing, case
+):
+    # 護欄：連不到後端看的是 fetch 自己失敗，不看瀏覽器給的字句——各瀏覽器說法不同，CI 只跑
+    # Chromium。fetch 丟的訊息不是「Failed to fetch」，仍說送不出去、這個動作沒有完成。
+    said = _one_action_fails(open_page, listing, case, _rejected)
+
+    assert (
+        f"「{case[3]}」送不出去（{_NOT_THE_BROWSERS_WORDS}）" in said,
+        "這個動作沒有完成" in said, "下一步：確認後端服務在執行" in said,
+    ) == (True, True, True), said
+
+
 # ── T11：同一個 YAML 對照表裡兩個鍵在 GET 的寫法相同，區塊上看得到具名警告（#507）──────────────
 # 欄位表只列得出其中一個（GET 的 JSON 裡同一個鍵出現兩次，後面那個蓋掉前面那個）。先等欄位表畫好
 # 再讀警告那一塊，不「等警告出現」：修之前沒有那一塊，紅在斷言、不是逾時。
