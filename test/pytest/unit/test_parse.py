@@ -2978,3 +2978,118 @@ def test_set_value_through_a_map_with_a_key_the_api_cannot_spell_is_not_refused(
     refused, message, written = _refused_alike(text, "m.n", 2)
 
     assert (refused, message, values(parse(written, "yaml"))["m"]["n"]) == (False, "", 2)
+
+
+# ── #508：YAML 物件的鍵不是字串（整數、浮點、布林、`~`）時，照 GET 給的寫法對到舊鍵 ──────────
+# GET 把這些鍵寫成 JSON 的字串鍵（`1`、`1.5`、`true`、`None`），頁面與 API 送回的也是這個寫法。
+# 比照 #488 的日期鍵：送來的鍵字面對不到時，舊鍵在 GET 的寫法等於它、而且只有一個，就是那個舊鍵
+# ——路徑改得到值，清單整份送回時鍵的型別與寫法不變（§5.2「僅改動使用者實際修改的部分」、不變式
+# 2）。沒改的 `~` 鍵照原文寫（同 #488 的時間戳鍵）。修之前用路徑改丟 `UnknownPath`，清單整份送回
+# 寫成 `'1': a` 這類。
+
+# （id, 原文的寫法, GET 給的寫法, 路徑裡的那一段：鍵裡的點寫成 `\.`）
+_NOT_STRINGS = [
+    ("int", "1", "1", "1"),
+    ("float", "1.5", "1.5", "1\\.5"),
+    ("bool", "true", "true", "true"),
+    ("null", "~", "None", "None"),
+]
+
+
+@pytest.mark.parametrize(
+    ("written", "segment"),
+    [pytest.param(written, segment, id=name) for name, written, _, segment in _NOT_STRINGS],
+)
+def test_a_value_under_a_key_that_is_not_a_string_is_changed_by_its_api_spelled_path(
+    written, segment
+):
+    # 驗收第 1 條：路徑照 GET 給的寫法（`types` 的路徑）。
+    text = f"m:\n  {written}: a\n  n: 1\n"
+
+    assert _merged_written(text, f"m.{segment}", "c") == f"m:\n  {written}: c\n  n: 1\n"
+
+
+@pytest.mark.parametrize(
+    ("written", "sent"),
+    [pytest.param(written, sent, id=name) for name, written, sent, _ in _NOT_STRINGS],
+)
+def test_a_key_that_is_not_a_string_in_a_list_sent_back_whole_keeps_its_type_and_spelling(
+    written, sent
+):
+    # 驗收第 2 條：照頁面改清單一格的送法，整份送回（鍵照 GET 給的寫法）、只把 n 改成 2。
+    text = f"l:\n- {written}: a\n  n: 1\n"
+
+    assert _merged_written(text, "l", [{sent: "a", "n": 2}]) == f"l:\n- {written}: a\n  n: 2\n"
+
+
+def test_a_string_key_that_looks_like_a_number_is_still_matched_as_written():
+    # 護欄（驗收第 6 條）：字面相同的字串鍵照現行（先比字面）。
+    written = _merged_written("m:\n  '1': a\n  n: 1\n", "m.1", "c")
+
+    assert written == "m:\n  '1': c\n  n: 1\n"
+
+
+def test_an_unchanged_null_key_is_written_as_it_was():
+    # 驗收第 7 條：改同一個物件裡別的值，沒改的 `~` 鍵照原文寫（同 #488 的時間戳鍵）。
+    assert _merged_written("m:\n  ~: a\n  n: 1\n", "m.n", 2) == "m:\n  ~: a\n  n: 2\n"
+
+
+def _missed(text, path, value):
+    """回（有沒有丟 UnknownPath, 之後 dump 的全文）。"""
+    parsed = parse(text, "yaml")
+    try:
+        set_value(parsed, path, value)
+    except UnknownPath:
+        return True, dump(parsed)
+    return False, dump(parsed)
+
+
+@pytest.mark.parametrize(
+    ("text", "path"),
+    [
+        pytest.param("m:\n  true: a\n  n: 1\n", "m.1", id="one-on-a-true-key"),
+        pytest.param("m:\n  1: a\n", "m.true", id="true-on-a-one-key"),
+    ],
+)
+def test_a_path_segment_is_not_turned_into_a_number_or_bool_to_find_a_key(text, path):
+    # 護欄（驗收第 8 條）：擋「把路徑段轉成 int／bool 再查」的修法——Python 裡 `True == 1`，會改到
+    # 另一個鍵。GET 的寫法不同（`true`、`1`），對不到，照舊 UnknownPath、文件不動。
+    assert _missed(text, path, "c") == (True, text)
+
+
+# 同一個原因、同一種修法的其他寫法（驗收第 9 條；斷言照第 1、2 條：整份文字）。
+
+_ONE_INHERITED = "base: &b\n  1: a\nitems:\n- <<: *b\n  n: 1\n"
+_TWO_ITEMS = "l:\n- 1: a\n  n: 1\n- 2: b\n  n: 1\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "value", "expected"),
+    [
+        pytest.param("m:\n  1:\n    k: a\n", "m.1.k", "c", "m:\n  1:\n    k: c\n", id="mid-path"),
+        pytest.param("l:\n- 1: a\n", "l[0].1", "c", "l:\n- 1: c\n", id="list-index"),
+        pytest.param(
+            "m:\n  1: a\n  n: 1\n", "m", {"1": "a", "n": 2}, "m:\n  1: a\n  n: 2\n",
+            id="whole-object",
+        ),
+        pytest.param(
+            _ONE_INHERITED, "items", [{"1": "a", "n": 2}],
+            _ONE_INHERITED.replace("  n: 1\n", "  n: 2\n"), id="merge",
+        ),
+        pytest.param(
+            _TWO_ITEMS, "l", [{"2": "b", "n": 1}], "l:\n- 2: b\n  n: 1\n", id="drop-first"
+        ),
+        pytest.param(
+            "l:\n- m:\n    1: a\n  n: 1\n", "l", [{"m": {"1": "a"}, "n": 2}],
+            "l:\n- m:\n    1: a\n  n: 2\n", id="map-in-a-list-item",
+        ),
+        pytest.param(
+            "l:\n- 1: a\n  n: 1\n", "l", [{"1": "c", "n": 1}], "l:\n- 1: c\n  n: 1\n",
+            id="its-value-changed",
+        ),
+    ],
+)
+def test_other_spellings_of_a_key_that_is_not_a_string_keep_it_as_written(
+    text, path, value, expected
+):
+    assert _merged_written(text, path, value) == expected
