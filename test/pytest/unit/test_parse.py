@@ -2852,3 +2852,116 @@ def test_a_date_key_and_its_api_spelling_sent_together_are_kept_apart():
     read = values(parse(written, "yaml"))["m"]
 
     assert (read[_YAML_DAY], read[_YAML_DAY_SENT], len(read)) == ("x", "y", 3)
+
+
+# ── #507：同一個對照表裡兩個鍵在 GET 的寫法相同，改寫它就具名拒絕、文件不動 ─────────────────
+# 日期鍵 `2001-12-14` 與字串鍵 `'2001-12-14'`（整數 `1` 與 `'1'`、布林 `true` 與 `'true'`
+# 同理）在 GET 的 JSON 裡寫成同一個鍵，API 與欄位表只給得出一個。經過它的路徑、整個物件或整份
+# 清單送回含它，都具名拒絕（`UnrepresentableValue` 的一種，存草稿照同一條路回 422）。最上層的
+# 對照表只擋第一段是那幾個鍵的路徑：擋了其他鍵等於整份 config 不能改（§7.1 原則 5，協調工作
+# 階段定）。不用 `pytest.raises`：修之前改得成，紅在斷言。
+
+_ALIKE = "m:\n  2001-12-14: a\n  '2001-12-14': b\n  n: 1\nother: 1\n"
+_ALIKE_IN_A_LIST = "l:\n- 2001-12-14: a\n  '2001-12-14': b\n  n: 1\n"
+_ALIKE_AT_THE_TOP = "2001-12-14: a\n'2001-12-14': b\nother: 1\n"
+_ALIKE_MERGED = "base: &b\n  2001-12-14: a\nder:\n  <<: *b\n  '2001-12-14': b\n"
+
+
+def _refused_alike(text, path, value):
+    """回（有沒有被拒絕, 訊息, 之後 dump 的全文）。"""
+    parsed = parse(text, "yaml")
+    try:
+        set_value(parsed, path, value)
+    except core_errors.UnrepresentableValue as refused:
+        return True, str(refused), dump(parsed)
+    return False, "", dump(parsed)
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "value", "said"),
+    [
+        pytest.param(_ALIKE, "m.2001-12-14", "c", ("m", "'2001-12-14'", (2, 3)), id="the-key"),
+        pytest.param(_ALIKE, "m.n", 2, ("m", "'2001-12-14'", (2, 3)), id="through-it"),
+        pytest.param(
+            _ALIKE, "m", {"2001-12-14": "b", "n": 2}, ("m", "'2001-12-14'", (2, 3)),
+            id="whole-object",
+        ),
+        pytest.param(
+            _ALIKE_IN_A_LIST, "l", [{"2001-12-14": "b", "n": 2}],
+            ("l[0]", "'2001-12-14'", (2, 3)), id="whole-list",
+        ),
+        pytest.param(
+            _ALIKE_IN_A_LIST, "l[0].n", 2, ("l[0]", "'2001-12-14'", (2, 3)), id="list-index"
+        ),
+        pytest.param(
+            _ALIKE_IN_A_LIST + "- x: 1\n", "l", [{"x": 1}], ("l[0]", "'2001-12-14'", (2, 3)),
+            id="its-element-dropped",
+        ),
+        pytest.param(
+            "top:\n  m:\n    2001-12-14: a\n    '2001-12-14': b\n", "top.m.2001-12-14", "c",
+            ("top.m", "'2001-12-14'", (3, 4)), id="nested",
+        ),
+        pytest.param("m:\n  1: a\n  '1': b\n", "m.1", "c", ("m", "'1'", (2, 3)), id="int"),
+        pytest.param(
+            "m:\n  true: a\n  'true': b\n", "m.true", "c", ("m", "'true'", (2, 3)), id="bool"
+        ),
+        pytest.param(
+            _ALIKE_MERGED, "der.2001-12-14", "c", ("der", "'2001-12-14'", (2, 5)), id="merge"
+        ),
+        pytest.param(
+            _ALIKE_AT_THE_TOP, "2001-12-14", "c", ("最上層", "'2001-12-14'", (1, 2)),
+            id="one-of-them-at-the-top",
+        ),
+    ],
+)
+def test_set_value_refuses_to_rewrite_a_map_with_keys_spelled_alike(text, path, value, said):
+    # `said`：訊息要指名的（對照表路徑, 加引號那個鍵的原文寫法, 兩個鍵的行號）。
+    where, quoted, lines = said
+    refused, message, written = _refused_alike(text, path, value)
+
+    named = (f"「{where}」" in message, quoted in message, "下一步：" in message)
+    at = tuple(f"第 {line} 行" in message for line in lines)
+    assert (refused, named, at, written) == (True, (True, True, True), (True, True), text)
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "value", "expected"),
+    [
+        pytest.param(
+            _ALIKE, "other", 2, _ALIKE.replace("other: 1\n", "other: 2\n"), id="another-key"
+        ),
+        pytest.param(
+            _ALIKE_AT_THE_TOP, "other", 2, _ALIKE_AT_THE_TOP.replace("other: 1\n", "other: 2\n"),
+            id="another-key-at-the-top",
+        ),
+        pytest.param(
+            "m:\n  2001-12-14: a\n  n: 1\n", "m.2001-12-14", "c", "m:\n  2001-12-14: c\n  n: 1\n",
+            id="only-the-date-key",
+        ),
+        pytest.param(
+            "m:\n  '2001-12-14': b\n  n: 1\n", "m.2001-12-14", "c",
+            "m:\n  '2001-12-14': c\n  n: 1\n", id="only-the-string-key",
+        ),
+        pytest.param(
+            "a:\n  k: 1\nb:\n  k: 2\n", "a.k", 3, "a:\n  k: 3\nb:\n  k: 2\n", id="across-two-maps"
+        ),
+    ],
+)
+def test_set_value_without_keys_spelled_alike_in_the_way_works_as_before(
+    text, path, value, expected
+):
+    assert _refused_alike(text, path, value) == (False, "", expected)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("m:\n  !!str 5: a\n  n: 1\n", id="tagged-key"),
+        pytest.param("m:\n  ? [a, b]\n  : 1\n  n: 1\n", id="complex-key"),
+    ],
+)
+def test_set_value_through_a_map_with_a_key_the_api_cannot_spell_is_not_refused(text):
+    # 帶標籤的鍵（GET 序列化不了，#508）、複合鍵：找同寫法的鍵時不因為它們丟錯，照常改得成。
+    refused, message, written = _refused_alike(text, "m.n", 2)
+
+    assert (refused, message, values(parse(written, "yaml"))["m"]["n"]) == (False, "", 2)
