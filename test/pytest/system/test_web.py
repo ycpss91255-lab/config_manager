@@ -12338,8 +12338,9 @@ def test_a_save_answered_by_an_unreadable_error_page_says_what_the_backend_answe
     page.wait_for_selector(f"{_SAVE_ERROR}:not([hidden])")
     said = page.inner_text(_SAVE_ERROR)
     assert (
-        "後端回了 502" in said, "下一步：查看後端服務的紀錄" in said, "後端沒有回應" in said,
-    ) == (True, True, False), said
+        "後端回了 502" in said, "沒有附原因" in said, "下一步：查看後端服務的紀錄" in said,
+        "後端沒有回應" in said,
+    ) == (True, True, True, False), said
 
 
 def test_a_read_answered_with_200_but_unreadable_says_the_backend_answered(open_page, listing):
@@ -12388,8 +12389,9 @@ def test_an_unreadable_error_page_is_reported_by_its_status(open_page, listing, 
     said = _one_action_fails(open_page, listing, case, _bad_gateway)
 
     assert (
-        "後端回了 502" in said, "下一步：查看後端服務的紀錄" in said, "後端沒有回應" in said,
-    ) == (True, True, False), said
+        "後端回了 502" in said, "沒有附原因" in said, "下一步：查看後端服務的紀錄" in said,
+        "後端沒有回應" in said,
+    ) == (True, True, True, False), said
 
 
 def test_every_response_body_is_read_by_the_one_reader():
