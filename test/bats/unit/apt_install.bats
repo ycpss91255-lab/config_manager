@@ -198,3 +198,15 @@ instructions() {
   [ "$(instructions | grep '^RUN' | grep -oF 'apt_install.sh' | wc -l)" -eq 2 ]
   [ "$(instructions | grep '^RUN' | grep -F 'apt_install.sh' | grep -cvF 'apt_install.sh /etc/apt/sources.list.d/debian.sources "${APT_MIRROR}"')" -eq 0 ]
 }
+
+@test "鏡像主機名裡含有 deb.debian.org、sources 已經指向它（第二層的情況）：URI 不被再換一次（#500）" {
+  # cdn-fastly.deb.debian.org 是 deb.debian.org 的別名之一。第一層已經把 sources 指向它，第二層再呼叫一次：
+  # 只換「://deb.debian.org/」整段的話不會碰到它；換子字串的話會變成 cdn-fastly.cdn-fastly.deb.debian.org。
+  sed -i 's|://deb.debian.org/|://cdn-fastly.deb.debian.org/|' "${SOURCES}"
+  plan 0 0
+
+  install_with cdn-fastly.deb.debian.org
+
+  [ "$(uris_at 1)" = "http://cdn-fastly.deb.debian.org/debian http://cdn-fastly.deb.debian.org/debian-security" ]
+  [ "$(uris_at 2)" = "http://cdn-fastly.deb.debian.org/debian http://cdn-fastly.deb.debian.org/debian-security" ]
+}
