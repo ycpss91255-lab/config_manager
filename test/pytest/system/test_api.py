@@ -7860,6 +7860,59 @@ def test_inspect_a_broken_file_names_the_parser_reason_without_a_format_suggesti
     assert ("expected ',' or ']'" in message, "改選" in message) == (True, False)
 
 
+# ── T9：JSON 的 NaN、Infinity、-Infinity 具名拒絕（#515）─────────────────────────────
+# 修之前偵測回 200（run 47732066823）、存草稿存下（讀碼推論）。偵測的建議是改值那一句，不換成
+# 格式候選句（F2 的例外）；存草稿的 422 指名那個欄位。
+
+
+def _inspected(api, source, fmt):
+    """偵測，回 (狀態碼, 回應或 detail)：修之前回 200，紅在斷言而不是 DID NOT RAISE。"""
+    try:
+        return 200, _post(api, "/api/inspect", {"source_path": source, "format": fmt})
+    except urllib.error.HTTPError as error:
+        return error.code, _detail(error)
+
+
+def test_inspect_a_json_with_nan_names_it_and_suggests_changing_the_value(api, sources_root):
+    source = _write_source(sources_root, "nan_515.json", b'{"a": NaN, "b": 1}\n')
+
+    code, detail = _inspected(api, source, "json")
+
+    message = str(detail.get("message", ""))
+    assert (
+        code,
+        detail.get("line"),
+        "「NaN」" in message,
+        "改成數字、字串或 null" in message,
+        "改選" in message,
+        message.count("（第"),
+    ) == (_UNPROCESSABLE, 1, True, True, False, 1)
+
+
+@pytest.mark.parametrize("written", ["NaN", "Infinity", "-Infinity"])
+def test_a_draft_with_a_literal_nan_or_infinity_is_refused_naming_the_field(
+    api, sources_root, repo, written
+):
+    # 經 API 寫（協調工作階段 12/7 定）：測試端的 json.dumps 把 float 的 nan、inf 寫成字面的
+    # NaN、Infinity、-Infinity。修之前存得下，開頭與 finally 都清草稿，不留給下一則。
+    content = b'{"a": 1.5}\n'
+    _clear_drafts(api)
+    try:
+        entry = _onboard_as(api, sources_root, f"draft_515_{written}.json", content, "json")
+        before = _get(api, "/api/drafts")
+        code, detail = _saved_or_refused(api, entry["uid"], {"a": float(written)})
+        after = _get(api, "/api/drafts")
+    finally:
+        _clear_drafts(api)
+
+    assert (code, _problem_paths(detail), after == before, _source_copy(repo, entry)) == (
+        _UNPROCESSABLE,
+        ["a"],
+        True,
+        content,
+    )
+
+
 # ── T9：YAML 1.2 是字串的 `=`、`<<`、`!!str` 讀成字串（#473）──────────────────────
 # 需求檔 §6.3「明確指定 YAML 1.2」：1.2 的 core schema 沒有 value、merge 兩種型別，裸 `=`、`<<`
 # 是字串；`!!str 0x1F` 明寫成字串。ruamel（typ='rt'）照 1.1 讀成帶標籤的物件，轉不了 JSON，單筆

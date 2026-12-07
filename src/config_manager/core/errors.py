@@ -258,6 +258,15 @@ class SyntaxParse(ParseError):
         return f"{self.message}。下一步：{self.suggestion}"
 
 
+class NonFiniteNumber(SyntaxParse):
+    """json 裡有 `NaN`、`Infinity` 或 `-Infinity`（#515）。
+
+    RFC 8259 沒有這三個字：Python 的 json 照收，別的解析器拒絕——同一份檔案兩種結果（N-1）。是
+    `SyntaxParse` 的一種（偵測、驗證、存草稿、取單筆內容照語法錯誤那條路），但建議**不換成**格式
+    候選句（第 7 批 F2 的例外）：照 yaml 讀它們會變成字串，建議改選格式等於建議靜默改值（N-2）。
+    """
+
+
 class UnknownPath(ParseError):
     r"""`set_value` 的路徑在這份 config 裡找不到對應的值（#17）。
 
