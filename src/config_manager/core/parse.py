@@ -549,21 +549,23 @@ def _parse_json(text: str) -> str:
 
 
 # 字串（含跳脫）或 NaN、Infinity、-Infinity：依序找，字串整段吃掉，裡面拼出的字不算。
-_JSON_STRING_OR_CONSTANT = re.compile(r'"(?:[^"\\]|\\.)*"|-?Infinity|NaN')
+# 比對到這三個字時 `constant` 組有值；比對到字串時是 None。
+_JSON_STRING_OR_CONSTANT = re.compile(r'"(?:[^"\\]|\\.)*"|(?P<constant>-?Infinity|NaN)')
 
 
 def _non_finite_at(text: str, name: str) -> NoReturn:
     """`json.loads` 讀到 `NaN`、`Infinity`、`-Infinity` 時呼叫（`parse_constant`，#515）。
 
-    RFC 8259 沒有這三個字：Python 照收、別的解析器拒絕，同一份檔案兩種結果（N-1）；照收的話取單筆
-    內容還會把那個值給成 null（不變式 2）。所以當成語法錯誤（`NonFiniteNumber`），指出那個字的行與欄，
-    和其他語法錯誤一樣報第一個。`parse_constant` 只拿到字、拿不到位置：解析器依序讀，讀到它之前的
-    原文都合法、字串成對，原文裡第一個字串以外的這三個字就是它（`-Infinity` 從 `-` 算）。行、欄的
-    算法和 `JSONDecodeError` 的 `lineno`／`colno` 相同。
+    RFC 8259 沒有這三個字：Python 照收、別的解析器拒絕，同一份檔案兩種結果（N-1）；
+    照收的話，取單筆內容還會把那個值給成 null（不變式 2）。所以當成語法錯誤
+    （`NonFiniteNumber`），指出那個字的行與欄，和其他語法錯誤一樣報第一個。
+
+    `parse_constant` 只拿到字、拿不到位置：解析器依序讀，讀到它之前的原文都合法、
+    字串成對，所以原文裡第一個字串以外的這三個字就是它（`-Infinity` 從 `-` 算）。
+    行、欄的算法和 `JSONDecodeError` 的 `lineno`／`colno` 相同。
     """
-    start = next(
-        found.start() for found in _JSON_STRING_OR_CONSTANT.finditer(text) if found[0] != '"'
-    )
+    matches = _JSON_STRING_OR_CONSTANT.finditer(text)
+    start = next(found.start() for found in matches if found["constant"])
     column = start - text.rfind("\n", 0, start)
     reason = f"「{name}」不是 JSON 的值，別的解析器讀不了（欄 {column}）"
     raise _syntax_error("json", reason, text.count("\n", 0, start) + 1, NonFiniteNumber)
