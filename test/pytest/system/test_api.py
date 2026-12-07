@@ -6541,7 +6541,7 @@ def test_a_json_duplicate_key_is_still_adopted_under_warn(own_api, fresh_sources
 _AOT_SUB = (
     "title = 'a'\n\n[[cam]]\nname = \"front\"\n[cam.lens]\nmm = 50  # 標準\n\n"
     "[[cam]]\nname = 'rear'\n[cam.lens]\nmm = 0x23\n"
-).encode("utf-8")
+).encode()
 _AOT_SUB_DRIFTED = _AOT_SUB.replace(b"title = 'a'", b"title = 'b'")
 
 
