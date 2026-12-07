@@ -11,7 +11,8 @@
 
 重複 key **列出所有出現行號**（不是只報第二次）。底層解析器做不到這件事：ruamel／tomlkit／
 configobj 遇重複直接拋錯、只帶第二次出現的行；json.loads 更是靜默取後者。所以這裡自己做
-一次依格式範圍（yaml 同一父層、toml 同一表、json 同一物件、ini 同一區段）的原始掃描。
+一次依格式範圍（yaml 同一父層、toml 同一表、json 同一物件、ini 同一區段）的原始掃描；toml 的
+表格陣列每一筆條目底下的子表格各自是一個表（#514）。
 
 也因為那三個解析器讀不了重複 key，yaml／toml／ini 有重複 key 時內容本身解析不了：這時不論
 `.lintrc.toml` 的 `duplicate_key` 設成什麼都是 error——系統自己讀不了的內容不能寫進來源（#460；
@@ -29,6 +30,7 @@ configobj 遇重複直接拋錯、只帶第二次出現的行；json.loads 更�
 from __future__ import annotations
 
 import re
+import tomllib
 from collections.abc import Mapping
 
 from config_manager.core.errors import SyntaxParse
@@ -204,7 +206,10 @@ def _open_item(stack: list[tuple[int, object]], dash_indent: int, number: int) -
     stack.append((dash_indent, ("item", number)))
 
 
-# toml：範圍是同一個表。`[[陣列表]]` 每次出現都是新的一筆，以表頭行號區分。
+# toml：範圍是同一個表。表頭照 TOML 的鍵語法拆成一段一段比（`[cam . lens]`、`["cam".lens]` 和
+# `[cam.lens]` 是同一個表）。`[[陣列表]]` 每次出現都是新的一筆條目，以表頭行號區分；之後路徑經過
+# 它的表頭（`[cam.lens]`、`[[cam.mode]]`）屬於最近那一筆（TOML 1.0.0：對表格陣列的參照指向最近
+# 定義的那一筆），所以不同條目底下的同名子表格是不同的表（#514）。
 _TOML_TABLE = re.compile(r"^\s*(\[\[?)\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$")
 _TOML_KEY = re.compile(r"^\s*(?P<key>[A-Za-z0-9_.\-]+|\"[^\"]*\"|'[^']*')\s*=")
 
@@ -212,17 +217,50 @@ _TOML_KEY = re.compile(r"^\s*(?P<key>[A-Za-z0-9_.\-]+|\"[^\"]*\"|'[^']*')\s*=")
 def _toml_keys(lines: list[str]) -> dict[tuple[_Scope, str], list[int]]:
     seen: dict[tuple[_Scope, str], list[int]] = {}
     scope: _Scope = ()
+    # 每個表格陣列（拆好的路徑）最近一筆條目的表頭行號。舊條目底下的表格陣列不清掉：範圍裡上層條目
+    # 的行號在前面，多帶一個舊數字不會讓兩個不同的表撞在一起，同一筆條目裡的表頭看到的也是同一份。
+    entries: dict[tuple[str, ...], int] = {}
     for number, raw in enumerate(lines, start=1):
         line = raw.rstrip("\r")
         header = _TOML_TABLE.match(line)
         if header:
-            name = header.group(2)
-            scope = (name, number) if header.group(1) == "[[" else (name,)
+            keys = _toml_header_keys(header.group(2))
+            if header.group(1) == "[[":
+                entries[keys] = number
+            scope = _toml_scope(keys, entries)
             continue
         match = _TOML_KEY.match(line)
         if match:
             _record(seen, scope, match.group("key"), number)
     return seen
+
+
+def _toml_header_keys(name: str) -> tuple[str, ...]:
+    """表頭照 TOML 的鍵語法拆成一段一段：點號兩側的空白、引號與跳脫交給標準庫的 tomllib 照規格讀。
+
+    表頭本身不合法（例如 `[a b]`）時照原文當一段，和拆之前一樣：那份內容解析不了，`check` 照舊回
+    語法錯誤或掃描的結果。
+    """
+    try:
+        table = tomllib.loads(f"[{name}]")
+    except tomllib.TOMLDecodeError:
+        return (name,)
+    keys: list[str] = []
+    while table:
+        key, table = next(iter(table.items()))
+        keys.append(key)
+    return tuple(keys)
+
+
+def _toml_scope(keys: tuple[str, ...], entries: Mapping[tuple[str, ...], int]) -> _Scope:
+    """表頭的範圍：一段一段的鍵；走到的路徑是表格陣列時，在那一段後面帶上它最近一筆條目的行號。"""
+    scope: list[object] = []
+    for depth, key in enumerate(keys, start=1):
+        scope.append(key)
+        entry = entries.get(keys[:depth])
+        if entry is not None:
+            scope.append(entry)
+    return tuple(scope)
 
 
 # json：範圍是同一個物件。json.loads 對重複 key 靜默取後者，所以要自己走一遍字元：

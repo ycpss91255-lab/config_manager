@@ -6533,6 +6533,113 @@ def test_a_json_duplicate_key_is_still_adopted_under_warn(own_api, fresh_sources
     ) == (200, ["adopt"], {"a": 2})
 
 
+# ── T9：TOML 表格陣列每筆條目底下的同名子表格不是重複 key（#514）──────────────────────────────────
+# 每一筆 `[[cam]]` 條目各有一個 `[cam.lens]`、各有一個 `mm`：合法的 TOML（兩個 `mm` 分屬兩筆條目）。
+# 存草稿、偏離處置、進版都不該把它當成重複 key 擋下。動作的回應先收下再斷言：修之前存草稿、納入、
+# 進版回 422，紅在斷言、不是紅在動作那一步。
+
+_AOT_SUB = (
+    "title = 'a'\n\n[[cam]]\nname = \"front\"\n[cam.lens]\nmm = 50  # 標準\n\n"
+    "[[cam]]\nname = 'rear'\n[cam.lens]\nmm = 0x23\n"
+).encode()
+_AOT_SUB_DRIFTED = _AOT_SUB.replace(b"title = 'a'", b"title = 'b'")
+
+
+def _aot_drifted(api, sources_root, name):
+    """納管 SUB 後在介面外把目標的 title 改成 'b'（偏離）。不用 `_drifted`（寫死 yaml），也不用
+    `_drifted_under_warn`（會把 duplicate_key 設成 warn：修之前納入與進版也成功，紅不起來）。"""
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, name, _AOT_SUB, "toml")
+    pathlib.Path(entry["target"]).write_bytes(_AOT_SUB_DRIFTED)
+    return entry
+
+
+def _saved_warnings(api, uid, edits):
+    """存草稿，回 (狀態碼, 回應頂層的 warnings)；存不成時第二格是 detail（`_saved_or_refused` 存成
+    時不回本文，看不到 warnings）。"""
+    try:
+        saved = _post(api, "/api/drafts", {"uid": uid, "edits": edits})
+    except urllib.error.HTTPError as error:
+        return error.code, _detail(error)
+    return 200, saved.get("warnings")
+
+
+def _adopted_warnings(api, uid):
+    """按一次「先納入、待修正」，回 (狀態碼, 回應的 warnings)；被拒時第二格是 detail。"""
+    try:
+        adopted = _post(api, f"/api/configs/{uid}/resolve", {"action": "adopt_draft"})
+    except urllib.error.HTTPError as error:
+        return error.code, _detail(error)
+    return 200, adopted.get("warnings")
+
+
+def test_a_toml_config_with_a_subtable_in_each_array_entry_saves_a_draft_without_warnings(
+    api, sources_root
+):
+    # 只改表格陣列以外的 title：修之前 422「key「mm」重複出現於第 6、11 行」。
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, "aot_sub_title.toml", _AOT_SUB, "toml")
+    try:
+        saved = _saved_warnings(api, entry["uid"], {"title": "b"})
+    finally:
+        _clear_drafts(api)
+
+    assert saved == (200, [])
+
+
+def test_a_toml_array_with_a_subtable_in_each_entry_sent_back_whole_is_saved(api, sources_root):
+    # 照頁面的送法：改第一筆的 name，整個 cam 送回。
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, "aot_sub_whole.toml", _AOT_SUB, "toml")
+    sent = _get(api, f"/api/configs/{entry['uid']}")["values"]["cam"]
+    sent[0]["name"] = "F"
+    try:
+        saved = _saved_or_refused(api, entry["uid"], {"cam": sent})
+    finally:
+        _clear_drafts(api)
+
+    assert saved == (200, {})
+
+
+def test_a_drifted_toml_config_with_a_subtable_in_each_entry_is_adopted_into_the_source(
+    api, sources_root, repo
+):
+    entry = _aot_drifted(api, sources_root, "aot_sub_adopt.toml")
+
+    code, said, _ = _resolved(api, entry["uid"], "adopt")
+
+    assert (code, said, _source_copy(repo, entry)) == (200, "", _AOT_SUB_DRIFTED)
+
+
+def test_a_drifted_toml_config_with_a_subtable_in_each_entry_is_loaded_and_promoted(
+    api, sources_root
+):
+    # 「先納入、待修正」：修之前載得進草稿，但回應的 warnings 有那則 error 級的「重複」，進版 422。
+    entry = _aot_drifted(api, sources_root, "aot_sub_adopt_draft.toml")
+    try:
+        adopted = _adopted_warnings(api, entry["uid"])
+        promoted = _promoted(api)
+    finally:
+        _clear_drafts(api)
+
+    assert (adopted, promoted) == ((200, []), (200, "", []))
+
+
+def test_under_warn_a_toml_config_with_a_subtable_in_each_entry_has_no_duplicate_warning(
+    own_api, fresh_sources, fresh_repo
+):
+    # duplicate_key = "warn" 時修之前存得成，但存草稿的 warnings 與重開面板的 draft_warnings 一直
+    # 掛著不實的「重複」警告。用這一則自己的服務與設定庫（`own_api`，同 #460）：.lintrc.toml 不會
+    # 留在共用的設定庫。
+    entry = _onboard_as(own_api, fresh_sources, "aot_sub_warn.toml", _AOT_SUB, "toml")
+    _write_lintrc(fresh_repo, '[toml]\nduplicate_key = "warn"\n')
+
+    saved = _saved_warnings(own_api, entry["uid"], {"title": "b"})
+    shown = _get(own_api, f"/api/configs/{entry['uid']}").get("draft_warnings")
+
+    assert (saved, shown) == ((200, []), [])
+
+
 # ── T9：頂層不是物件的設定檔，先納入有錯不載入（#465）────────────────────────────────
 # 來源整份是一個陣列或單一值（yaml／json）時，區塊沒有欄位表、頁面上改不了：目標有第 1、2 層的 error
 # 就不載入草稿（看的是來源，不是目標）；帶 `rule` 的照載（第 3 層只警告）。被拒與進版被擋時的下一步

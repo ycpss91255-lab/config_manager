@@ -13,6 +13,10 @@ yaml／toml／json 的等價內容，結果一致。每個問題除了行號與�
 核心層：純函式，收字串、回問題清單，不碰檔案。
 """
 
+import pytest
+
+from config_manager.core.errors import SyntaxParse
+from config_manager.core.parse import parse
 from config_manager.core.schema_check import field_hints
 from config_manager.core.validate import check
 
@@ -182,6 +186,113 @@ def test_toml_duplicate_key_in_the_same_table_lists_every_line():
     problems = check(text, "toml")
 
     assert [p.lines for p in problems] == [(1, 3)]
+
+
+# toml 的表格陣列（#514）：每一筆 `[[cam]]` 條目底下的 `[cam.lens]` 是那一筆自己的表（TOML
+# 1.0.0：對表格陣列的參照指向最近定義的那一筆），不同條目的同名子表格不是重複；同一個表裡的
+# 同名 key 才是。表頭照 TOML 的鍵語法比（點號兩側的空白、引號不算）。SUB 是 #514 的原文：兩個
+# `mm` 分屬兩筆條目。
+_TOML_SUB = (
+    "title = 'a'\n\n[[cam]]\nname = \"front\"\n[cam.lens]\nmm = 50  # 標準\n\n"
+    "[[cam]]\nname = 'rear'\n[cam.lens]\nmm = 0x23\n"
+)
+
+_TOML_KEYS_UNDER_DIFFERENT_ENTRIES = [
+    pytest.param(_TOML_SUB, id="sub-table"),
+    pytest.param(
+        "title = 'a'\n\n[[cam]]\nname = \"front\"\nmm = 50\n\n[[cam]]\nname = 'rear'\nmm = 35\n",
+        id="flat",
+    ),
+    pytest.param(
+        "[[cam]]\n[cam.lens.x]\nmm = 1\n\n[[cam]]\n[cam.lens.x]\nmm = 2\n", id="deeper-sub-table"
+    ),
+    pytest.param(
+        "[[cam]]\n[[cam.mode]]\nfps = 30\n[cam.lens]\nmm = 1\n\n"
+        "[[cam]]\n[[cam.mode]]\nfps = 60\n[cam.lens]\nmm = 2\n",
+        id="sub-table-after-an-entry-array",
+    ),
+    pytest.param(
+        "[srv]\nport = 1\n\n[[srv.cam]]\n[srv.cam.lens]\nmm = 1\n\n"
+        "[[srv.cam]]\n[srv.cam.lens]\nmm = 2\n",
+        id="array-under-a-table",
+    ),
+    pytest.param(
+        "[[cam]]\n[cam . lens]\nmm = 1\n\n[[cam]]\n[cam . lens]\nmm = 2\n", id="spaced-header"
+    ),
+    pytest.param(
+        '[[cam]]\n["cam".lens]\nmm = 1\n\n[[cam]]\n["cam".lens]\nmm = 2\n', id="quoted-header"
+    ),
+]
+
+
+@pytest.mark.parametrize("text", _TOML_KEYS_UNDER_DIFFERENT_ENTRIES)
+def test_toml_keys_under_different_array_entries_are_not_duplicates(text):
+    assert check(text, "toml") == []
+
+
+# 每格：(內容, 重複的 key, 全部行號)。依 TOML 這幾份都不合法、解析不了，`check` 回掃描的結果
+# （error）。
+_TOML_KEYS_REPEATED_IN_ONE_TABLE = [
+    pytest.param(
+        ('[[cam]]\nname = "front"\n[cam.lens]\nmm = 50\nmm = 51\n', "mm", (4, 5)),
+        id="in-one-entry",
+    ),
+    pytest.param(
+        ("[[cam]]\n[cam.lens]\nmm = 50\n[cam.lens]\nmm = 51\n", "mm", (3, 5)),
+        id="entry-table-twice",
+    ),
+    # 擋「每個表頭都記行號」的錯修法。
+    pytest.param(("[a]\nx = 1\n\n[a]\nx = 2\n", "x", (2, 5)), id="table-twice"),
+    # 名字和表格陣列同開頭、但不在它底下：擋「一般表頭一律帶上最近一筆條目」與「只比名字開頭」
+    # 的錯修法。
+    pytest.param(
+        ("[[cam]]\n[camera]\nk = 1\n\n[[cam]]\n[camera]\nk = 2\n", "k", (3, 7)),
+        id="lookalike-name-between-entries",
+    ),
+    # 同一個表、兩次表頭寫法不同：照鍵語法拆表頭後是同一個表。
+    pytest.param(
+        ("[a.b]\nx = 1\n\n[a . b]\nx = 2\n", "x", (2, 5)), id="table-twice-spelled-differently"
+    ),
+]
+
+
+@pytest.mark.parametrize("case", _TOML_KEYS_REPEATED_IN_ONE_TABLE)
+def test_a_toml_key_repeated_in_one_table_is_a_duplicate_listing_every_line(case):
+    text, key, lines = case
+
+    found = [(p.lines, p.severity, f"key「{key}」" in p.message) for p in check(text, "toml")]
+
+    assert found == [(lines, "error", True)]
+
+
+def _syntax_error_line(text):
+    """`parse()` 對同一份內容丟出的語法錯誤行號（期望值不寫死）。"""
+    try:
+        parse(text, "toml")
+    except SyntaxParse as error:
+        return error.line
+    return None
+
+
+def test_a_syntax_error_in_a_toml_array_of_tables_is_reported_instead_of_a_duplicate():
+    # 解析不了時 `check` 先回重複 key 的掃描結果；兩筆條目各自的 `mm` 不是重複，回的要是真正的
+    # 語法錯誤。
+    text = _TOML_SUB + "oops = \n"
+
+    found = [
+        (p.line, p.message.startswith("toml 語法錯誤，解析不下去")) for p in check(text, "toml")
+    ]
+
+    assert found == [(_syntax_error_line(text), True)]
+
+
+def test_a_malformed_toml_table_header_is_still_a_syntax_error():
+    # 護欄（撰稿者加的，#514）：表頭照 TOML 的鍵語法拆，拆不了的表頭照舊回語法錯誤，不是丟例外。
+    problems = check("[a b]\nx = 1\n", "toml")
+
+    found = [p.message.startswith("toml 語法錯誤，解析不下去") for p in problems]
+
+    assert found == [True]
 
 
 def test_toml_indentation_is_not_judged():
