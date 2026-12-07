@@ -6,14 +6,17 @@ json 的原地替換（F9）：整份 json.dumps 重寫會把沒改的一行陣�
 照路徑一段一段往下找留在 `core/parse` 的 `_json_with`：找不到時經 `core/parse` 的 `_child` 丟
 `UnknownPath`（和 yaml／toml 同一句），一起搬過來就要反過來 import `core/parse`。
 
-從 `core/parse.py` 原樣搬出（#513），因為那支已經貼近 pylint 的 1000 行上限。
+從 `core/parse.py` 原樣搬出（#513），因為那支已經貼近 pylint 的 1000 行上限。新值有 nan、inf 時
+具名拒絕（`refuse_non_finite`，#515），`_json_with` 找到位置後呼叫。
 """
 
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, cast
 
+from config_manager.core.errors import UnrepresentableValue
 from config_manager.core.value_match import keep_double, same, twins
 
 _JSON = json.JSONDecoder()
@@ -40,6 +43,28 @@ def json_members(text: str, start: int) -> dict[str | int, tuple[int, int]]:
         if text[index] == ",":
             index = json_skip(text, index + 1)
     return members
+
+
+def refuse_non_finite(value: object, path: str) -> None:
+    """新值（清單、物件裡的也算）有 nan、inf、-inf → `UnrepresentableValue`，文件不動（#515）。
+
+    寫出去就是 `NaN`、`Infinity`、`-Infinity`：RFC 8259 沒有這三個字，別的解析器讀不了，`core/parse`
+    也不收。擋整個送來的值、不只擋真的會寫出的那幾處：送來的值含這三個字就拒絕（協調工作階段
+    12/7 定），訊息也才說得出路徑——寫新值的 `_json_dumps` 不知道路徑。
+    """
+    if _has_non_finite(value):
+        raise UnrepresentableValue(
+            f"「{path}」的新值有 NaN 或 Infinity，JSON 沒有這種值、寫出去別的解析器讀不了。"
+            "下一步：改成數字、字串或 null"
+        )
+
+
+def _has_non_finite(value: object) -> bool:
+    if isinstance(value, dict):
+        return any(map(_has_non_finite, value.values()))
+    if isinstance(value, list):
+        return any(map(_has_non_finite, value))
+    return isinstance(value, float) and not math.isfinite(value)
 
 
 def json_splice(text: str, start: int, end: int, value: object) -> str:

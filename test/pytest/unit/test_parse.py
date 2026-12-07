@@ -1089,6 +1089,119 @@ def test_other_formats_that_parse_lists_the_candidates_without_yaml_when_json_pa
     assert {key: core_parse.other_formats_that_parse(*key) for key in cases} == cases
 
 
+# ── #515：JSON 的 NaN、Infinity、-Infinity 具名拒絕，讀與寫都一樣 ─────────────────────
+# 這三個字不是 JSON（RFC 8259），別的解析器拒絕、Python 照收；取單筆內容還把那個值給成
+# null（run 47732066823）。讀到就是語法錯誤，指出那個字的行與欄；建議是改值那一句，不換成
+# 格式候選句（F2 的例外，協調工作階段 12/7 定：照 yaml 讀這幾個字會變成字串）。新值有
+# nan、inf 也具名拒絕，文件不動。修之前照收，輔助回 None／False，紅在斷言。
+
+
+def _json_refused_at(text: str, name: str, column: int) -> tuple[object, ...] | None:
+    """json 解析被拒時的（行, 原因指名「name」, 原因含「（欄 column）」, 建議是改值那一句,
+    建議有沒有「改選」, 「（第」出現幾次）；照收回 None。"""
+    try:
+        parse(text, "json")
+    except SyntaxParse as error:
+        return (
+            error.line,
+            f"「{name}」" in error.reason,
+            f"（欄 {column}）" in error.reason,
+            "改成數字、字串或 null" in error.suggestion,
+            "改選" in error.suggestion,
+            str(error).count("（第"),
+        )
+    return None
+
+
+def test_json_nan_is_refused_as_a_syntax_error_at_its_line_and_column():
+    # `NaN` 的第一個字元在第 1 行第 7 欄；照 yaml 讀得過，建議不能換成「內容也可解析為 yaml」。
+    refused = _json_refused_at('{"a": NaN, "b": 1}\n', "NaN", 7)
+
+    assert refused == (1, True, True, True, False, 1)
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "line", "column"),
+    [
+        pytest.param('{"a": Infinity, "b": 1}\n', "Infinity", 1, 7, id="infinity"),
+        pytest.param('{"a": -Infinity, "b": 1}\n', "-Infinity", 1, 7, id="minus-infinity"),
+        pytest.param('{"a": [1, NaN]}\n', "NaN", 1, 11, id="in-an-array"),
+        pytest.param('{"a": {"b": NaN}}\n', "NaN", 1, 13, id="in-a-nested-object"),
+        pytest.param('{\n  "a": 1,\n  "b": NaN\n}\n', "NaN", 3, 8, id="on-line-3"),
+        # 字串裡（含跳脫的引號）拼出的 NaN 不算：欄要對到字串外的那一個。
+        pytest.param(
+            '{"s": "say \\"NaN\\"", "b": NaN}\n', "NaN", 1, 27, id="after-a-string-spelling-it"
+        ),
+    ],
+)
+def test_json_nan_and_infinity_elsewhere_are_refused_the_same_way(text, name, line, column):
+    assert _json_refused_at(text, name, column) == (line, True, True, True, False, 1)
+
+
+def _json_write_refused(text: str, path: str, value: object) -> tuple[bool, str]:
+    """（`set_value` 有沒有丟 `UnrepresentableValue`, 之後的文件全文）。"""
+    parsed = parse(text, "json")
+    try:
+        set_value(parsed, path, value)
+    except core_errors.UnrepresentableValue:
+        return True, dump(parsed)
+    return False, dump(parsed)
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "value"),
+    [
+        pytest.param('{"a": 1.5}\n', "a", float("nan"), id="nan"),
+        pytest.param('{"a": 1.5}\n', "a", float("inf"), id="inf"),
+        pytest.param('{"a": 1.5}\n', "a", float("-inf"), id="minus-inf"),
+        # 清單裡新增的那一項、物件裡的一個成員也算（擋「只檢查最外層」的錯修法）。
+        pytest.param('{"a": [1.5]}\n', "a", [1.5, float("nan")], id="in-a-list"),
+        pytest.param('{"a": {"b": 1.5}}\n', "a", {"b": float("nan")}, id="in-an-object"),
+    ],
+)
+def test_a_json_value_set_to_nan_or_infinity_is_refused_and_the_document_is_unchanged(
+    text, path, value
+):
+    assert _json_write_refused(text, path, value) == (True, text)
+
+
+def test_legal_json_numbers_are_still_read_and_written_as_written():
+    # 護欄：小數點、負零、指數、超出 64 位元的整數照舊接受；改別的值時照原文寫。
+    text = '{"a": 1.0, "b": -0, "c": 1e10, "d": 123456789012345678901234567890, "e": 1}\n'
+    parsed = parse(text, "json")
+    set_value(parsed, "e", 2)
+
+    assert dump(parsed) == text.replace('"e": 1}', '"e": 2}')
+
+
+def test_json_1e400_is_still_accepted_and_kept_as_written():
+    # 護欄：`1e400` 讀成 inf，要不要擋另判（#515「不在這張」）；修法不可順手擋掉——解析
+    # 照收，改別的值時它照原文寫。
+    parsed = parse('{"a": 1e400, "b": 1}\n', "json")
+    set_value(parsed, "b", 2)
+
+    assert dump(parsed) == '{"a": 1e400, "b": 2}\n'
+
+
+def test_json_strings_spelled_nan_or_infinity_stay_strings():
+    # 護欄：字串 "NaN"、"Infinity" 照舊讀成字串，改成字串 "-Infinity" 也照寫。
+    parsed = parse('{"a": "NaN", "b": "Infinity"}\n', "json")
+    read = values(parsed)
+    set_value(parsed, "b", "-Infinity")
+
+    assert (read, dump(parsed)) == (
+        {"a": "NaN", "b": "Infinity"},
+        '{"a": "NaN", "b": "-Infinity"}\n',
+    )
+
+
+def test_other_json_syntax_errors_still_suggest_the_formats_that_parse():
+    # 護欄：F2 的例外只給這三個字；其他語法錯誤照舊換成格式候選句。
+    error = _syntax("a: 1\n", "json")
+
+    assert error.suggestion == "內容也可解析為 yaml，請確認是否應改選"
+
+
 # ── #402：寫法不合法的數字、日曆上不存在的日期 ─────────────────────────────────
 # #334 的 spike 量到的 9 個字樣：ruamel 把它們認成整數、浮點或時間戳，轉換時才失敗，
 # 拋出裸 IndexError／ValueError，沒有行號。讀取流程照 issue 量的寫法：parse 之後取值。

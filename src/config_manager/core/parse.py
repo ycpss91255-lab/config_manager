@@ -24,7 +24,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 import tomlkit
 from configobj import ConfigObj, ConfigObjError
@@ -38,6 +38,7 @@ from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
 from ruamel.yaml.representer import RoundTripRepresenter
 
 from config_manager.core.errors import (
+    NonFiniteNumber,
     ParseError,
     SyntaxParse,
     UnknownPath,
@@ -45,7 +46,12 @@ from config_manager.core.errors import (
     UnsupportedFormat,
 )
 from config_manager.core.ini_edit import ini_line_with, ini_rendered
-from config_manager.core.json_edit import json_members, json_skip, json_splice
+from config_manager.core.json_edit import (
+    json_members,
+    json_skip,
+    json_splice,
+    refuse_non_finite,
+)
 from config_manager.core.key_spelling import refuse_same_spelled
 from config_manager.core.toml_edit import toml_item
 from config_manager.core.value_match import keep_double, keyed_like, matched_key, same, twins
@@ -90,9 +96,14 @@ class Parsed:
 
 def parse(text: str, fmt: str) -> Parsed:
     """以 `fmt` 解析 `text`。解析不過時（`SyntaxParse`）順便看看其餘格式讀不讀得過：讀得過就把
-    建議改成候選句——格式選錯該改的是格式選擇，不是檔案（第 7 批 F2）。"""
+    建議改成候選句——格式選錯該改的是格式選擇，不是檔案（第 7 批 F2）。
+
+    json 的 `NaN`、`Infinity`、`-Infinity`（`NonFiniteNumber`）是例外、建議照舊：照 yaml 讀這幾個字
+    會變成字串，建議改選格式等於建議靜默改值（N-2、不變式 2，#515）。"""
     try:
         return _parse_as(text, fmt)
+    except NonFiniteNumber:
+        raise  # F2 的例外：不換成格式候選句（見上）
     except SyntaxParse as error:
         candidates = other_formats_that_parse(text, fmt)
         if candidates:
@@ -152,6 +163,7 @@ _SUGGESTIONS: tuple[tuple[str, str, str], ...] = (
     ("json", "Expecting ':' delimiter", "鍵名後面少了冒號"),
     ("json", "Expecting value", "冒號或逗號後面少了值，或多了一個尾隨逗號"),
     ("json", "Unterminated string", "字串少了結尾的雙引號"),
+    ("json", "不是 JSON 的值", "把它改成數字、字串或 null"),  # #515，見 `_non_finite_at`
     ("yaml", "mapping values are not allowed here",
      "這一行的縮排或冒號位置不對（常見：上一行的值後面多了冒號，或這一行縮排比上一行深）"),
     ("yaml", "could not find expected ':'", "這一行像是鍵卻沒有冒號"),
@@ -175,13 +187,15 @@ def _escape_reason(reason: str) -> str:
     return "".join(f"\\x{ord(char):02x}" if char in _CONTROL_CHARS else char for char in reason)
 
 
-def _syntax_error(fmt: str, reason: str, line: int | None) -> SyntaxParse:
+def _syntax_error(
+    fmt: str, reason: str, line: int | None, kind: type[SyntaxParse] = SyntaxParse
+) -> SyntaxParse:
     reason = _escape_reason(reason.strip())
     loc = f"（第 {line} 行）" if line is not None else ""
     suggestion = next(
         (hint for hint_fmt, said, hint in _SUGGESTIONS if hint_fmt == fmt and said in reason), ""
     )
-    return SyntaxParse(f"{fmt} 語法錯誤，解析不下去{loc}：{reason}", line, reason, suggestion)
+    return kind(f"{fmt} 語法錯誤，解析不下去{loc}：{reason}", line, reason, suggestion)
 
 
 def dump(parsed: Parsed) -> str:
@@ -527,11 +541,34 @@ def _dump_toml(document: object) -> str:
 
 def _parse_json(text: str) -> str:
     try:
-        json.loads(text)
+        json.loads(text, parse_constant=lambda name: _non_finite_at(text, name))
     except json.JSONDecodeError as exc:
         # 欄位置另寫成「欄 N」：「（第」只能出現一次（行號那次），頁面與測試都靠它辨識行號。
         raise _syntax_error("json", f"{exc.msg}（欄 {exc.colno}）", exc.lineno) from exc
     return text
+
+
+# 字串（含跳脫）或 NaN、Infinity、-Infinity：依序找，字串整段吃掉，裡面拼出的字不算。
+# 比對到這三個字時 `constant` 組有值；比對到字串時是 None。
+_JSON_STRING_OR_CONSTANT = re.compile(r'"(?:[^"\\]|\\.)*"|(?P<constant>-?Infinity|NaN)')
+
+
+def _non_finite_at(text: str, name: str) -> NoReturn:
+    """`json.loads` 讀到 `NaN`、`Infinity`、`-Infinity` 時呼叫（`parse_constant`，#515）。
+
+    RFC 8259 沒有這三個字：Python 照收、別的解析器拒絕，同一份檔案兩種結果（N-1）；
+    照收的話，取單筆內容還會把那個值給成 null（不變式 2）。所以當成語法錯誤
+    （`NonFiniteNumber`），指出那個字的行與欄，和其他語法錯誤一樣報第一個。
+
+    `parse_constant` 只拿到字、拿不到位置：解析器依序讀，讀到它之前的原文都合法、
+    字串成對，所以原文裡第一個字串以外的這三個字就是它（`-Infinity` 從 `-` 算）。
+    行、欄的算法和 `JSONDecodeError` 的 `lineno`／`colno` 相同。
+    """
+    matches = _JSON_STRING_OR_CONSTANT.finditer(text)
+    start = next(found.start() for found in matches if found["constant"])
+    column = start - text.rfind("\n", 0, start)
+    reason = f"「{name}」不是 JSON 的值，別的解析器讀不了（欄 {column}）"
+    raise _syntax_error("json", reason, text.count("\n", 0, start) + 1, NonFiniteNumber)
 
 
 # ── ini：configobj，ADR-00000029 指名的 INI lossless 選項 ──
@@ -790,6 +827,7 @@ def _json_with(text: str, segments: list[str | int], value: object, path: str) -
     start, end = json_skip(text, 0), len(text)
     for segment in segments:  # 至少一段（_segments 保證），起訖必被路徑指到的那個值覆寫
         start, end = _child(json_members(text, start), segment, path)
+    refuse_non_finite(value, path)  # 新值有 nan、inf → 具名拒絕、文件不動（#515）
     return text[:start] + json_splice(text, start, end, value) + text[end:]
 
 
