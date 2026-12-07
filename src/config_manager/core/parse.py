@@ -570,8 +570,11 @@ def _ini_document(text: str) -> object:
         payload = io.BytesIO(readable.encode("utf-8"))
         return ConfigObj(payload, encoding="utf-8", interpolation=False)
     except ConfigObjError as exc:
-        line = getattr(exc, "line_number", None)
-        raise _syntax_error("ini", str(exc), line or None) from exc
+        # 兩個以上的錯誤時，configobj 丟一個沒有行號的總括錯誤，每個錯誤放在 `errors`：報第一個
+        # 錯誤自己的行號與說法（沒閉合的多行值就是它開始的那一行，#513）。一個錯時就是它自己。
+        first = (getattr(exc, "errors", None) or [exc])[0]
+        line = getattr(first, "line_number", None)
+        raise _syntax_error("ini", str(first), line or None) from exc
 
 
 def values(parsed: Parsed) -> object:
