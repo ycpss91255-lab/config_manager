@@ -3093,3 +3093,55 @@ def test_other_spellings_of_a_key_that_is_not_a_string_keep_it_as_written(
     text, path, value, expected
 ):
     assert _merged_written(text, path, value) == expected
+
+
+# ── #513：INI 有兩個以上的語法錯誤時，報第一個錯的行 ─────────────────────────────
+# configobj 有兩個以上的錯誤時，丟一個沒有行號的總括錯誤：沒閉合的多行值後面
+# 還有一行解析不了就是這樣（run 47732066823 量到 `line` 是 None）。要報第一個錯
+# 的行（沒閉合的多行值就是它開始的那一行）：`line` 欄位與訊息的「（第 N 行）」
+# 都要有，「（第」只出現一次。
+
+
+def _ini_error_at(text: str, line: int) -> tuple[int | None, bool, int]:
+    """（`line` 欄位, 訊息有沒有「（第 <line> 行）」, 「（第」出現幾次）。"""
+    error = _syntax(text, "ini")
+    said = str(error)
+    return error.line, f"（第 {line} 行）" in said, said.count("（第")
+
+
+def test_an_unclosed_ini_multiline_value_with_a_broken_next_line_reports_the_line_it_starts_on():
+    assert _ini_error_at('a = """x\ny\n', 1) == (1, True, 1)
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        pytest.param("a = '''x\ny\"\"\"\n", 1, id="other-triple-quote-after"),
+        pytest.param('[s]\na = """x\ny\n', 2, id="in-a-section"),
+        pytest.param('a = 1\nb = """x\ny\n', 2, id="after-a-valid-line"),
+        pytest.param("x\ny\n", 1, id="two-lines-neither-section-nor-key"),
+    ],
+)
+def test_an_ini_with_several_syntax_errors_reports_the_first_errors_line(text, line):
+    assert _ini_error_at(text, line) == (line, True, 1)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("a = '''x\n", id="one-line-only"),
+        pytest.param('a = """x\nb = 1\n', id="next-line-valid"),
+    ],
+)
+def test_an_ini_with_one_syntax_error_still_reports_its_line(text):
+    # 護欄：只有一個錯時 configobj 直接丟那一個，行號本來就有。第一則
+    # run 47732066823 量到 1；第二則下一行是合法的 `key = value`，只有
+    # 多行值那一個錯（讀碼推論）。
+    assert _ini_error_at(text, 1) == (1, True, 1)
+
+
+def test_a_closed_ini_multiline_value_still_parses():
+    # 護欄：合法的 INI 照舊解析（閉合的多行值讀成含換行的字串，同 F16-9 那則）。
+    read = values(parse('a = """x\ny"""\nb = 1\n', "ini"))
+
+    assert (read["a"], read["b"]) == ("x\ny", "1")
