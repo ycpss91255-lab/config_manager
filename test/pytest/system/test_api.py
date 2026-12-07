@@ -8124,3 +8124,19 @@ def test_a_tagged_key_alike_a_quoted_one_comes_with_the_named_warning_and_is_ref
 
     warned = detail if isinstance(detail, int) else _first_warning(detail).get("path")
     assert (warned, code, _source_copy(repo, entry)) == ("m", _UNPROCESSABLE, content)
+
+
+# ── T9：INI 有兩個以上的語法錯誤時，偵測報第一個錯的行（#513）──────────────────────
+# 沒閉合的多行值後面還有一行解析不了：修之前 `detail.line` 是 null
+# （run 47732066823）。只偵測、不納管，不留條目。
+
+
+def test_inspect_an_ini_with_an_unclosed_multiline_value_points_at_the_line_it_starts_on(
+    api, sources_root
+):
+    source = _write_source(sources_root, "ini_513_unclosed.ini", b'a = """x\ny\n')
+
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        _post(api, "/api/inspect", {"source_path": source, "format": "ini"})
+
+    assert (exc.value.code, _detail(exc.value)["line"]) == (_UNPROCESSABLE, 1)
