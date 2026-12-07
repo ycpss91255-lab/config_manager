@@ -3,6 +3,7 @@
 core/parse 負責 parse → set_value → dump（純邏輯、不碰檔案）；這裡只做兩件 I/O：讀 repo 裡
 來源複本的原文、把新文字**原子**寫回同一路徑（T8 的 `replace_atomically`）。未觸動的部分逐位元組
 保留，由 core/parse 的 round-trip 保證。
+另有一個唯讀的比對 `same_as_source`：要寫的文字和來源複本是不是逐位元組相同（#517）。
 
 **不碰目標位置**——寫出到目標是進版（#19）的事；草稿改的是 repo 裡的來源複本。也不 stage、
 不 record：那些屬於整批進版的原子操作（ADR-00000006、ADR-00000022），不在單一檔案的層次做。
@@ -14,6 +15,7 @@ import os
 
 from config_manager.core.parse import dump, parse, set_value
 from config_manager.io.atomic import replace_atomically
+from config_manager.io.repo import read_or_none
 
 
 # raw 的內容不解析、整塊搬（設計 §3.4：例如二進位或無法解析的自訂格式），所以不能要求它是
@@ -39,6 +41,16 @@ def read_source(repo: str, source: str, fmt: str = "") -> str:
     不是文字）；不給或給其他格式時必須是 UTF-8。"""
     with open(os.path.join(repo, source), "rb") as handle:
         return as_text(handle.read(), fmt)
+
+
+def same_as_source(repo: str, source: str, text: str) -> bool:
+    """`text` 寫出後和 repo 內的來源複本 `source` 逐位元組相同（#517）。
+
+    存草稿、進版、退版之前問「有沒有東西可記」：和來源相同的內容寫回去，git 的 commit 沒有
+    東西可記會失敗，那條路只回得出整串指令。來源複本不在就是不同（寫出就有東西可記）。`raw`
+    也對：`as_bytes` 是 `as_text` 的反向。
+    """
+    return read_or_none(os.path.join(repo, source)) == as_bytes(text)
 
 
 def edit_source(repo: str, source: str, fmt: str, edits: dict[str, object]) -> str:
