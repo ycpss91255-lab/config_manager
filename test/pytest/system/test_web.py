@@ -12435,6 +12435,29 @@ def test_the_panel_shows_the_named_warning_for_keys_spelled_alike(open_page, rep
     assert (named, page.locator(_row("other")).count()) == ((True, True, True, True), 1), shown
 
 
+# ── T11：TOML 表格陣列每筆條目各有同名子表格時，改值存草稿成功（#514）────────────────────────────
+# 兩個 `mm` 分屬兩筆條目各自的 `[cam.lens]`，不是重複 key。先收這次存草稿的回應再斷言，不等草稿
+# 標記：修之前回 422、面板顯示「key「mm」重複…」，紅在斷言、不是逾時。
+
+_AOT_SUB = (
+    "title = 'a'\n\n[[cam]]\nname = \"front\"\n[cam.lens]\nmm = 50  # 標準\n\n"
+    "[[cam]]\nname = 'rear'\n[cam.lens]\nmm = 0x23\n"
+)
+
+
+def test_editing_a_toml_config_with_a_subtable_in_each_array_entry_is_saved(open_page, repo):
+    _listing_with(repo, _AOT_SUB, "toml")
+    page = _open_panel(open_page())
+
+    page.fill(_param_value("title"), "b")
+    with page.expect_response(
+        lambda response: response.request.method == "POST" and response.url.endswith("/api/drafts")
+    ) as answer:
+        _save(page)
+
+    assert (answer.value.status, page.locator(_SAVE_ERROR).is_visible()) == (200, False)
+
+
 # ── T11：布林鍵那一列照值顯示型別，改值存草稿成功（#508）──────────────────────────────────────
 # 列的路徑來自 `values` 的鍵（`m.true`），型別查 `types` 的同一個路徑。先收那一列的型別與這次存草稿
 # 的回應狀態，再一起斷言；不等「存好」的元素：修之前型別是 unknown、存草稿回 422，紅在斷言、不是
