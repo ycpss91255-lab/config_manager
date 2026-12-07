@@ -4524,6 +4524,40 @@ def test_saving_stores_a_draft_marks_the_tree_and_leaves_the_target_alone(open_p
     assert (repo / "deployed" / "p.yaml").read_text(encoding="utf-8") == "count: 3\n"
 
 
+def test_saving_a_value_changed_back_to_the_source_stores_no_draft_and_says_so(
+    open_page, repo
+):
+    # #517：存過草稿之後把值改回來源的值再按儲存 → 送出的是空的改動、寫出後
+    # 和來源相同：面板說內容和來源相同、沒有存草稿，不說「已存為草稿」；樹上與
+    # 面板標頭的草稿標記都收起。修之前存下了（量過：送出空的 edits、回 200）。
+    _listing_with(repo, "count: 3\n")
+    page = _open_panel(open_page())
+    panel = f"[data-testid='panel-{_PARAM_UID}']"
+    idle = f"{panel} [data-testid='panel-save']:not([aria-busy='true'])"
+    page.fill(_param_value("count"), "4")
+    _save(page)
+    page.wait_for_selector(_draft_dot(_PARAM_UID), state="visible")
+    page.wait_for_selector(idle)
+    page.fill(_param_value("count"), "3")
+
+    with page.expect_response(
+        lambda response: response.request.method == "POST"
+        and response.url.endswith("/api/drafts")
+    ):
+        _save(page)
+    # 只等回應的話，畫面可能還沒更新完：等這一塊的儲存鍵收起進行中再看。
+    page.wait_for_selector(idle)
+
+    note = page.inner_text(f"{panel} [data-testid='panel-save-note']")
+    assert (
+        "內容和來源相同" in note,
+        "沒有存草稿" in note,
+        "已存為草稿" in note,
+        page.is_visible(_draft_dot(_PARAM_UID)),
+        page.is_visible(f"[data-testid='panel-draft-{_PARAM_UID}']"),
+    ) == (True, True, False, False, False)
+
+
 def test_two_configs_saved_as_drafts_leave_both_targets_unchanged(open_page, repo):
     # AC3：修改兩份 config 各存為草稿後，兩個目標檔案都沒改變；兩份都帶草稿標記。
     targets = _listing_many(repo, {"a": "count: 3\n", "b": "speed: 1.5\n"})
