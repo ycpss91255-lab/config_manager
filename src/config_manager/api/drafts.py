@@ -30,12 +30,14 @@ from config_manager.core.errors import (
     UnknownPath,
     UnrepresentableValue,
 )
+from config_manager.core.models import ConfigList, FileEntry
 from config_manager.core.parse import Parsed, dump, parse, set_value
 from config_manager.core.problem import WARNING, Problem
 from config_manager.core.validate import check
 from config_manager.io.allowed_roots import root_prefixes
 from config_manager.io.errors import TargetReadError
 from config_manager.io.parsers import read_source as read_source_copy
+from config_manager.io.parsers import same_as_source
 from config_manager.io.preflight import read_config_list
 from config_manager.io.promote import apply as apply_promotions
 
@@ -150,6 +152,9 @@ def _save_draft(
     第 3 層（#41）：違反規則而請求沒帶理由→409，detail 的 `kind` 是 `override_required`、
     `problems` 列出那幾條警告（各帶 `rule`），介面據此讓人逐條填理由再送（#42）。存成後回草稿
     清單，另帶這份內容的全部警告（`warnings`，含已填理由略過的）。
+
+    套好改動之後和來源複本逐字相同的不存，同一份原本的草稿也拿掉，
+    回 200 並說明（#517，見 `_unchanged`）。比在驗證之前：不存的東西不必驗。
     """
     entry = require_entry(read_config_list(repo), payload.uid)
     checks = replace(checks_for(repo, entry, payload.overrides), owner=owner)
@@ -163,6 +168,8 @@ def _save_draft(
     except (OSError, SyntaxParse) as error:
         # 來源複本讀不到或解析不了：伺服器端資料的問題，非請求端能修——帶訊息的 500。
         raise source_unreadable(entry, error) from error
+    if same_as_source(repo, entry.source, text):
+        return _unchanged(stage_box, entry, owner)
     try:
         stage_box["stage"] = save_draft(stage_box["stage"], payload.uid, text, entry.format, checks)
     except ReasonInvalid as error:
@@ -194,7 +201,34 @@ def _save_draft(
         text, entry.format, rules=checks.rules, schema=checks.schema, lintrc=checks.lintrc
     )
     warnings = [as_problem(problem) for problem in found if problem.severity == WARNING]
-    return {**drafts_view(stage_box["stage"], owner), "warnings": warnings}
+    return {**drafts_view(stage_box["stage"], owner), "warnings": warnings, "unchanged": False}
+
+
+def _unchanged(
+    stage_box: dict[str, Stage], entry: FileEntry, owner: Owner
+) -> dict[str, object]:
+    """存草稿時內容和來源相同（#517）：不存；這一份原本有草稿就拿掉。
+
+    回 200 而不是拒絕：這次請求有結果（原本那份草稿拿掉了）。頁面照成功
+    那條路，用回應裡的草稿清單更新標記，`message` 寫在原本說「已存為草稿」
+    的地方。前例：主機名稱設成相同的值也回 200、什麼都不記。
+    """
+    stage = stage_box["stage"]
+    dropped = entry.uid in stage.drafts
+    if dropped:
+        stage_box["stage"] = discard(stage, entry.uid)
+    label = f"「{entry.name}@{entry.hostname}」（{entry.uid}）"
+    also = "；這一份原本的草稿也拿掉了" if dropped else ""
+    message = (
+        f"{label}的內容和來源相同，沒有存草稿{also}。"
+        "下一步：要修改就改動至少一個值再儲存"
+    )
+    return {
+        **drafts_view(stage_box["stage"], owner),
+        "warnings": [],
+        "unchanged": True,
+        "message": message,
+    }
 
 
 def _discard_drafts(
@@ -238,6 +272,7 @@ def _promote_all(
                 },
             )
     config_list = read_config_list(repo)
+    _refuse_unchanged(repo, config_list, stage)
     # 進版時依**此刻**的 schema 與規則重驗（#39／#41）：草稿存下之後 schema 被收緊、或規則才
     # 加上而草稿沒有略過它的理由，都在這裡被擋。
     # 另帶這份在頁面上有沒有欄位表（#465）：沒有的那一份被擋時，下一步說只捨棄這一份。
@@ -269,3 +304,34 @@ def _promote_all(
     stage_box["stage"] = discard(stage)  # 進版後草稿清空（T18）
     cleared = editing.marks.cleared((plan.uid, plan.target) for plan in plans)
     return {"promoted": promoted, "count": 0, "left_behind_cleared": cleared}
+
+
+def _refuse_unchanged(repo: str, config_list: ConfigList, stage: Stage) -> None:
+    """進版前（#517）：草稿和來源複本逐字相同的沒有東西可記，整批不進版，
+    回具名的 409。這種草稿是存下之後來源才變得一樣（例如「將現況納入來源」）。
+
+    不交給 git 去失敗：那只回得出整串 commit 指令與作者資料。只指名相同的
+    那幾份、下一步只捨棄它們；`uid`／`file` 是第一份，頁面據此打開那一份
+    （形狀同進版的 422）。不附草稿清單。條目已不在清單裡的照舊交給 `promote`。
+    """
+    entries = {entry.uid: entry for entry in config_list.files}
+    same = [
+        entries[uid]
+        for uid, draft in stage.drafts.items()
+        if uid in entries and same_as_source(repo, entries[uid].source, draft.text)
+    ]
+    if not same:
+        return
+    names = "、".join(f"「{e.name}@{e.hostname}」（{e.uid}）" for e in same)
+    which = "這一份" if len(same) == 1 else "這幾份"
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "kind": "draft_unchanged",
+            "message": f"{names}的草稿和來源的內容相同，沒有東西可以進版，整批不進版。"
+            f"下一步：按{which}區塊裡的「捨棄變更」只捨棄{which}，再進版",
+            "uid": same[0].uid,
+            "file": same[0].source,
+            "problems": [],
+        },
+    )

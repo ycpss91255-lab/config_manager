@@ -10,7 +10,12 @@ schema 與來源複本、確認要指定的是一個存在的單一參數、確�
 
 from __future__ import annotations
 
-from config_manager.core.errors import PathNotSpecifiable, TypeIncompatible, TypeNotSpecified
+from config_manager.core.errors import (
+    PathNotSpecifiable,
+    TypeAlreadySpecified,
+    TypeIncompatible,
+    TypeNotSpecified,
+)
 from config_manager.core.inference import infer_types
 from config_manager.core.manual_types import clear, specify
 from config_manager.core.models import FileEntry
@@ -50,6 +55,13 @@ def specify_type(
     text = read_source(repo, entry.source)
     _require_single_parameter(text, entry, path)
     new_schema = specify(schema, path, type_name)
+    if new_schema == schema:
+        # 已經人工指定成同一個型別：schema 不變，寫回去 commit 沒東西可記（#517）。
+        raise TypeAlreadySpecified(
+            f"「{path}」的型別已經是人工指定的 {TYPE_LABEL[type_name]}，沒有東西要改，"
+            "這次沒有記錄。下一步：不用再指定；要換型別就選另一個，"
+            "要回到推斷的型別就清除指定"
+        )
     broken = [p for p in check(text, entry.format, schema=new_schema) if p.path == path]
     if broken:
         raise TypeIncompatible(

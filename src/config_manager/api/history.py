@@ -25,6 +25,7 @@ from config_manager.core.value_match import key_spelling
 from config_manager.io.allowed_roots import root_prefixes
 from config_manager.io.git import KINDS, Change, history, show
 from config_manager.io.parsers import read_source as read_source_copy
+from config_manager.io.parsers import same_as_source
 from config_manager.io.preflight import read_config_list
 from config_manager.io.promote import apply as apply_promotions
 from config_manager.io.schema import schema_revert
@@ -238,6 +239,9 @@ def _revert_config(
 
     版本必須是**這份 config** 歷史裡的一筆（拿別份的 sha 會把別人的內容寫進來→422）；這份有未進版
     的草稿時不退（草稿是以退版前的來源為底做的，退了就對不起來——先進版或捨棄，409，不變式 4）。
+
+    那一版的內容就是目前的內容、schema 也不會變時不退（409，#517）：沒有東西可記，
+    交給 git 去失敗只回得出整串 commit 指令與作者資料。內容相同而 schema 會變的照退。
     """
     config_list = read_config_list(repo)
     entry = require_entry(config_list, uid)
@@ -259,6 +263,13 @@ def _revert_config(
     )
     # schema 跟著回到那一版（#39 的定案，ADR-00000021）：與內容進同一筆紀錄、同進同退。
     schema_effect, companions = schema_revert(repo, uid, target_change.sha)
+    if schema_effect is None and same_as_source(repo, entry.source, plan.text):
+        raise HTTPException(
+            status_code=409,
+            detail=f"「{entry.name}@{entry.hostname}」的版本 {target_change.sha[:7]} "
+            "的內容就是目前的內容，schema 也一樣，沒有東西可退，這次沒有退版。"
+            "下一步：要回到別的內容，從歷史挑另一筆版本再退版",
+        )
     # 寫出／記錄／回滾失敗：500（回滾錯誤另記「未還原」、回物件格式，#345）。
     with write_failures(editing.marks):
         apply_promotions(
