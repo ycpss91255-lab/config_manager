@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from typing import TextIO
 
 from config_manager.core.attributes import is_safe_hostname
+from config_manager.core.utf8 import decode
 from config_manager.io.atomic import replace_atomically
 from config_manager.io.errors import TargetNotWritable, TemporaryLeftBehind
 
@@ -229,7 +230,7 @@ def _bind_start_id(runtime_dir: str, wait_seconds: float) -> str | None:
 def _parse(raw: bytes) -> dict[str, str] | str:
     """候選檔的內容；不合法時回說明哪裡不合法的字串。"""
     try:
-        loaded = json.loads(raw.decode("utf-8"))
+        loaded = json.loads(decode(raw))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         return f"不是可解析的 JSON（{error}）"
     if not isinstance(loaded, dict) or not all(

@@ -19,6 +19,7 @@ from tomlkit.exceptions import ParseError
 from config_manager.core.allowed_roots import check_prefix, dump, load
 from config_manager.core.errors import AllowedRootsError, DuplicatePrefix, PrefixNotFound
 from config_manager.core.models import AllowedRoot, AllowedRoots
+from config_manager.core.utf8 import decode
 from config_manager.io.atomic import replace_atomically
 from config_manager.io.errors import (
     AllowedRootLeftBehind,
@@ -184,8 +185,8 @@ def _write_roots_and_commit(
 
 
 def _read(path: str) -> str:
-    with open(path, encoding="utf-8") as handle:
-        return handle.read()
+    with open(path, "rb") as handle:
+        return decode(handle.read())
 
 
 def main(argv: list[str]) -> int:

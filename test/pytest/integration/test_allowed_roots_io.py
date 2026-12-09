@@ -7,6 +7,7 @@ preflight 的缺失／不可解析屬 T15。新增當下的 realpath 正規化�
 """
 
 import contextlib
+import re
 import subprocess
 
 import pytest
@@ -349,6 +350,19 @@ def test_a_non_utf8_allowed_roots_file_is_named_unparsable(tmp_path):
 
     with pytest.raises(AllowedRootsUnparsable):
         read_allowed_roots(str(repo))
+
+
+def test_a_non_utf8_allowed_roots_file_names_the_line_and_column(tmp_path):
+    # #516：先前訊息裡只有 Python 的位元組位移，人得自己從檔頭數。
+    repo = _repo(tmp_path)
+    (repo / "allowed-roots.toml").write_bytes(b"roots_version = 1\nx = \xff\xfe\n")
+
+    with pytest.raises(AllowedRootsUnparsable) as exc:
+        read_allowed_roots(str(repo))
+
+    said = str(exc.value)
+    column = re.search(r"欄 5(?!\d)", said) is not None
+    assert ("（第 2 行）" in said, column, said.count("（第")) == (True, True, 1)
 
 
 def test_a_commit_field_error_still_rolls_back_the_whitelist(tmp_path):

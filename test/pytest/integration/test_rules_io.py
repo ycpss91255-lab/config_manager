@@ -7,6 +7,7 @@
 整合層：真的碰檔案系統與 git。
 """
 
+import re
 import subprocess
 
 from config_manager.core.rules import FILE_RULE
@@ -117,6 +118,21 @@ def test_a_malformed_rules_file_becomes_a_warning_naming_the_file_not_an_excepti
 
     assert [p.rule for p in problems] == [FILE_RULE]
     assert f".rules/{entry.uid}.toml" in problems[0].message and "<<" in problems[0].message
+
+
+def test_a_non_utf8_rules_file_warning_names_the_line_and_column(tmp_path):
+    # #516：規則檔不是 UTF-8 時照舊變成警告（不丟例外），
+    # 警告裡帶第一個解不開的位元組在哪一行、哪一欄；先前只有位元組位移。
+    repo = _repo(tmp_path)
+    entry = _managed(tmp_path, repo, "nav_516.yaml", b"lo: 1\n")
+    (repo / ".rules").mkdir(exist_ok=True)
+    (repo / ".rules" / f"{entry.uid}.toml").write_bytes(b'[[rules]]\nid = "\xff"\n')
+
+    problems = check("lo: 1\n", "yaml", rules=read_rules(str(repo), entry.uid))
+
+    said = " ".join(p.message for p in problems if p.rule == FILE_RULE)
+    column = re.search(r"欄 7(?!\d)", said) is not None
+    assert ("（第 2 行）" in said, column, said.count("（第")) == (True, True, 1)
 
 
 def test_a_reference_that_cannot_be_resolved_becomes_a_warning_and_the_rest_still_runs(tmp_path):

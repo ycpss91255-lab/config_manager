@@ -12,6 +12,7 @@ import os
 
 from config_manager.core.errors import LintrcInvalid
 from config_manager.core.lintrc import DEFAULT, Lintrc, parse_lintrc
+from config_manager.core.utf8 import decode
 from config_manager.io.errors import LintrcUnparsable
 
 LINTRC_NAME = ".lintrc.toml"
@@ -27,7 +28,7 @@ def read_lintrc(repo: str) -> Lintrc:
     except FileNotFoundError:
         return DEFAULT
     try:
-        return parse_lintrc(raw.decode("utf-8"))
+        return parse_lintrc(decode(raw))
     except UnicodeDecodeError as error:
         raise LintrcUnparsable(
             f"規則設定檔不是 UTF-8：{path}（{error}）。下一步：以 UTF-8 重新存檔", file=path
