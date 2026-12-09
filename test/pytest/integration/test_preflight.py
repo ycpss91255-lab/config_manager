@@ -205,7 +205,7 @@ def _names_line_and_column(text, line, column):
 
 
 def test_a_non_utf8_config_list_names_the_line_and_column(tmp_path):
-    # #516：先前訊息裡只有 Python 的「position 20」，人得自己從檔頭數位元組。
+    # #516：先前訊息裡只有 Python 的「position 21」，人得自己從檔頭數位元組。
     (tmp_path / "config-list.toml").write_bytes(b"list_version = 1\nx = \xff\xfe\n")
 
     with pytest.raises(ConfigListUnparsable) as exc:
