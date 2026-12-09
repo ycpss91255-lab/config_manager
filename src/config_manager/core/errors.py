@@ -412,6 +412,10 @@ class TypeNotSpecified(ManualTypeError):
     """要清除的欄位沒有人工指定的型別——沒有東西可以清。"""
 
 
+class TypeAlreadySpecified(ManualTypeError):
+    """要指定的欄位已經人工指定成同一個型別——schema 不會變，沒有東西可記（#517）。"""
+
+
 class TypeIncompatible(ManualTypeError):
     """要指定的型別與這個欄位現在的值不相容（把 `0.8` 指定成整數、把文字指定成布林）。
 

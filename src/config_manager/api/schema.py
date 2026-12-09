@@ -21,7 +21,12 @@ from pydantic import BaseModel
 
 from config_manager.api.lock import Editing, require_permission
 from config_manager.api.session import Identity
-from config_manager.core.errors import ManualTypeError, SyntaxParse, TypeNotSpecified
+from config_manager.core.errors import (
+    ManualTypeError,
+    SyntaxParse,
+    TypeAlreadySpecified,
+    TypeNotSpecified,
+)
 from config_manager.core.manual_types import manual_types
 from config_manager.core.models import FileEntry
 from config_manager.core.roles import SPECIFY_TYPES
@@ -133,14 +138,15 @@ def _specify(
     """指定／清除型別的邏輯：開發者門檻之後交給 `io/manual_type`。
 
     送錯的請求 422（不認得的型別、不能指定的路徑、與現值不相容、raw）；要清除的欄位沒有指定
-    409；定位不到 404；寫入／commit／回滾失敗是伺服器側的錯，帶訊息的 500。
+    409；已經人工指定成同一個型別 409（#517）；定位不到 404；寫入／commit／回滾失敗是伺服器側
+    的錯，帶訊息的 500。
     """
     identity = require_permission(identity, SPECIFY_TYPES)
     try:
         entry = specify_type(repo, uid, payload.path, payload.type, identity.git_author)
     except SchemaNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
-    except TypeNotSpecified as error:
+    except (TypeNotSpecified, TypeAlreadySpecified) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (ManualTypeError, SchemaUnavailable) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

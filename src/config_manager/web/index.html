@@ -2197,8 +2197,11 @@ async function saveDraft(detail, entries, ui, overrides = {}) {
     if (skipped.length) renderRuleWarnings(detail, ui, skipped, overrides, false, true);
     else if (ui.warnings) ui.warnings.replaceChildren();
     // 存成了要說一聲（#50）：畫面留在原處不動，只靠一個小圓點看不出剛才那一下有沒有生效。
+    // 內容和來源相同時後端沒有存（原本的草稿也拿掉了），照它的 message 說（#517）。
     if (ui.note) {
-      ui.note.textContent = "已存為草稿——還沒進版；要記錄並寫到目標，按工具列的「進版」。服務重啟後，沒進版的草稿不會留著。";
+      ui.note.textContent = payload.unchanged
+        ? payload.message
+        : "已存為草稿——還沒進版；要記錄並寫到目標，按工具列的「進版」。服務重啟後，沒進版的草稿不會留著。";
       ui.note.hidden = false;
     }
   } catch (error) {

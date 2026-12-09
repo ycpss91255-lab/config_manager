@@ -2305,6 +2305,333 @@ def test_a_rollback_whose_chown_fails_names_the_target_as_left_behind(
     assert _head(repo) == before
 
 
+# ── T9：內容和來源相同的草稿與沒有東西可記的寫入（#517）──────────────────────────
+# 存草稿時寫出後和來源複本逐字相同 → 不存（同一份原本的草稿也拿掉），
+# 回應明說。進版時遇到這種草稿（存下之後來源才變得一樣，例如「將現況
+# 納入來源」）→ 具名的 409。退版到內容和目前相同的版本、已人工指定的
+# 欄位再指定同一個型別也一樣。修之前都交給 git 的 commit 去失敗：回 500、
+# 本文是整串 git 指令，帶作者的 name、email 與設定庫的絕對路徑。
+
+# 整份回應本文不該出現的：git 指令、作者的 name 與 email（系統規格的身分）。
+_GIT_LEAKS = (
+    "Command '[",
+    "returned non-zero exit status",
+    "陳小明",
+    "ming@example.com",
+)
+
+
+def _answered(call):
+    """送一次寫入，回 (狀態碼, 整份回應本文)。
+
+    本文讀一次原文、解析後以不跳脫中文的 JSON 文字回：比的是整份本文
+    （`_detail` 回 dict 時 `in` 只比鍵）。
+    """
+    try:
+        body = call()
+    except urllib.error.HTTPError as error:
+        raw = json.loads(error.read().decode("utf-8"))
+        return error.code, json.dumps(raw, ensure_ascii=False)
+    return 200, json.dumps(body, ensure_ascii=False)
+
+
+def _leaks(text, repo):
+    """本文裡出現的 git 指令、作者資料與設定庫的絕對路徑。"""
+    return [word for word in (*_GIT_LEAKS, str(repo)) if word in text]
+
+
+def _draft_uids(api):
+    return [draft["uid"] for draft in _get(api, "/api/drafts")["drafts"]]
+
+
+def _says_not_saved(text):
+    """存草稿的回應有沒有說「內容和來源相同」「沒有存草稿」。"""
+    return ("內容和來源相同" in text, "沒有存草稿" in text)
+
+
+def _same_as_source_after_adopt(api, entry):
+    """存草稿 0.9 → 在介面外把目標改成 0.9 → 將現況納入來源。
+
+    之後這份草稿就和新的來源逐字相同。
+    """
+    _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"max_vel": 0.9}})
+    pathlib.Path(entry["target"]).write_bytes(b"max_vel: 0.9\n")
+    _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt"})
+
+
+@pytest.mark.parametrize(
+    ("case", "given"),
+    [
+        ("same-value", (b"max_vel: 0.8\n", "yaml", {"max_vel": 0.8})),
+        ("empty-edits", (b"max_vel: 0.8\n", "yaml", {})),
+        ("toml", (b"a = 1\n", "toml", {"a": 1})),
+    ],
+)
+def test_saving_content_the_same_as_the_source_stores_no_draft_and_says_so(
+    api, sources_root, case, given
+):
+    # 送和來源相同的值、空的改動、toml 一樣：寫出後和來源相同，不存草稿，
+    # 回應說內容和來源相同、沒有存草稿。修之前存下了、草稿的 sha 等於來源
+    # （量過，run 47735500738）。`given` 是（來源內容, 格式, 送的改動）。
+    _clear_drafts(api)
+    content, fmt, edits = given
+    name = f"unchanged_save_{case}.{fmt}"
+    entry = _onboard_as(api, sources_root, name, content, fmt)
+    payload = {"uid": entry["uid"], "edits": edits}
+
+    code, text = _answered(lambda: _post(api, "/api/drafts", payload))
+
+    kept = entry["uid"] in _draft_uids(api)
+    assert (code, *_says_not_saved(text), kept) == (200, True, True, False)
+
+
+def test_saving_a_draft_back_to_the_source_value_drops_the_earlier_draft(
+    api, sources_root
+):
+    # 先存 0.9（有草稿），再存回來源的 0.8：先前那份 0.9 的草稿也不在了。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "unchanged_save_back.yaml")
+    _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"max_vel": 0.9}})
+    assert _draft_uids(api) == [entry["uid"]]
+    payload = {"uid": entry["uid"], "edits": {"max_vel": 0.8}}
+
+    code, text = _answered(lambda: _post(api, "/api/drafts", payload))
+
+    kept = entry["uid"] in _draft_uids(api)
+    assert (code, *_says_not_saved(text), kept) == (200, True, True, False)
+
+
+def test_a_draft_that_became_the_same_as_its_source_is_refused_by_name_at_promote(
+    api, sources_root, repo
+):
+    # 草稿存下之後，「將現況納入來源」讓來源變得和它一樣 → 進版沒有東西
+    # 可記：具名的 409，指出這一份、下一步只捨棄這一份；不帶 git 指令與
+    # 作者資料。草稿還在、目標與 HEAD 不變。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "unchanged_promote.yaml")
+    _same_as_source_after_adopt(api, entry)
+    before = _head(repo)
+    try:
+        code, text = _answered(lambda: _post(api, "/api/promote", {}))
+        after = (
+            _draft_uids(api),
+            pathlib.Path(entry["target"]).read_bytes(),
+            _head(repo) == before,
+        )
+    finally:
+        _clear_drafts(api)
+
+    assert (
+        code,
+        entry["uid"] in text,
+        "捨棄" in text,
+        "下一步：" in text,
+        _leaks(text, repo),
+    ) == (_CONFLICT, True, True, True, [])
+    assert after == ([entry["uid"]], b"max_vel: 0.9\n", True)
+
+
+@pytest.mark.parametrize("order", ["edited-first", "same-first"])
+def test_a_batch_with_a_draft_the_same_as_its_source_names_only_that_one(
+    api, sources_root, repo, order
+):
+    # 一份真的改了、一份和來源相同，一起進版 → 整批不進版，只指出相同的
+    # 那一份；改了的那一份目標不變、HEAD 不變、兩份草稿都在。兩種存草稿的
+    # 先後各一則（進版照存草稿的先後處理）。
+    _clear_drafts(api)
+    edited = _onboard(api, sources_root, f"unchanged_batch_edited_{order}.yaml")
+    same = _onboard(api, sources_root, f"unchanged_batch_same_{order}.yaml")
+    edit = {"uid": edited["uid"], "edits": {"max_vel": 0.9}}
+    if order == "edited-first":
+        _post(api, "/api/drafts", edit)
+        _same_as_source_after_adopt(api, same)
+    else:
+        _same_as_source_after_adopt(api, same)
+        _post(api, "/api/drafts", edit)
+    before = _head(repo)
+    both = sorted([edited["uid"], same["uid"]])
+    try:
+        code, text = _answered(lambda: _post(api, "/api/promote", {}))
+        after = (
+            pathlib.Path(edited["target"]).read_bytes(),
+            _head(repo) == before,
+            sorted(_draft_uids(api)) == both,
+        )
+    finally:
+        _clear_drafts(api)
+
+    assert (
+        code,
+        same["uid"] in text,
+        edited["uid"] in text,
+        edited["name"] in text,
+        _leaks(text, repo),
+    ) == (_CONFLICT, True, False, False, [])
+    assert after == (b"max_vel: 0.8\n", True, True)
+
+
+# 其他寫法（協調工作階段 2026-12-07 定）：每則先斷言「不回 500、本文不含
+# git 指令與作者資料」（A），main 上紅在 A＝屬實；再斷言具名的 409 與
+# 下一步（B）。
+
+
+def _revert(api, uid, version):
+    return _post(api, f"/api/configs/{uid}/revert", {"version": version})
+
+
+def test_reverting_to_the_latest_version_with_nothing_to_record_is_refused_plainly(
+    api, sources_root, repo
+):
+    # 只納管、退回最新那一筆（納管那一筆）：內容就是目前的內容、schema
+    # 也沒變，沒有東西可退。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "unchanged_revert_latest.yaml")
+    records = _history(api, entry["uid"], _EVERY_KIND)
+    latest = records[0]["sha"]
+
+    code, text = _answered(lambda: _revert(api, entry["uid"], latest))
+
+    assert (code == _SERVER_ERROR, _leaks(text, repo)) == (False, []), (
+        f"{code} {text}"
+    )
+    assert (
+        code,
+        "沒有東西可退" in text,
+        "下一步：" in text,
+        len(_history(api, entry["uid"], _EVERY_KIND)) == len(records),
+        pathlib.Path(entry["target"]).read_bytes(),
+    ) == (_CONFLICT, True, True, True, b"max_vel: 0.8\n")
+
+
+def test_reverting_to_an_older_version_with_the_same_content_is_refused_plainly(
+    api, sources_root, repo
+):
+    # 納管 0.8 → 進版 0.9 → 進版 0.8，再退回納管那一筆：不是最新那一筆，
+    # 但內容和目前相同。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "unchanged_revert_older.yaml")
+    _promote_value(api, entry["uid"], "max_vel", 0.9)
+    _promote_value(api, entry["uid"], "max_vel", 0.8)
+    imported = _history(api, entry["uid"], "import")[0]["sha"]
+    count = len(_history(api, entry["uid"], _EVERY_KIND))
+
+    code, text = _answered(lambda: _revert(api, entry["uid"], imported))
+
+    assert (code == _SERVER_ERROR, _leaks(text, repo)) == (False, []), (
+        f"{code} {text}"
+    )
+    assert (
+        code,
+        "沒有東西可退" in text,
+        "下一步：" in text,
+        len(_history(api, entry["uid"], _EVERY_KIND)) == count,
+        pathlib.Path(entry["target"]).read_bytes(),
+    ) == (_CONFLICT, True, True, True, b"max_vel: 0.8\n")
+
+
+def test_reverting_to_the_same_content_before_the_schema_still_removes_the_schema(
+    api, sources_root
+):
+    # 護欄：內容相同、schema 不同（納管之後才產生骨架）→ 照現行退版成功、
+    # 拿掉 schema。擋「只比內容、不看 schema」的錯修法。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "unchanged_revert_schema.yaml")
+    imported = _history(api, entry["uid"], "import")[0]["sha"]
+    _post(api, f"/api/configs/{entry['uid']}/schema", {})
+
+    code, text = _answered(lambda: _revert(api, entry["uid"], imported))
+
+    effect = json.loads(text).get("schema_effect")
+    assert (code, effect) == (200, "remove"), text
+
+
+def test_specifying_the_same_manual_type_again_is_refused_plainly(
+    api, sources_root, repo
+):
+    # 已經人工指定成 double 的欄位，再指定一次 double：schema 不變，
+    # 沒有東西可記。
+    entry = _onboard(api, sources_root, "unchanged_types.yaml", b"timeout: 5\n")
+    _specify(api, entry["uid"], "timeout", "float")
+    count = len(_history(api, entry["uid"], "meta"))
+
+    code, text = _answered(lambda: _specify(api, entry["uid"], "timeout", "float"))
+
+    assert (code == _SERVER_ERROR, _leaks(text, repo)) == (False, []), (
+        f"{code} {text}"
+    )
+    assert (
+        code,
+        "已經是" in text,
+        "下一步：" in text,
+        len(_history(api, entry["uid"], "meta")) == count,
+    ) == (_CONFLICT, True, True, True)
+
+
+def test_saving_the_same_default_hostname_again_answers_without_the_git_command(
+    host_name_service,
+):
+    # 讀碼：和現在保存的相同就什麼都不做、不 commit（推論 200）。修之前若
+    # 回 500、本文是 git 指令，就和上面幾則同一個原因。
+    service = host_name_service
+    _as(service, "developer")
+    _put_host_name(service, "amr07")
+    before = _head(service.repo)
+
+    code, text = _answered(lambda: _put_host_name(service, "amr07"))
+
+    assert (code == _SERVER_ERROR, _leaks(text, service.repo)) == (False, []), (
+        f"{code} {text}"
+    )
+    assert (code, _head(service.repo) == before) == (200, True)
+
+
+def test_a_real_edit_is_still_saved_and_promoted(api, sources_root):
+    # 護欄：真的改了的照舊存草稿、進版。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "unchanged_guard_edit.yaml")
+    payload = {"uid": entry["uid"], "edits": {"max_vel": 0.9}}
+
+    saved, _ = _answered(lambda: _post(api, "/api/drafts", payload))
+    kept = _draft_uids(api)
+    promoted, _ = _answered(lambda: _post(api, "/api/promote", {}))
+
+    target = pathlib.Path(entry["target"]).read_bytes()
+    assert (saved, kept, promoted, target) == (
+        200, [entry["uid"]], 200, b"max_vel: 0.9\n",
+    )
+
+
+def test_a_real_edit_whose_commit_fails_for_another_reason_is_not_called_unchanged(
+    api, sources_root, monkeypatch
+):
+    # 護欄：真的改了的草稿、進版時 commit 因別的原因失敗（結束碼 1，和
+    # 沒東西可記時一樣）→ 照現行回 500、草稿還在，不說成和來源相同。
+    # 換的是 `io/git._git` 底下跑指令的那一層，指令照真的：錯修法寫在
+    # `_git`、`_do_commit`、`record` 或 `write_failures` 都擋得到。
+    if os.environ.get("CM_SYSTEM_BASE_URL"):
+        pytest.skip("需就地 monkeypatch 跑 git 的那一層，外部映像控不了 server 端模組")
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "unchanged_guard_commit.yaml")
+    _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"max_vel": 0.9}})
+    real_run = subprocess.run
+
+    def _commit_fails(command, *args, **kwargs):
+        if "commit" in command:
+            raise subprocess.CalledProcessError(1, command)
+        return real_run(command, *args, **kwargs)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "run", _commit_fails)
+            code, text = _answered(lambda: _post(api, "/api/promote", {}))
+        kept = _draft_uids(api)
+    finally:
+        _clear_drafts(api)
+
+    said = "內容和來源相同" in text
+    assert (code, said, kept) == (_SERVER_ERROR, False, [entry["uid"]])
+
+
 # ── T9：回滾未竟的訊息與恢復指引（F37，11/9 U24 第 2 輪）──────────────────────────────────
 # 照實際會出現的失敗注入（11/5 U24 第 2 輪那段原文）：第 2 份寫出時設擁有者被拒——writer 自己組出帶
 # 「下一步：…。」的原本失敗；回滾還原第 1 份時設擁有者也被拒——PermissionError 帶當時的暫存檔名。
