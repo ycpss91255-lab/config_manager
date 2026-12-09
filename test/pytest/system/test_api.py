@@ -8627,3 +8627,309 @@ def test_inspect_an_ini_with_an_unclosed_multiline_value_points_at_the_line_it_s
         _post(api, "/api/inspect", {"source_path": source, "format": "ini"})
 
     assert (exc.value.code, _detail(exc.value)["line"]) == (_UNPROCESSABLE, 1)
+
+
+# ── T9：不是 UTF-8 的錯誤帶行與欄（#516）──────────────────────────
+# 照舊拒絕、狀態碼與下一步不改。訊息加「（第 N 行）」與「欄 M」：
+# 「（第」只出現一次（同 JSON 語法錯誤），欄以字元計、從 1 起。
+# 修之前偵測的 `line` 是 null，其餘只有位元組位移（run 47732066823）。
+# 直接納管壞來源的規格：開頭與結束清草稿、結束時解除納管。
+
+_NOT_UTF8_JSON = b'{"a": 1,\n "b": "\xff"}\n'
+
+
+def _names_line_and_column(text, line, column):
+    """訊息帶「（第 N 行）」（只出現一次）與「欄 M」。"""
+    has_column = re.search(rf"欄 {column}(?!\d)", text) is not None
+    return (f"（第 {line} 行）" in text, has_column, text.count("（第")) == (True, True, 1)
+
+
+@contextlib.contextmanager
+def _onboarded_516(api, sources_root, name, content, fmt):
+    """直接納管（不經偵測，修之前也成功）；結束時清草稿、解除納管。"""
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, name, content, fmt)
+    try:
+        yield entry
+    finally:
+        _clear_drafts(api)
+        _send(api, "DELETE", f"/api/configs/{entry['uid']}")
+
+
+def _detail_refusal(api, uid):
+    """取單筆內容被拒時的訊息；沒被拒回空字串（紅在斷言）。
+    不斷言狀態碼：500 不在這張。"""
+    try:
+        _get(api, f"/api/configs/{uid}")
+    except urllib.error.HTTPError as error:
+        return str(_detail(error))
+    return ""
+
+
+def test_inspect_a_non_utf8_json_points_at_the_line_and_column_of_the_bad_byte(
+    api, sources_root
+):
+    source = _write_source(sources_root, "utf8_516_inspect.json", _NOT_UTF8_JSON)
+
+    code, detail = _inspected(api, source, "json")
+
+    message = str(detail.get("message", ""))
+    assert (
+        code,
+        detail.get("line"),
+        _names_line_and_column(message, 2, 8),
+        "改用 raw 格式" in message,
+    ) == (_UNPROCESSABLE, 2, True, True)
+
+
+def test_config_detail_of_a_non_utf8_source_points_at_the_line_and_column(api, sources_root):
+    name = "utf8_516_detail.json"
+    with _onboarded_516(api, sources_root, name, _NOT_UTF8_JSON, "json") as entry:
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            _get(api, f"/api/configs/{entry['uid']}")
+        message = str(_detail(exc.value))
+
+    assert _names_line_and_column(message, 2, 8)
+
+
+# (名稱, 格式, 內容, 行, 欄)：其他格式、第 1 行、
+# 欄以字元計（以位元組算會是 10）、CRLF 的行。
+_NOT_UTF8_ELSEWHERE = [
+    pytest.param(("yaml", "yaml", b'a: 1\nb: "\xff"\n', 2, 5), id="yaml"),
+    pytest.param(("toml", "toml", b'a = 1\nb = "\xff"\n', 2, 6), id="toml"),
+    pytest.param(("ini", "ini", b"a = 1\nb = \xff\n", 2, 5), id="ini"),
+    pytest.param(("line1", "json", b'{"name": "caf\xe9"}\n', 1, 14), id="first-line"),
+    pytest.param(
+        ("wide", "json", '{"a": 1,\n "名": "'.encode() + b'\xff"}\n', 2, 8),
+        id="column-in-characters",
+    ),
+    pytest.param(("crlf", "json", b'{"a": 1,\r\n "b": "\xff"}\r\n', 2, 8), id="crlf"),
+]
+
+
+@pytest.mark.parametrize("case", _NOT_UTF8_ELSEWHERE)
+def test_a_non_utf8_source_points_at_its_line_and_column_in_inspect_and_detail(
+    api, sources_root, case
+):
+    name, fmt, content, line, column = case
+    source = _write_source(sources_root, f"utf8_516_{name}_inspect.{fmt}", content)
+
+    code, inspected = _inspected(api, source, fmt)
+    with _onboarded_516(api, sources_root, f"utf8_516_{name}.{fmt}", content, fmt) as entry:
+        refused = _detail_refusal(api, entry["uid"])
+
+    said = str(inspected.get("message", ""))
+    assert (
+        code,
+        inspected.get("line"),
+        _names_line_and_column(said, line, column),
+        _names_line_and_column(refused, line, column),
+    ) == (_UNPROCESSABLE, line, True, True)
+
+
+@contextlib.contextmanager
+def _target_not_utf8(api, sources_root, name):
+    """納管合法的 yaml，再把目標改成第 2 行欄 8 有一個 0xff；結束時清草稿、解除納管。"""
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, name, b"count: 1\n")
+    pathlib.Path(entry["target"]).write_bytes(b'count: 1\nname: "\xff"\n')
+    try:
+        yield entry
+    finally:
+        _clear_drafts(api)
+        _send(api, "DELETE", f"/api/configs/{entry['uid']}")
+
+
+def test_config_detail_names_the_line_and_column_of_a_non_utf8_target(api, sources_root):
+    with _target_not_utf8(api, sources_root, "utf8_516_target.yaml") as entry:
+        shown = _get(api, f"/api/configs/{entry['uid']}")
+
+    assert _names_line_and_column(str(shown.get("target_error")), 2, 8)
+
+
+def test_adopting_a_non_utf8_target_names_its_line_and_column(api, sources_root):
+    with _target_not_utf8(api, sources_root, "utf8_516_resolve.yaml") as entry:
+        code, said, _ = _resolved(api, entry["uid"], "adopt")
+
+    assert (code, _names_line_and_column(said, 2, 8)) == (_UNPROCESSABLE, True)
+
+
+# 壞位元組在 json 的字串裡：那一版經 git 讀得過（surrogateescape），
+# 才走到讀目前的來源複本。
+_NOT_UTF8_IN_STRING = b'{"a": "\xff"}\n'
+
+
+def test_a_version_names_the_line_and_column_of_a_non_utf8_current_source(api, sources_root):
+    with _onboarded_516(
+        api, sources_root, "utf8_516_history.json", _NOT_UTF8_IN_STRING, "json"
+    ) as entry:
+        sha = _history(api, entry["uid"], "import")[0]["sha"]
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            _get(api, f"/api/configs/{entry['uid']}/history/{sha}")
+        message = str(_detail(exc.value))
+
+    assert _names_line_and_column(message, 1, 8)
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "payload"),
+    [("schema", {}), ("types", {"path": "a", "type": "int"})],
+)
+def test_drafting_a_schema_or_a_type_names_the_line_and_column_of_a_non_utf8_source(
+    api, sources_root, endpoint, payload
+):
+    name = f"utf8_516_{endpoint}.json"
+    with _onboarded_516(api, sources_root, name, _NOT_UTF8_IN_STRING, "json") as entry:
+        status, detail = _refused(api, f"/api/configs/{entry['uid']}/{endpoint}", payload)
+
+    assert (status, _names_line_and_column(str(detail), 1, 8)) == (_SERVER_ERROR, True)
+
+
+def test_search_says_where_a_non_utf8_source_cannot_be_read(api, sources_root):
+    with _onboarded_516(
+        api, sources_root, "utf8_516_search.json", _NOT_UTF8_IN_STRING, "json"
+    ) as entry:
+        found = _get(api, "/api/search?q=utf8_516")
+
+    reasons = [item["reason"] for item in found["unindexed"] if item["uid"] == entry["uid"]]
+    assert [_names_line_and_column(reason, 1, 8) for reason in reasons] == [True]
+
+
+def test_a_rule_referencing_a_non_utf8_config_names_its_line_and_column(
+    api, sources_root, repo
+):
+    if os.environ.get("CM_SYSTEM_BASE_URL"):
+        pytest.skip("需就地寫 config-repo 裡的規則檔")
+    robot_bytes = b'frames:\n  - "\xff"\n'
+    with _onboarded_516(api, sources_root, "utf8_516_robot.yaml", robot_bytes, "yaml") as robot:
+        nav = _onboard(api, sources_root, "utf8_516_nav.yaml", b"frame: odom\n")
+        rules = (
+            '[[rules]]\nid = "frame-is-defined"\nleft = "frame"\n'
+            f'in = {{ config = "{robot["uid"]}", field = "frames" }}\n'
+        )
+        _write_rules(repo, nav["uid"], rules)
+        try:
+            request = {"uid": nav["uid"], "edits": {"frame": "odm"}}
+            status, detail = _refused(api, "/api/drafts", request)
+        finally:
+            _clear_drafts(api)
+            _send(api, "DELETE", f"/api/configs/{nav['uid']}")
+
+    said = " ".join(
+        str(problem.get("message")) for problem in detail.get("problems", [])
+        if problem.get("rule") == "rules-file"
+    )
+    assert (status, _names_line_and_column(said, 2, 6)) == (_CONFLICT, True)
+
+
+# ── 系統設定檔不是 UTF-8（#516）──────────────────────────
+# 清單檔（經 load_list）、schema 檔、主機名稱候選檔。
+
+
+def test_inspect_names_the_line_and_column_of_a_non_utf8_config_list(
+    own_api, fresh_sources, fresh_repo
+):
+    # 偵測先經 `load_list` 讀清單檔（routes 807）。
+    # 用這一則自己的設定庫，不動共用的清單檔。
+    source = _write_source(fresh_sources, "utf8_516_list.yaml", b"a: 1\n")
+    list_path = pathlib.Path(fresh_repo) / "config-list.toml"
+    list_path.write_bytes(b"list_version = 1\nx = \xff\xfe\n")
+
+    code, detail = _inspected(own_api, source, "yaml")
+
+    said = str(detail.get("message", ""))
+    assert (code, "清單檔無法解析" in said, _names_line_and_column(said, 2, 5)) == (
+        _SERVER_ERROR,
+        True,
+        True,
+    )
+
+
+def test_a_non_utf8_schema_file_names_its_line_and_column(api, sources_root, repo):
+    if os.environ.get("CM_SYSTEM_BASE_URL"):
+        pytest.skip("需就地改 config-repo 裡的 schema 檔")
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, "utf8_516_schema.yaml")
+    schema_file = pathlib.Path(repo) / entry["schema"]
+    original = schema_file.read_bytes()
+    schema_file.write_bytes(b'{"type": "\xff"}')
+    try:
+        request = {"uid": entry["uid"], "edits": {"count": 4}}
+        status, detail = _refused(api, "/api/drafts", request)
+    finally:
+        schema_file.write_bytes(original)
+        _clear_drafts(api)
+
+    said = str(detail.get("message", ""))
+    assert (status, detail.get("file"), _names_line_and_column(said, 1, 11)) == (
+        _SERVER_ERROR,
+        str(schema_file),
+        True,
+    )
+
+
+def test_a_non_utf8_candidate_names_its_line_and_column(host_name_service):
+    (host_name_service.runtime / "host-candidate.json").write_bytes(b'{"hostname": "\xff"}')
+
+    view = _host_name(host_name_service)
+
+    said = str(view["unconfirmed"])
+    assert (view["candidate"], _names_line_and_column(said, 1, 15)) == (None, True)
+
+
+# ── 護欄（#516）──────────────────────────
+# raw、合法的 UTF-8、讀不了照舊回 True／空清單的兩處：修之前就是這樣。
+
+
+def test_a_raw_source_that_is_not_utf8_is_still_carried_byte_for_byte(api, sources_root, repo):
+    content = b"\x00\xff\xfe raw\n"
+    source = _write_source(sources_root, "utf8_516_raw_inspect.bin", content)
+
+    code, inspected = _inspected(api, source, "raw")
+    with _onboarded_516(api, sources_root, "utf8_516_raw.bin", content, "raw") as entry:
+        shown = _get(api, f"/api/configs/{entry['uid']}")
+        copied = _source_copy(repo, entry)
+
+    assert (code, inspected.get("format"), shown.get("values"), copied) == (
+        _OK,
+        "raw",
+        None,
+        content,
+    )
+
+
+def test_inspect_a_valid_utf8_json_with_wide_characters_still_reads_it(api, sources_root):
+    source = _write_source(sources_root, "utf8_516_valid.json", '{"名": "值"}\n'.encode())
+
+    code, inspected = _inspected(api, source, "json")
+
+    assert (code, inspected.get("types")) == (_OK, {"名": "string"})
+
+
+def test_onboarding_a_non_utf8_source_still_answers_with_no_warnings(api, sources_root):
+    # `checks.source_warnings`（納管的回應）讀不了時照舊回空清單，不變成 500。
+    with _onboarded_516(
+        api, sources_root, "utf8_516_onboard.json", _NOT_UTF8_JSON, "json"
+    ) as entry:
+        warnings = entry.get("warnings")
+
+    assert warnings == []
+
+
+def test_promoting_over_a_source_copy_that_became_non_utf8_still_succeeds(
+    api, sources_root, repo
+):
+    # `checks.source_has_table`（進版）讀不了時照舊回 True，不變成 500。
+    if os.environ.get("CM_SYSTEM_BASE_URL"):
+        pytest.skip("需就地改 config-repo 裡的來源複本")
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "utf8_516_promote.yaml", b"count: 1\n")
+    try:
+        _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"count": 2}})
+        (pathlib.Path(repo) / entry["source"]).write_bytes(b'count: "\xff"\n')
+        promoted = _promoted(api)
+    finally:
+        _clear_drafts(api)
+        _send(api, "DELETE", f"/api/configs/{entry['uid']}")
+
+    assert promoted == (_OK, "", [])

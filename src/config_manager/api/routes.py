@@ -54,6 +54,7 @@ from config_manager.core.errors import (
     InvalidFormat,
     InvalidPrefix,
     NameUnderivable,
+    NotUtf8,
     ParseError,
     PrefixNotFound,
     SyntaxParse,
@@ -66,6 +67,7 @@ from config_manager.core.roles import DEPLOYMENT, MAINTAIN_ROOTS, MODES
 from config_manager.core.parse import Parsed, parse, values
 from config_manager.core.validate import check
 from config_manager.core.state import State
+from config_manager.core.utf8 import decode
 from config_manager.core.whitelist import decide
 from config_manager.io.allowed_roots import (
     add_allowed_root,
@@ -593,7 +595,7 @@ def _target_view(entry: FileEntry) -> dict[str, object]:
         content = read_target(entry.target)  # 守門的讀取（F14）：不卡、不跟連結、有上限
         if content is None:
             return view
-        data = values(parse(content.decode("utf-8"), entry.format))
+        data = values(parse(decode(content), entry.format))
     except (TargetReadError, OSError, UnicodeDecodeError, SyntaxParse, RecursionError) as error:
         view["target_error"] = f"目標現況讀不到或解析不了：{error}"
         return view
@@ -865,15 +867,15 @@ def _read_for_inspect(roots: tuple[str, ...], source_path: str) -> Source:
 
 def _decode_for_inspect(content: bytes, payload: InspectInput) -> str:
     try:
-        return content.decode("utf-8")
-    except UnicodeDecodeError as error:
+        return decode(content)
+    except NotUtf8 as error:
         raise HTTPException(
             status_code=422,
             detail=_inspect_error(
                 payload.source_path,
-                f"來源不是 UTF-8 文字，無法以 {payload.format} 解析。"
+                f"來源不是 UTF-8 文字，無法以 {payload.format} 解析：{error}。"
                 f"下一步：確認它是文字檔，或改用 raw 格式（只版控、不解析）",
-                None,
+                error.line,
             ),
         ) from error
 

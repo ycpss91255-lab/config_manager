@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 
 from config_manager.core.parse import dump, parse, set_value
+from config_manager.core.utf8 import decode
 from config_manager.io.atomic import replace_atomically
 from config_manager.io.repo import read_or_none
 
@@ -26,8 +27,11 @@ LOSSLESS = "surrogateescape"
 
 def as_text(content: bytes, fmt: str) -> str:
     """把檔案內容變成文字。`raw` 無損（任何位元組都過得去、編回去一模一樣）；其餘格式要解析，
-    必須是合法的 UTF-8——不是就丟 `UnicodeDecodeError`，由呼叫端說明。"""
-    return content.decode("utf-8", errors=LOSSLESS if fmt == "raw" else "strict")
+    必須是合法的 UTF-8——不是就丟 `NotUtf8`（`UnicodeDecodeError` 的子類，
+    帶行與欄，#516），由呼叫端說明。"""
+    if fmt == "raw":
+        return content.decode("utf-8", errors=LOSSLESS)
+    return decode(content)
 
 
 def as_bytes(text: str) -> bytes:

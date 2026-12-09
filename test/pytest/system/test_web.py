@@ -5908,9 +5908,10 @@ def test_adopting_a_target_that_is_not_utf8_gives_the_reason_not_missing_values(
 
     asked = _asked(page, "resolve-adopt")
 
-    assert (
-        "'utf-8' codec" in reason, asked["items"], reason in asked["warning"]
-    ) == (True, "", True)
+    # 原因帶第一個解不開的位元組在哪一行、哪一欄（#516）。
+    # 先前比的是 Python 的「'utf-8' codec」。
+    located = ("（第 1 行）" in reason, re.search(r"欄 8(?!\d)", reason) is not None)
+    assert (located, asked["items"], reason in asked["warning"]) == ((True, True), "", True)
 
 
 def test_confirming_the_adoption_of_an_unparsable_target_is_refused_and_keeps_the_source(

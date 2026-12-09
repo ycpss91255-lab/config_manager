@@ -26,6 +26,7 @@ from config_manager.core.inference import draft_schema, infer_types
 from config_manager.core.models import FileEntry
 from config_manager.core.parse import parse, values
 from config_manager.core.schema_check import ensure_valid_schema
+from config_manager.core.utf8 import decode
 from config_manager.io.atomic import replace_atomically
 from config_manager.io.errors import (
     SchemaExists,
@@ -135,8 +136,8 @@ def read_schema(repo: str, entry: FileEntry) -> dict[str, object] | None:
             absolute,
         )
     try:
-        with open(absolute, encoding="utf-8") as handle:
-            schema = json.load(handle)
+        with open(absolute, "rb") as handle:
+            schema = json.loads(decode(handle.read()))
         ensure_valid_schema(schema)
     except FileNotFoundError as error:
         raise SchemaUnreadable(
