@@ -63,12 +63,12 @@ def _reused(value: object, old: object) -> Item | None:
     return None
 
 
-def _entries(value: object) -> TypeGuard[list[dict[str, Any]]]:
+def _entries(value: object) -> TypeGuard[list[Any]]:
     """非空、每一項都是物件的清單：表格陣列送回來的樣子。"""
     return bool(value) and isinstance(value, list) and all(isinstance(v, dict) for v in value)
 
 
-def _reentered(value: list[dict[str, Any]], old: AoT) -> AoT:
+def _reentered(value: list[Any], old: AoT) -> AoT:
     """表格陣列（#518）：條目照 `twins` 配對，沒改的條目整塊照原文，改過的只換被改的值。
 
     tomlkit 把條目內容之後、下一個表頭之前的空行與整行註解讀進那一筆條目裡（`_tail_holder`）。
