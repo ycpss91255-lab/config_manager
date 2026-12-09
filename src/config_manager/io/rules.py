@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from config_manager.core.errors import RulesInvalid, SyntaxParse
 from config_manager.core.parse import parse, values
 from config_manager.core.rules import Rule, Rules, parse_rules, values_at
+from config_manager.core.utf8 import decode
 from config_manager.io.parsers import read_source
 from config_manager.io.repo import load_list, read_or_none
 
@@ -37,7 +38,7 @@ def read_rules(repo: str, uid: str) -> Rules | None:
     if raw is None:
         return None
     try:
-        rules = parse_rules(raw.decode("utf-8"))
+        rules = parse_rules(decode(raw))
     except (UnicodeDecodeError, RulesInvalid) as error:
         return Rules((), {}, (f"{relative} 讀不出規則：{error}",))
     known: dict[tuple[str, str], Sequence[object]] = {}

@@ -267,6 +267,25 @@ class NonFiniteNumber(SyntaxParse):
     """
 
 
+class NotUtf8(UnicodeDecodeError):
+    """內容不是 UTF-8（#516）：帶第一個解不開的位元組在哪一行、哪一欄。
+
+    由 `core/utf8.decode` 換算。是 `UnicodeDecodeError` 的子類：
+    既有接它的地方不用改就接得住。各處訊息把它放進 `{error}`，
+    `str()` 給的是位置，「（第」只出現一次（同 JSON 語法錯誤，
+    頁面與測試靠它辨識行號）；下一步由各處的訊息說。
+    """
+
+    def __init__(self, error: UnicodeDecodeError, line: int, column: int) -> None:
+        super().__init__(error.encoding, error.object, error.start, error.end, error.reason)
+        self.line = line
+        self.column = column
+
+    def __str__(self) -> str:
+        byte = self.object[self.start]
+        return f"欄 {self.column} 的位元組 0x{byte:02x} 解不成 UTF-8（第 {self.line} 行）"
+
+
 class UnknownPath(ParseError):
     r"""`set_value` 的路徑在這份 config 裡找不到對應的值（#17）。
 

@@ -26,6 +26,7 @@ from tomlkit.exceptions import ParseError
 from config_manager.core.config_list import load
 from config_manager.core.errors import ConfigListError
 from config_manager.core.models import ConfigList
+from config_manager.core.utf8 import decode
 from config_manager.io.allowed_roots import read_allowed_roots
 from config_manager.io.lintrc import read_lintrc
 from config_manager.io.errors import (
@@ -110,8 +111,8 @@ def _check_sources_exist(repo: str, config_list: ConfigList) -> None:
 
 
 def _read(path: str) -> str:
-    with open(path, encoding="utf-8") as handle:
-        return handle.read()
+    with open(path, "rb") as handle:
+        return decode(handle.read())
 
 
 def main(argv: list[str]) -> int:

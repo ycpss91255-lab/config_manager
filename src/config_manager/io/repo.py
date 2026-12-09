@@ -22,6 +22,7 @@ from tomlkit.exceptions import TOMLKitError
 from config_manager.core.config_list import load
 from config_manager.core.errors import ConfigListError
 from config_manager.core.models import ConfigList
+from config_manager.core.utf8 import decode
 from config_manager.io.atomic import replace_atomically
 from config_manager.io.errors import ConfigListUnparsable, WriterError
 from config_manager.io.preflight import CONFIG_LIST_NAME
@@ -64,8 +65,8 @@ def load_list(repo: str) -> tuple[str, ConfigList]:
     """
     path = os.path.join(repo, CONFIG_LIST_NAME)
     try:
-        with open(path, encoding="utf-8") as handle:
-            text = handle.read()
+        with open(path, "rb") as handle:
+            text = decode(handle.read())
         return text, load(text)
     except (UnicodeDecodeError, TOMLKitError, ValidationError, ConfigListError) as error:
         raise ConfigListUnparsable(
