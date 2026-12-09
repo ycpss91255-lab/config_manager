@@ -198,6 +198,7 @@ check(content, format, rules, schema?) -> [問題]   # 空清單 = 通過
 | 第 3 層 | **規則用到的欄位不在內容裡、兩個值比不了 → 警告，不當成通過**；規則檔或對照的 config 有問題（`Rules.faults`）→ 代號 `rules-file` 的警告 |
 | 第 3 層 | **規則檔寫錯被指出來**：不是合法 TOML、頂層鍵打錯、缺 `id`／`left`、`op` 不在六種裡、`right` 與 `value` 沒擇一、不認得的鍵、`id` 含不安全的字或重複、`in` 缺欄位——`RulesInvalid` 指名第幾條與下一步 |
 | 第 3 層 | 沒給規則不跑第 3 層；`raw` 一律不驗 |
+| 第 3 層 | **（#516）規則檔不是 UTF-8 → 照舊是 `rules-file` 警告（不丟例外），訊息帶第一個解不開的位元組在哪一行、哪一欄**：「（第 N 行）」只出現一次、「欄 M」以字元計、從 1 起（`[[rules]]\nid = "\xff"\n` 是第 2 行、欄 7）。由 io/rules 的整合規格經 `check` 觀察。修之前只有 Python 的位元組位移 |
 | — | 合法內容 → 空清單 |
 
 **每個問題都必須含檔案、行號／欄位、修正建議三要素**——這本身是被測的行為。
@@ -609,6 +610,7 @@ preflight(環境) -> 通過 | 失敗(原因)
 | **白名單允許的根目錄（`CM_ALLOWED_ROOTS`）在容器裡看不到 → 啟動失敗，原因指名是哪一條**（掛載是白名單的上界，#146；由 `script/entrypoint.sh` 驗，見下） |
 | **（#385）容器環境裡有 `CM_HOSTNAME`（空值也算）→ 啟動失敗、不啟動服務；訊息指出如何移除，並寫明順序：先移除舊變數 → 啟動服務 → 到介面確認名稱**（舊的 `compose.yaml` 會傳一個空的 `CM_HOSTNAME` 進容器，那正是要清掉的舊接線） |
 | 全部就緒 → 通過 |
+| **（#516）清單檔、白名單設定檔、規則設定檔（`.lintrc.toml`）不是 UTF-8 → 照舊失敗（`ConfigListUnparsable`、`AllowedRootsUnparsable`、`LintrcUnparsable`），訊息帶第一個解不開的位元組在哪一行、哪一欄**：「（第 N 行）」只出現一次、「欄 M」以字元計、從 1 起（`list_version = 1\nx = \xff\xfe\n` 是第 2 行、欄 5）。白名單設定檔由 `io/allowed_roots` 的整合規格觀察。修之前只有 Python 的位元組位移 |
 | **失敗時以非零碼結束，不啟動服務** |
 
 對應不變式 2：契約在做實事之前先自我驗證。
@@ -1132,6 +1134,7 @@ owner 補上這一列**；那份 PDF 是設計權威，這份追加不取代它�
 | **（#508）yaml 物件的鍵不是字串時，照 GET 給的寫法改值、進版；帶標籤的鍵 GET 照常給；型別的路徑和 `values` 的鍵同一種寫法**：原文 `m:\n  1: a\n  n: 1\n` 送 `m.1` 改成 `c`，進版後目標檔整份是 `m:\n  1: c\n  n: 1\n`；原文 `m:\n  !!str 5: a\n  n: 1\n` 的 GET 回 200、`values.m` 是 `{"5": "a", "n": 1}`，送 `m.5` 改成 `c`、進版後目標檔是 `m:\n  !!str 5: c\n  n: 1\n`（標籤照原文）；原文 `m:\n  true: a\n  n: 1\n` 的 `values.m` 有 `true`，`types`、`leaf_types`、`target_types` 都有 `m.true`、沒有 `m.True`。`!!str 5` 與 `'5'` 並存時 GET 回 200、附 #507 的具名警告（`path` 是 `m`），改 `m.n` 存草稿 422、來源複本不變。修之前整數鍵存草稿 422、帶標籤的鍵 GET 回 500（本文只有 `Internal Server Error`）、三種型別都是 `m.True` |
 | **（#513）偵測 ini 有兩個以上的語法錯誤 → 422，`detail.line` 是第一個錯的行**：`a = """x\ny\n`（多行值沒閉合、下一行解析不了）回 `line` 1。修之前是 null（run 47732066823） |
 | **（#515）json 的 `NaN`、`Infinity`、`-Infinity`：偵測 422、存草稿 422 指名欄位**：`{"a": NaN, "b": 1}\n`（json）的 `POST /api/inspect` 回 422，`detail.line` 是 1、`message` 有原因與下一步「改成數字、字串或 null」（不是格式候選句）；`POST /api/drafts` 的請求本文寫成字面的 `NaN`、`Infinity`、`-Infinity` → 422，`detail.problems` 的 `path` 是那個欄位，`GET /api/drafts` 與之前相同、來源複本不變。修之前偵測回 200（run 47732066823）、存草稿回 200 存下（run 47759987577） |
+| **（#516）config 內容與系統設定檔不是 UTF-8 → 照舊拒絕，訊息帶第一個解不開的位元組在哪一行、哪一欄**：「（第 N 行）」只出現一次、「欄 M」以字元計、從 1 起；狀態碼與下一步不變。偵測（`POST /api/inspect`）422 的 `detail.line` 是那一行（`{"a": 1,\n "b": "\xff"}\n` 是第 2 行、欄 8；yaml、toml、ini、第 1 行、前面有中文字、CRLF 也一樣）；直接納管後的取單筆內容、目標現況（`target_error`）、`resolve` 的 422、歷史某一版讀目前的來源複本、產生 schema 與指定型別的 500、搜尋的 `unindexed.reason`、規則對照的 `rules-file` 警告、偵測經 `load_list` 讀清單檔的 500、schema 檔的 500、`GET /api/host-name` 的 `unconfirmed` 都帶位置。`raw` 照舊無損、合法 UTF-8 照舊、納管回應的 `warnings` 照舊是空的、進版遇到寫壞的來源複本照舊成功。修之前偵測的 `line` 是 null、其餘只有 Python 的位元組位移（run 48247785473） |
 | **變更歷史（`GET /api/configs/{uid}/history?prefix=…`，§3.5.3 表上既有）：回該 uid 的紀錄、最新在前，每筆 `{sha, kind, summary, author, at, body}`；`prefix` 逗號分隔的類型清單，不給就只看內容變更（`cfg`＋`adopt`，§7.6.1／圖 7——`import`／`revert`／`meta`／`unmanage` 要明點）；含未知類型→422 列出允許值（不靜默當成沒過濾）；uid 不在清單→404（#23）** |
 | **（F11，10/31 定案 E1）`prefix` 不給時的「內容變更」是 `cfg`、`adopt`、`revert` 三種**——退版確實改了來源與目標；`meta`／`import`／`unmanage` 仍不算。介面對 revert 的行為描述仍是「退回舊版本」 |
 | **解除納管（`DELETE /api/configs/{uid}`，§3.5.3 表上既有）：從清單檔移除條目、來源複本自 repo 拿掉、記一筆 `unmanage`；**不刪 target**（§5.5：解除管理不改變系統當前行為）；回被解除的條目、清單不再列它；有未進版草稿→409、未設身分→409、uid 不在→404；寫入失敗整批回滾、帶訊息的 500（#28）** |
@@ -2718,6 +2721,7 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 | `core/yaml_merge` | T6——`core/parse` 的 `set_value` 改 yaml 時對 merge（`<<`）繼承的判斷，行為由 T6 的規格觀察（不另開介面） | 已落地：從 `core/parse` 原樣搬出（#482）：哪些鍵只經繼承（`merged_keys`、`is_inherited`，#474、#481）、送回的物件少了只經繼承的鍵就具名拒絕（`refuse_missing_inherited`，#477）、沿用的舊值屬於 anchor 時換成值複本（`owned`，#481）；換掉只經繼承的舊值時，新節點照搬屬性、只拿掉註解（`carry_attributes`，#482）；只經繼承的鍵寫成本地鍵時，日期這類鍵換成鍵的複本（`put`，#488） |
 | `core/yaml_constructor` | T6——`core/parse` 讀 yaml 用的建構器，行為由 T6 的規格觀察（不另開介面） | 已落地：讀不成數字或日期的值（`0b_`、`2001-02-30` 這類）改丟帶位置的錯誤，經 `parse` 成為帶行號的 `SyntaxParse`（#402）；讀值照 YAML 1.2：值位置的裸 `=`、`<<` 與 `!!str` 標的純量經 `core/parse.values()` 給字串（`yaml12_values`，#473）；單一個純量的同一段轉換 `yaml12_scalar` 也給 `core/value_match` 產生 API 給的寫法（#475）；`!!str` 標的鍵也照同一段換成字串（#508） |
 | `core/key_spelling` | T6——`core/parse` 的 `set_value` 改 yaml 之前的同寫法鍵檢查，行為由 T6 的規格觀察；警告由 T9（`GET`、納管回應的 `warnings`）與 T11 觀察（不另開介面） | 已落地（#507）：鍵在 GET 的寫法（`key_spelling`：字串照自己、帶標籤的照 YAML 1.2 的讀法、其他經 GET 同一個序列化器，序列化不了的不算；#508 起放在 `core/value_match`）；同一個對照表裡寫法相同的鍵（含經 `<<` 繼承來的）附具名警告（`same_spelled_warnings`），改寫它的寫入具名拒絕（`refuse_same_spelled`；最上層只擋第一段是那幾個鍵的路徑） |
+| `core/utf8` | T9／T15／T3——config 內容與系統設定檔解碼成文字；解不開時丟 `NotUtf8`（`UnicodeDecodeError` 的子類，帶行與欄），各處把它放進原本的訊息，行為由各讀取點的規格觀察（不另開介面） | 已落地（#516）：`decode`——行照原始位元組的換行數、欄以字元計 |
 | `core/models` | 無獨立測試介面——見「刻意的空格」 | 已落地 |
 | `core/validate` | T3 | 已落地：第 1 層（語法、正規形式白名單、縮排／尾隨空白、重複 key 列全部行號，#16；套 `.lintrc.toml` 的設定，#43）；`check` 收到 schema 時併入第 2 層的問題（#39）、收到規則時併入第 3 層的警告（#41） |
 | `core/lintrc` | T3 | 已落地（`parse_lintrc`／`rules_for`／`DEFAULT`／`default_text`：第 1 層規則的設定檔，分節、豁免與理由、每個鍵的檢查，#43） |
@@ -2741,7 +2745,7 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 | `io/digest` | T20 | 已落地 |
 | `io/scan` | T21 | 已落地 |
 | `io/errors` | T7／T8／T15／T20／T21——各具名例外在其所屬的測試介面被斷言；`OnboardLeftBehind`（納管回滾失敗）在 `io/onboard` 的整合規格被斷言（#173）；`PromoteLeftBehind`（進版回滾失敗）由 T9 的回滾規格擁有（#19）；`BrowseError` 族（瀏覽白名單外／不存在／不是目錄／讀不出來）在 T9 的 `GET /api/browse` 被斷言（#185；不存在是 F1 起） | 已落地 |
-| `io/parsers` | T6 | 已落地（#17）：`edit_source` 讀來源複本→`set_value`→`dump`→原子寫回；原樣保證由 `core/parse` 的單元規格釘住。`read_source` 讀來源複本原文供 API 存草稿當底（#19），效果透過 T9 的 `POST /api/drafts` 觀察；`as_text`／`as_bytes`：`raw` 的內容無損穿過文字（surrogateescape），寫出與退版逐位元組不變（人工驗證 U07）；`same_as_source`：要寫的文字和來源複本逐位元組相同，存草稿、進版、退版據此判斷有沒有東西可記，效果透過 T9 觀察（#517） |
+| `io/parsers` | T6 | 已落地（#17）：`edit_source` 讀來源複本→`set_value`→`dump`→原子寫回；原樣保證由 `core/parse` 的單元規格釘住。`read_source` 讀來源複本原文供 API 存草稿當底（#19），效果透過 T9 的 `POST /api/drafts` 觀察；`as_text`／`as_bytes`：`raw` 的內容無損穿過文字（surrogateescape），寫出與退版逐位元組不變（人工驗證 U07）；`same_as_source`：要寫的文字和來源複本逐位元組相同，存草稿、進版、退版據此判斷有沒有東西可記，效果透過 T9 觀察（#517）；非 `raw` 的 `as_text` 經 `core/utf8.decode`，不是 UTF-8 時的錯誤帶行與欄（#516） |
 | `io/promote` | 效果透過 T9 觀察：`POST /api/promote` 的寫出＋記錄＋第 k 份失敗整批回滾（目標還原、紀錄撤銷）——編排層，同 `io/onboard` 的處理；回滾也失敗時丟 `PromoteLeftBehind`（#19）；`companions`＝同一筆紀錄裡一起寫回 repo 的其他檔案（退版時的 schema 與清單檔），與來源複本同進同退，以真實 git 的整合規格觀察（#39） | 已落地（`apply`） |
 | `io/source` | T22（匯入時刻對外界的讀取，介面議定於 #177） | 已落地：路徑判定（realpath 後比對白名單、一般檔案檢查）與一次性讀取（#174）、讀取失敗的三種分類（不存在／讀不到／上層目錄無 traverse，#182）。`local_hostname` 已移除：納管用的名稱改為清單檔的 `[defaults] hostname`（#385） |
 | `io/host_candidate` | T27（寫檔程式）；服務的啟動識別碼與候選判定由 T9 觀察（#385） | 已落地 |
