@@ -6,6 +6,8 @@
 以真實的檔案系統測（io 層），用 tmp_path。
 """
 
+import re
+
 import pytest
 
 from config_manager.io import preflight as preflight_module
@@ -196,6 +198,22 @@ def test_a_non_utf8_config_list_is_named_unparsable_not_a_bare_unicode_error(tmp
         preflight_module.read_config_list(str(tmp_path))
 
 
+def _names_line_and_column(text, line, column):
+    """訊息帶「（第 N 行）」（只出現一次，同 JSON 語法錯誤）與「欄 M」（#516）。"""
+    has_column = re.search(rf"欄 {column}(?!\d)", text) is not None
+    return (f"（第 {line} 行）" in text, has_column, text.count("（第")) == (True, True, 1)
+
+
+def test_a_non_utf8_config_list_names_the_line_and_column(tmp_path):
+    # #516：先前訊息裡只有 Python 的「position 20」，人得自己從檔頭數位元組。
+    (tmp_path / "config-list.toml").write_bytes(b"list_version = 1\nx = \xff\xfe\n")
+
+    with pytest.raises(ConfigListUnparsable) as exc:
+        preflight_module.read_config_list(str(tmp_path))
+
+    assert _names_line_and_column(str(exc.value), 2, 5)
+
+
 # ── .lintrc.toml（第 1 層規則的設定檔，#43）────────────────────────────────────
 
 
@@ -232,3 +250,13 @@ def test_an_unusable_lintrc_fails_preflight_naming_the_file(tmp_path):
 
     assert ".lintrc.toml" in str(exc.value) and "ignore" in str(exc.value)
     assert exc.value.file == str(tmp_path / ".lintrc.toml")
+
+
+def test_a_non_utf8_lintrc_names_the_line_and_column(tmp_path):
+    # #516：先前訊息裡只有 Python 的位元組位移。
+    (tmp_path / ".lintrc.toml").write_bytes(b'[yaml]\nx = "\xff"\n')
+
+    with pytest.raises(LintrcUnparsable) as exc:
+        read_lintrc(str(tmp_path))
+
+    assert _names_line_and_column(str(exc.value), 2, 6)
