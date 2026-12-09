@@ -1722,7 +1722,8 @@ def test_a_toml_array_changed_in_other_ways_reads_back_the_new_value(text, sent)
 
 
 def test_a_date_in_a_toml_array_of_tables_reads_back_unchanged():
-    # 護欄：`[[l]]` 不是行內的陣列，照整個重建的那一支寫；物件裡沒改的日期仍讀回日期（#475）。
+    # 護欄：`[[l]]` 不是行內的陣列，條目沿用舊項、只換改過的值（#518）；物件裡沒改的日期
+    # 仍讀回日期（#475）。
     read = _read_back("[[l]]\nd = 1979-05-27\nn = 1\n", "toml", [{"d": _TOML_DAY_SENT, "n": 2}])
 
     assert _typed(read[0]["d"]) == _typed(_TOML_DAY)
