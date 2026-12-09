@@ -8092,6 +8092,113 @@ def test_promoting_a_toml_array_of_inline_tables_keeps_it_inline_in_the_target(a
     assert pathlib.Path(entry["target"]).read_bytes() == b"l = [{a = 1}, {a = 3}]\n"
 
 
+# ── T9：TOML 的 `[[表格陣列]]` 整份送回時，目標檔裡沒改的條目照原文（#518）────
+# 照頁面的規則送：取 `GET` 回應的 `values.cam` 照案例改，整份經
+# `POST /api/drafts` 送回。原樣送回照 #517 的回應驗（內容和來源相同、
+# 沒有存草稿）；其餘進版後讀目標檔。修之前整段重建：`# 前`、`'rear'`、
+# `0x1E`、`[other]` 前的空行都不見（run 47729886264）。
+
+_CAMS_TOML = (
+    "# 攝影機\n\n"
+    '[[cam]]\nname = "front"  # 前\nfps = 30\nsince = 2001-12-14\n\n'
+    "[[cam]]\nname = 'rear'\nfps = 0x1E\n\n"
+    "[other]\nx = 1\n"
+)
+# 條目裡的子表格（`_AOT_SUB` 是 #514 的，多一行 title）
+_CAM_LENSES = (
+    '[[cam]]\nname = "front"\n[cam.lens]\nmm = 50  # 標準\n\n'
+    "[[cam]]\nname = 'rear'\n[cam.lens]\nmm = 0x23\n"
+)
+
+
+def _onboarded_cams(api, sources_root, name, content):
+    """納管 toml 的 `content`，回 (納管條目, `GET` 給的 `values.cam`)。"""
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, name, content.encode(), "toml")
+    return entry, _get(api, f"/api/configs/{entry['uid']}")["values"]["cam"]
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        pytest.param("aot_same_comments.toml", _CAMS_TOML, id="comments"),
+        pytest.param("aot_same_subtables.toml", _CAM_LENSES, id="subtables"),
+    ],
+)
+def test_a_toml_array_of_tables_sent_back_unchanged_stores_no_draft(
+    api, sources_root, name, content
+):
+    # 寫出和來源逐字相同 → #517 的回應：200、說內容和來源相同、沒有存草稿。
+    # 修之前寫成改寫過的文字、存得下草稿（推論：main 上存下的就是探測量到的
+    # 改寫文字）。
+    entry, sent = _onboarded_cams(api, sources_root, name, content)
+    payload = {"uid": entry["uid"], "edits": {"cam": sent}}
+
+    code, text = _answered(lambda: _post(api, "/api/drafts", payload))
+
+    kept = entry["uid"] in _draft_uids(api)
+    assert (code, *_says_not_saved(text), kept) == (200, True, True, False)
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        pytest.param(
+            ("aot_changed.toml", _CAMS_TOML, lambda cams: [{**cams[0], "fps": 60}, cams[1]]),
+            _CAMS_TOML.replace("fps = 30", "fps = 60"),
+            id="one-value-changed",
+        ),
+        pytest.param(
+            ("aot_reordered.toml", _CAMS_TOML, lambda cams: [cams[1], cams[0]]),
+            "# 攝影機\n\n[[cam]]\nname = 'rear'\nfps = 0x1E\n\n"
+            '[[cam]]\nname = "front"  # 前\nfps = 30\nsince = 2001-12-14\n\n'
+            "[other]\nx = 1\n",
+            id="reordered",
+        ),
+        pytest.param(
+            ("aot_first_removed.toml", _CAMS_TOML, lambda cams: [cams[1]]),
+            "# 攝影機\n\n[[cam]]\nname = 'rear'\nfps = 0x1E\n\n[other]\nx = 1\n",
+            id="first-removed",
+        ),
+        pytest.param(
+            (
+                "aot_subtable_changed.toml",
+                _CAM_LENSES,
+                lambda cams: [cams[0], {**cams[1], "lens": {"mm": 24}}],
+            ),
+            _CAM_LENSES.replace("mm = 0x23", "mm = 24"),
+            id="subtable-changed",
+        ),
+    ],
+)
+def test_promoting_a_toml_array_of_tables_keeps_its_untouched_entries_in_the_target(
+    api, sources_root, given, expected
+):
+    # `given` 是（來源檔名, 來源內容, 怎麼改 GET 給的 cam）。
+    name, content, change = given
+    entry, sent = _onboarded_cams(api, sources_root, name, content)
+
+    _promote_value(api, entry["uid"], "cam", change(sent))
+
+    assert pathlib.Path(entry["target"]).read_text(encoding="utf-8") == expected
+
+
+def test_promoting_a_toml_array_of_tables_with_an_appended_entry_keeps_the_existing_lines(
+    api, sources_root
+):
+    # 新增的條目怎麼寫不規定：只比原文每一行依序都在目標檔裡，與進版後
+    # 讀回的 cam。
+    entry, sent = _onboarded_cams(api, sources_root, "aot_appended.toml", _CAMS_TOML)
+    sent.append({"name": "side", "fps": 10})
+
+    _promote_value(api, entry["uid"], "cam", sent)
+
+    rest = iter(pathlib.Path(entry["target"]).read_text(encoding="utf-8").splitlines())
+    kept = all(line in rest for line in _CAMS_TOML.splitlines())
+    read = _get(api, f"/api/configs/{entry['uid']}")["values"]["cam"]
+    assert (kept, read) == (True, sent)
+
+
 # ── T9：TOML 改一個字串值，目標檔照原本的引號寫（#483）──────────────────────────────────────
 # 照頁面改一格純量的送法：經 `POST /api/drafts` 只送那個鍵，存草稿、進版後讀目標檔。單引號的路徑
 # 不跳脫反斜線（值是 `C:\dir`，一個反斜線）。

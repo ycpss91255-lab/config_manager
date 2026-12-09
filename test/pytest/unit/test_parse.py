@@ -1728,6 +1728,323 @@ def test_a_date_in_a_toml_array_of_tables_reads_back_unchanged():
     assert _typed(read[0]["d"]) == _typed(_TOML_DAY)
 
 
+# ── #518：TOML 的 `[[表格陣列]]` 整份送回時，沒改的條目照原文寫回 ──────────────
+# 介面改清單裡任何一處都送出整個清單（F9 那段）。之前 toml 把表格陣列
+# 整段重建：連原樣送回都丟掉註解、單引號、`0x1E` 與空行。比照 #480 對
+# 陣列的規則：沒改的條目整塊照原文，改過的只換被改的值；調序、刪除後
+# 條目帶著自己的原文跟著走，分隔照位置（需求檔 §5.2、§0.1）。緊貼表頭
+# 上方的註解屬於下面的條目（協調工作階段 2026-12-07 依 §5.2 定）。
+# 送的值照 GET 給的樣子：日期是字串、`0x1E` 是 30、`0x23` 是 35、
+# `0x1F` 是 31。
+
+_CAMS = (
+    "# 攝影機\n\n"
+    '[[cam]]\nname = "front"  # 前\nfps = 30\nsince = 2001-12-14\n\n'
+    "[[cam]]\nname = 'rear'\nfps = 0x1E\n\n"
+    "[other]\nx = 1\n"
+)
+_FRONT = {"name": "front", "fps": 30, "since": "2001-12-14"}
+_REAR = {"name": "rear", "fps": 30}
+_PLAIN_CAMS = '[[cam]]\nname = "front"\nfps = 30\n\n[[cam]]\nname = "rear"\nfps = 30\n'
+_LENSES = (
+    '[[cam]]\nname = "front"\n[cam.lens]\nmm = 50  # 標準\n\n'
+    "[[cam]]\nname = 'rear'\n[cam.lens]\nmm = 0x23\n"
+)
+_NESTED_CAMS = (
+    "[srv]\nport = 1\n\n[[srv.cam]]\nname = 'a'  # 甲\n\n"
+    '[[srv.cam]]\nname = "b"\n'
+)
+_OTHER = "[other]\nx = 0x1F  # 註\ny = 'a'\n"
+_ARRAYS_IN_ENTRY = (
+    "[[cam]]\nres = [\n  1920,  # 寬\n  1080,  # 高\n]\nopt = { a = 1 , b = 2 }\n"
+)
+_ENTRY_AOT = (
+    '[[cam]]\nname = "front"\n\n'
+    "[[cam.lens]]\nmm = 50  # 標準\n\n[[cam.lens]]\nmm = 0x23\n"
+)
+_HEADED = '[[cam]]\nname = "front"\n\n# 後面那台\n[[cam]]\nname = \'rear\'\n'
+
+
+def _sent_back_at(text, path, sent):
+    """toml 的 `path` 整份換成 `sent`（介面送回的樣子）之後寫出的文字。"""
+    parsed = parse(text, "toml")
+    set_value(parsed, path, sent)
+    return dump(parsed)
+
+
+def _in_order(lines, written):
+    """`lines` 每一行依原順序都在 `written` 裡（中間可以夾別的行）。"""
+    rest = iter(written.splitlines())
+    return all(line in rest for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "sent", "expected"),
+    [
+        pytest.param(_CAMS, "cam", [_FRONT, _REAR], _CAMS, id="unchanged"),
+        pytest.param(
+            _CAMS,
+            "cam",
+            [{**_FRONT, "fps": 60}, _REAR],
+            _CAMS.replace("fps = 30", "fps = 60"),
+            id="one-value-changed",
+        ),
+        pytest.param(
+            _CAMS,
+            "cam",
+            [_REAR, _FRONT],
+            "# 攝影機\n\n[[cam]]\nname = 'rear'\nfps = 0x1E\n\n"
+            '[[cam]]\nname = "front"  # 前\nfps = 30\nsince = 2001-12-14\n\n'
+            "[other]\nx = 1\n",
+            id="reordered",
+        ),
+        pytest.param(
+            _CAMS,
+            "cam",
+            [_REAR],
+            "# 攝影機\n\n[[cam]]\nname = 'rear'\nfps = 0x1E\n\n[other]\nx = 1\n",
+            id="first-removed",
+        ),
+        pytest.param(
+            _CAMS,
+            "cam",
+            [{"name": "front", "fps": 30}, _REAR],
+            _CAMS.replace("since = 2001-12-14\n", ""),
+            id="key-removed",
+        ),
+    ],
+)
+def test_a_toml_array_of_tables_sent_back_whole_keeps_its_untouched_entries_as_written(
+    text, path, sent, expected
+):
+    # 原文 A：原樣送回、只改 front 的 fps、調序、刪第一筆、條目刪鍵。
+    # 修之前整段重建（量過，run 47729886264）：`# 前`、`'rear'`、
+    # `0x1E`、`[other]` 前的空行都不見。
+    assert _sent_back_at(text, path, sent) == expected
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        pytest.param([_FRONT, _REAR, {"name": "side", "fps": 10}], id="entry-appended"),
+        pytest.param([{**_FRONT, "zoom": 2}, _REAR], id="key-added"),
+    ],
+)
+def test_adding_to_a_toml_array_of_tables_keeps_the_existing_lines_in_order(sent):
+    # 新增的條目、新增的鍵寫在哪裡、怎麼寫不規定：只比原文的每一行
+    # 依序都在，與讀回的值（沒改的日期讀回日期）。
+    written = _sent_back_at(_CAMS, "cam", sent)
+
+    read = values(parse(written, "toml"))
+    cams = [{**cam, "since": date(2001, 12, 14)} if "since" in cam else cam for cam in sent]
+    kept = _in_order(_CAMS.splitlines(), written)
+    assert (kept, read) == (True, {"cam": cams, "other": {"x": 1}})
+
+
+@pytest.mark.parametrize(
+    ("sent", "expected"),
+    [
+        pytest.param([{"name": "front", "fps": 30}, _REAR], _PLAIN_CAMS, id="unchanged"),
+        pytest.param(
+            [{"name": "front", "fps": 60}, _REAR],
+            _PLAIN_CAMS.replace("fps = 30", "fps = 60", 1),
+            id="one-value-changed",
+        ),
+    ],
+)
+def test_a_plain_toml_array_of_tables_sent_back_whole_changes_only_the_changed_line(
+    sent, expected
+):
+    # 護欄（對照組 P）：沒有註解、雙引號、十進位、後面沒有別的表格，
+    # 修之前就寫得對（量過）。
+    assert _sent_back_at(_PLAIN_CAMS, "cam", sent) == expected
+
+
+_FRONT_LENS = {"name": "front", "lens": {"mm": 50}}
+_REAR_LENS = {"name": "rear", "lens": {"mm": 35}}
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "sent", "expected"),
+    [
+        pytest.param(
+            _LENSES, "cam", [_FRONT_LENS, _REAR_LENS], _LENSES, id="subtable-unchanged"
+        ),
+        pytest.param(
+            _LENSES,
+            "cam",
+            [_FRONT_LENS, {"name": "rear", "lens": {"mm": 24}}],
+            _LENSES.replace("mm = 0x23", "mm = 24"),
+            id="subtable-rear-changed",
+        ),
+        pytest.param(
+            _LENSES,
+            "cam",
+            [{"name": "front", "lens": {"mm": 24}}, _REAR_LENS],
+            _LENSES.replace("mm = 50  # 標準", "mm = 24  # 標準"),
+            id="subtable-front-changed",
+        ),
+        pytest.param(
+            _NESTED_CAMS,
+            "srv.cam",
+            [{"name": "a"}, {"name": "b"}],
+            _NESTED_CAMS,
+            id="under-a-table-unchanged",
+        ),
+        pytest.param(
+            _NESTED_CAMS,
+            "srv.cam",
+            [{"name": "c"}, {"name": "b"}],
+            _NESTED_CAMS.replace("name = 'a'  # 甲", "name = 'c'  # 甲"),
+            id="under-a-table-changed",
+        ),
+        pytest.param(_OTHER, "other", {"x": 31, "y": "a"}, _OTHER, id="table-unchanged"),
+        pytest.param(
+            _OTHER,
+            "other",
+            {"x": 32, "y": "a"},
+            _OTHER.replace("x = 0x1F  # 註", "x = 32  # 註"),
+            id="table-changed",
+        ),
+    ],
+)
+def test_a_toml_table_sent_back_whole_changes_only_the_changed_value(text, path, sent, expected):
+    # 同一個原因、同一種修法的其他寫法：條目裡的子表格（S）、表格底下的
+    # 表格陣列（N）、一般表格整個物件送回（只有 API 用戶端走得到）。改過的
+    # 子表格、表格不整個重建：行內註解與其他值照原文。
+    assert _sent_back_at(text, path, sent) == expected
+
+
+_RES_OPT = {"res": [1920, 1080], "opt": {"a": 1, "b": 2}}
+
+
+@pytest.mark.parametrize(
+    ("text", "sent", "expected"),
+    [
+        pytest.param(_ARRAYS_IN_ENTRY, [_RES_OPT], _ARRAYS_IN_ENTRY, id="arrays-unchanged"),
+        pytest.param(
+            _ARRAYS_IN_ENTRY,
+            [{**_RES_OPT, "res": [1920, 720]}],
+            _ARRAYS_IN_ENTRY.replace("  1080,  # 高", "  720,  # 高"),
+            id="array-changed",
+        ),
+        pytest.param(
+            _ARRAYS_IN_ENTRY,
+            [{**_RES_OPT, "opt": {"a": 1, "b": 3}}],
+            _ARRAYS_IN_ENTRY.replace("b = 2", "b = 3"),
+            id="inline-table-changed",
+        ),
+        pytest.param(
+            _ENTRY_AOT,
+            [{"name": "front", "lens": [{"mm": 50}, {"mm": 35}]}],
+            _ENTRY_AOT,
+            id="nested-aot-unchanged",
+        ),
+        pytest.param(
+            _ENTRY_AOT,
+            [{"name": "front", "lens": [{"mm": 50}, {"mm": 24}]}],
+            _ENTRY_AOT.replace("mm = 0x23", "mm = 24"),
+            id="nested-aot-changed",
+        ),
+    ],
+)
+def test_values_inside_a_toml_array_of_tables_entry_keep_their_writing(text, sent, expected):
+    # 條目裡的分行陣列與行內表格（R，同 #480 的規則）、條目裡的表格陣列
+    # （L）。讀碼推論修之前紅，動工時先量：紅在斷言就屬實，綠就照留當護欄。
+    assert _sent_back_at(text, "cam", sent) == expected
+
+
+@pytest.mark.parametrize(
+    ("sent", "expected"),
+    [
+        pytest.param([{"name": "front"}, {"name": "rear"}], _HEADED, id="unchanged"),
+        pytest.param(
+            [{"name": "front"}, {"name": "x"}],
+            _HEADED.replace("name = 'rear'", "name = 'x'"),
+            id="rear-changed",
+        ),
+        pytest.param(
+            [{"name": "rear"}, {"name": "front"}],
+            "# 後面那台\n[[cam]]\nname = 'rear'\n\n[[cam]]\nname = \"front\"\n",
+            id="reordered",
+        ),
+        pytest.param(
+            [{"name": "rear"}], "# 後面那台\n[[cam]]\nname = 'rear'\n", id="front-removed"
+        ),
+    ],
+)
+def test_a_comment_right_above_a_toml_entry_header_moves_with_that_entry(sent, expected):
+    # 原文 C：緊貼表頭上方、中間沒有空行的註解屬於下面的條目，調序、
+    # 刪除時跟著它；原樣送回、只改值時照原位。條目之間的空行照位置
+    # （只剩一筆就沒有）。
+    assert _sent_back_at(_HEADED, "cam", sent) == expected
+
+
+def test_removing_the_entry_below_a_comment_removes_the_comment_too():
+    # 護欄：刪掉 rear，它上方的 `# 後面那台` 跟著刪；front 照原文（空行不規定）。
+    written = _sent_back_at(_HEADED, "cam", [{"name": "front"}])
+
+    assert [line for line in written.splitlines() if line] == ["[[cam]]", 'name = "front"']
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        pytest.param([{"name": "rear"}, {"name": "front"}], id="reordered"),
+        pytest.param([{"name": "rear"}], id="front-removed"),
+    ],
+)
+def test_a_comment_right_above_the_first_toml_entry_stays_once(sent):
+    # 緊貼第一筆表頭的註解可能是整個清單的標題，意圖有歧義（§0.3 N-2）：
+    # 要保留、只有一份，位置不規定。推論修之前綠（護欄），動工時先量。
+    text = "# 攝影機\n[[cam]]\nname = \"front\"\n\n[[cam]]\nname = 'rear'\n"
+
+    written = _sent_back_at(text, "cam", sent)
+
+    count = written.splitlines().count("# 攝影機")
+    assert (count, values(parse(written, "toml"))["cam"]) == (1, sent)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "[[cam]]\nname = \"front\"\n\n[[cam]]\nname = 'rear'\n# 結尾\n",
+            "[[cam]]\nname = 'rear'\n\n[[cam]]\nname = \"front\"\n# 結尾\n",
+            id="end-of-file",
+        ),
+        pytest.param(
+            "[[cam]]\nname = \"front\"\n\n[[cam]]\nname = 'rear'\n# 註\n\n[other]\nx = 1\n",
+            "[[cam]]\nname = 'rear'\n\n[[cam]]\nname = \"front\"\n# 註\n\n[other]\nx = 1\n",
+            id="before-another-table",
+        ),
+    ],
+)
+def test_a_comment_after_the_last_toml_entry_stays_in_place_when_reordered(text, expected):
+    # 最後一筆條目的內容之後的整行註解照位置留著，不跟著那一筆走。
+    # 讀碼推論修之前紅，沒量。
+    assert _sent_back_at(text, "cam", [{"name": "rear"}, {"name": "front"}]) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        pytest.param(_CAMS, {"other": {"x": 1}}, id="after-a-comment"),
+        pytest.param(
+            '[pre]\nx = 1\n\n[[cam]]\nname = "front"\n\n[other]\ny = 1\n',
+            {"pre": {"x": 1}, "other": {"y": 1}},
+            id="between-tables",
+        ),
+    ],
+)
+def test_a_toml_array_of_tables_cleared_reads_back_empty(text, kept):
+    # 護欄：清成空的是種類改變，寫在哪裡、空行怎麼放不規定（TOML 要求
+    # 最外層的鍵寫在表頭之前）。
+    written = _sent_back_at(text, "cam", [])
+
+    assert values(parse(written, "toml")) == {**kept, "cam": []}
+
+
 # ── #483：TOML 改一個字串值時照原本的引號寫回 ──────────────────────────────────────────────
 # 需求檔 §5.2「保留原檔的註解、引號樣式與鍵順序」、§7.5.2「引號由系統處理，使用者不需知道
 # 何時要加」：使用者改的是字串的內容，原本的引號不是使用者改的部分。之前 toml 一律建成雙引號：
