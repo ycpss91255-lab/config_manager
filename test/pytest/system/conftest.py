@@ -235,6 +235,8 @@ class HostNameService(NamedTuple):
 
     def another_start(self):
         """同一份設定庫與執行期目錄上再起一次服務——服務的「下一次啟動」。"""
+        if _start_command():
+            return _started(self.repo, runtime_dir=self.runtime)
         return _serving(create_app(str(self.repo), runtime_dir=str(self.runtime)))
 
 
@@ -254,7 +256,8 @@ def host_name_service(tmp_path, sources_root):
     """自己的設定庫（還沒保存新納管預設主機名稱）、自己的執行期目錄、自己起的服務（#385）。
 
     兩個測試環境都就地起（比照 `api_alone`）：規格要在執行期目錄放候選、要改清單檔的
-    `[defaults]`、要比較兩次啟動，不能動 session 共用的那一份。
+    `[defaults]`、要比較兩次啟動，不能動 session 共用的那一份。設了起服務的指令時照指令
+    另起（#531），執行期目錄以 `--runtime-dir` 帶過去。
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -264,8 +267,13 @@ def host_name_service(tmp_path, sources_root):
     _seed_allowed_roots(str(repo), sources_root)
     runtime = tmp_path / "run"
     runtime.mkdir(mode=0o700)
+    service = HostNameService("", repo, runtime)
+    if _start_command():
+        with _started(repo, runtime_dir=runtime) as base:
+            yield service._replace(url=base)
+        return
     with _serving(create_app(str(repo), runtime_dir=str(runtime))) as base:
-        yield HostNameService(base, repo, runtime)
+        yield service._replace(url=base)
 
 
 def _seed_allowed_roots(repo, root):
@@ -314,6 +322,8 @@ def lock_box_of():
     """
 
     def _of(base: str) -> LockBox:
+        if base not in _LOCK_BOXES and _start_command():
+            pytest.skip(_ANOTHER_PROCESS)
         assert base in _LOCK_BOXES, f"{base} 不是這個 session 就地起的服務，沒有記下它的 LockBox"
         return _LOCK_BOXES[base]
 
@@ -355,10 +365,12 @@ def api(repo, sources_root):
 
 @pytest.fixture
 def fresh_sources(tmp_path):
-    """這一則自己的白名單根目錄（F36，#345），放候選來源檔與目標。外部映像控不了 server 端模組、
-    也不能另起服務，在這裡就略過——規格本體一行都不跑。"""
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地注入失敗、每則自己起一個服務與設定庫；外部映像控不了 server 端模組")
+    """這一則自己的白名單根目錄（F36，#345），放候選來源檔與目標。
+
+    只設 `CM_SYSTEM_BASE_URL`、沒設起服務的指令時（對著映像跑），另起不了這一則自己的服務，
+    在這裡就略過——規格本體一行都不跑。設了指令就照指令另起（`api_fresh`，#531）。"""
+    if os.environ.get("CM_SYSTEM_BASE_URL") and not _start_command():
+        pytest.skip(_NO_OWN_SERVICE)
     path = tmp_path / "sources"
     path.mkdir()
     return str(path)
@@ -384,14 +396,23 @@ def fresh_repo(tmp_path, fresh_sources):
 
 
 @pytest.fixture
-def api_fresh(fresh_repo):
+def api_fresh(fresh_repo, request):
     """這一則自己起的一個部署模式服務（F36，#345），掛在這一則自己的設定庫上，回位址。
 
     「未還原」標示放在服務的記憶體、掛在 app 上，設定庫那一筆又不會自動收起：共用的 `api` 會讓
     標示跨規格殘留。身分、編輯階段、草稿、標示與設定庫都是這一則自己的；唯一共用的是測試端的
     cookie 罐（票沿用、不換），由 `test_api.py` 的 `own_api` 核對。逐則起、逐則收。
     （名字不叫 api_alone：那是 F23 排隊規格已在用的夾具，回 (位址, LockBox)。）
+
+    設了起服務的指令時照指令另起（#531）。收 `monkeypatch` 的規格在測試行程裡替換產品函式，
+    另起的行程不受影響，以第 2 類略過。
     """
+    if _start_command():
+        if "monkeypatch" in request.fixturenames:
+            pytest.skip(_PATCHES_THE_SERVER)
+        with _started(fresh_repo) as base:
+            yield base
+        return
     port = _free_port()
     app = create_app(fresh_repo)
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
@@ -418,8 +439,13 @@ def api_developing(repo, sources_root, api):
     請求從檔讀，兩個服務看到同一份），身分與編輯階段各自獨立（掛在各自的 app 上）。
 
     逐則起、逐則收（不是 session 範圍）：第二個服務只在用到它的那幾則活著，不陪跑整個 session。
+    設了起服務的指令時照指令另起（#531），不記 LockBox。
     """
     del sources_root, api  # 只為了排序：白名單已由 `api` 種好；外部服務時那份是 entrypoint 種的
+    if _start_command():
+        with _started(repo, mode=DEVELOPMENT) as base:
+            yield base
+        return
     port = _free_port()
     before = _lock_box_ids()
     app = create_app(repo, mode=DEVELOPMENT)
@@ -440,13 +466,53 @@ def api_developing(repo, sources_root, api):
         thread.join(timeout=_STARTUP_TIMEOUT)
 
 
+def _past_the_probe(lines):
+    """探路那一筆的紀錄在回應之後才寫：等它進來再清，免得它稍後混進測試的紀錄裡。"""
+    until = time.monotonic() + 2
+    while not lines and time.monotonic() < until:
+        time.sleep(0.02)
+    lines.clear()
+
+
+class _LogFileLines:
+    """另起的後端寫進檔的紀錄行（#531），用法同 `api_logging` 就地那份 list：
+    `bool`／`len`、逐行讀、`clear`。每次讀都重讀那個檔；`clear` 只記下讀到哪裡。"""
+
+    def __init__(self, path: pathlib.Path) -> None:
+        self._path = path
+        self._seen = 0
+
+    def _lines(self) -> list[str]:
+        if not self._path.exists():
+            return []
+        return self._path.read_text(encoding="utf-8").splitlines()[self._seen:]
+
+    def __len__(self) -> int:
+        return len(self._lines())
+
+    def __iter__(self):
+        return iter(self._lines())
+
+    def clear(self) -> None:
+        self._seen += len(self._lines())
+
+
 @pytest.fixture
-def api_logging(repo, sources_root, api):
+def api_logging(repo, sources_root, api, tmp_path):
     """一個**掛了 access log** 的服務（F8 決定 C）：逐則起、逐則收，比照 `api_developing`。
 
     紀錄收進 `lines`（`sink`），測試直接讀；預設的 `api` 沒開，對照用。
+    設了起服務的指令時照指令另起（#531），紀錄行寫進 `--access-log` 的檔，
+    `lines` 每次讀都重讀那個檔。
     """
     del sources_root, api  # 只為了排序：白名單已由 `api` 種好；外部服務時那份是 entrypoint 種的
+    if _start_command():
+        log = tmp_path / "access.log"
+        with _started(repo, access_log=log) as base:
+            lines = _LogFileLines(log)
+            _past_the_probe(lines)
+            yield LoggingApi(base, lines)
+        return
     port = _free_port()
     app = create_app(repo)
     lines: list[str] = []
@@ -459,11 +525,7 @@ def api_logging(repo, sources_root, api):
     base = f"http://127.0.0.1:{port}"
     try:
         _wait_until_answering(base)
-        # 探路那一筆的紀錄在回應之後才寫：等它進來再清，免得它稍後混進測試的紀錄裡。
-        until = time.monotonic() + 2
-        while not lines and time.monotonic() < until:
-            time.sleep(0.02)
-        lines.clear()
+        _past_the_probe(lines)
         yield LoggingApi(base, lines)
     finally:
         server.should_exit = True
@@ -478,8 +540,13 @@ def api_alone(repo, sources_root, api):
     這一則，不拖累整個 session 共用的 `api`。LockBox 從建 app 前後的物件差出來，不用
     `lock_box_of`（那支只認 `api`／`api_developing` 起的服務）。收尾時放掉還持有的
     階段、把排隊通知換回去。連對著映像跑時也就地起（比照 `api_developing`）。
+
+    設了起服務的指令時以第 2 類略過、不起服務（#531）：用它的規格都要改回傳的 LockBox
+    （時鐘、鎖、排隊通知），另起的行程拿不到。
     """
     del sources_root, api  # 只為了排序：白名單已由 `api` 種好
+    if _start_command():
+        pytest.skip(_ANOTHER_PROCESS)
     before = {id(obj) for obj in gc.get_objects() if isinstance(obj, LockBox)}
     app = create_app(repo)
     box = next(
@@ -513,8 +580,11 @@ def restarted(repo, api):
     """
     del api  # 只為了排序：repo 與白名單由 `api` 那邊備妥
     started = []
+    external = contextlib.ExitStack()
 
     def start():
+        if _start_command():
+            return external.enter_context(_started(repo))  # 照指令另起（#531）
         port = _free_port()
         server = uvicorn.Server(
             uvicorn.Config(create_app(repo), host="127.0.0.1", port=port, log_level="error")
@@ -528,6 +598,7 @@ def restarted(repo, api):
 
     yield start
 
+    external.close()
     for server, thread in started:
         server.should_exit = True
         thread.join(timeout=_STARTUP_TIMEOUT)
@@ -572,7 +643,8 @@ UNCLASSIFIED = "未分類"
 # 照略過訊息的開頭分類；先比對到的先算。訊息改了而這裡沒跟上，
 # 會落到「未分類」、被檢查擋下。
 _SKIP_CATEGORIES = (
-    ("需就地注入失敗、每則自己起一個服務與設定庫", OWN_SERVICE),
+    ("需每則自己起一個服務與設定庫", OWN_SERVICE),
+    ("需在測試行程裡改動服務端", SERVER_SIDE),
     ("需就地 monkeypatch", SERVER_SIDE),
     ("需就地注入時鐘", SERVER_SIDE),
     ("需就地寫 config-repo", REPO_ON_DISK),
@@ -580,6 +652,18 @@ _SKIP_CATEGORIES = (
     ("需就地讀 config-repo", REPO_ON_DISK),
     ("需在白名單根的上一層", REPO_ON_DISK),
     ("root ", AS_ROOT),
+)
+
+# 這張新加的略過訊息（#531）。
+_NO_OWN_SERVICE = (
+    "需每則自己起一個服務與設定庫；只設 CM_SYSTEM_BASE_URL、"
+    "沒設 CM_SYSTEM_START_COMMAND 時另起不了"
+)
+_PATCHES_THE_SERVER = (
+    "需在測試行程裡改動服務端：這一則以 monkeypatch 替換產品函式，另起的行程不受影響"
+)
+_ANOTHER_PROCESS = (
+    "需在測試行程裡改動服務端：要改這個服務的 LockBox，照指令另起的行程拿不到"
 )
 
 _SHARED: dict[str, Any] = {}

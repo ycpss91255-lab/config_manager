@@ -20,6 +20,7 @@ import os
 import pathlib
 import pwd
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -142,13 +143,21 @@ _AUTHOR_FLAGS = ("--name", "陳小明", "--email", "ming@example.com")
 
 
 def _cli(*args):
-    # 子行程不繼承 pytest 的 pythonpath 設定（那只作用在測試行程本身），所以自己
-    # 供應 PYTHONPATH——與 runtime 映像的 ENV 是同一個值（Dockerfile 的 APP_ROOT/src）。
-    # 這裡從套件的實際位置推導，才不會在兩種執行環境下各自寫死一份。
+    # 外部模式可以把 CLI 換成別的指令（#531）：`CM_SYSTEM_CLI_COMMAND`，
+    # 以 shlex 切開。照它叫、環境照傳，PYTHONPATH 由設指令的那一方負責。
+    #
+    # 沒設時叫這份 Python 的 CLI。子行程不繼承 pytest 的 pythonpath 設定
+    # （那只作用在測試行程本身），所以自己供應 PYTHONPATH——與 runtime 映像的
+    # ENV 是同一個值（Dockerfile 的 APP_ROOT/src）。這裡從套件的實際位置推導，
+    # 才不會在兩種執行環境下各自寫死一份。
+    command = shlex.split(os.environ.get("CM_SYSTEM_CLI_COMMAND", ""))
     environment = dict(os.environ)
-    environment.setdefault("PYTHONPATH", str(pathlib.Path(config_manager.__file__).parent.parent))
+    if not command:
+        command = [sys.executable, "-m", "config_manager.api.cli"]
+        package = pathlib.Path(config_manager.__file__).parent.parent
+        environment.setdefault("PYTHONPATH", str(package))
     return subprocess.run(
-        [sys.executable, "-m", "config_manager.api.cli", *args],
+        [*command, *args],
         capture_output=True,
         text=True,
         check=False,
