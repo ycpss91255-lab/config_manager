@@ -2,9 +2,11 @@
 
 介面改清單裡任何一處都送出最外層的整個清單（#46）。沒改的沿用舊項（`same`）；改過的陣列與
 行內表格照舊項的寫法往下比（#480）：陣列的格照 `twins` 配對，沒改的格、分行、行尾註解照原文，
-只有改的那一格不同；行內表格只換被改的值。其餘（`[[表格陣列]]`、`[表格]`、純量、換了種類的值）
-建新項，把舊項的 trivia（縮排、行內註解、結尾）搬過去——tomlkit 賦值會丟掉它們——並把新值裡
-沒改的日期類換回照原文寫的項（#475）。改過的字串照舊項的引號寫（`_quoted`，#483）：單引號與
+只有改的那一格不同；行內表格只換被改的值。`[[表格陣列]]` 與 `[表格]` 也一樣（#518）：在舊項的
+複本上只動改過的值，表格陣列的條目照 `twins` 配對、帶著自己的原文跟著走，條目之間的分隔照位置，
+緊貼表頭上方的註解跟著下面的條目。其餘（純量、換了種類的值）建新項，把舊項的 trivia（縮排、
+行內註解、結尾）搬過去——tomlkit 賦值會丟掉它們——並把新值裡沒改的日期類換回照原文寫的項
+（#475）。改過的字串照舊項的引號寫（`_quoted`，#483）：單引號與
 三個引號的多行寫法照原文，新值寫不進原本的引號才照 tomlkit 的預設寫成雙引號。
 
 從 `core/parse.py` 搬出來（#480），因為那支已經貼近 pylint 的 1000 行上限。
@@ -14,21 +16,23 @@ from __future__ import annotations
 
 import copy
 from datetime import date, time
-from typing import Any
+from typing import Any, TypeGuard, cast
 
 import tomlkit
+from tomlkit.container import Container
 from tomlkit.exceptions import InvalidStringError
-from tomlkit.items import Array, InlineTable, Item, Null, String
+from tomlkit.items import AoT, Array, Comment, InlineTable, Item, Null, String, Table, Whitespace
 
 from config_manager.core.value_match import keep_double, same, twins
 
 
 def toml_item(value: object, old: object) -> object:
-    """`set_value` 的 toml 那一支：改過的陣列、行內表格照舊項的寫法重建（`_reused`）；其餘建新項，
-    搬舊項的 trivia——tomlkit 賦值會重建項目、丟掉行內註解與縮排。
+    """`set_value` 的 toml 那一支：改過的陣列、行內表格、表格陣列、表格照舊項的寫法重建
+    （`_reused`）；其餘建新項，搬舊項的 trivia——tomlkit 賦值會重建項目、丟掉行內註解
+    與縮排。
 
-    頁面只送改過的欄位（清單有改才整份送），所以這一層不另判「沒改」：整份原樣送回的陣列在
-    `_relisted` 裡每一格都沿用舊項，寫出一樣；其他種類照現行建新項（#480 不改）。
+    頁面只送改過的欄位（清單有改才整份送），所以這一層不另判「沒改」：整份原樣送回的陣列、
+    表格陣列與表格在複本上每一處都沿用舊項，寫出一樣（#480、#518）。
     """
     item = _reused(value, old)
     if item is None:
@@ -42,15 +46,170 @@ def toml_item(value: object, old: object) -> object:
 
 
 def _reused(value: object, old: object) -> Item | None:
-    """改過的陣列、行內表格：在舊項的複本上只動改過的部分（#480）；其餘回 None。
+    """改過的陣列、行內表格（#480）、表格陣列、表格（#518）：在舊項的複本上只動改過的部分；
+    其餘回 None。
 
     清成空的陣列不借寫法（同 yaml 的 `_yaml_item`），舊陣列是空的也沒有寫法可借，都照預設寫。
+    表格陣列清成空的、換成不是物件的清單是種類改變，也照預設寫。
     """
     if value and isinstance(value, list) and isinstance(old, Array) and old:
         return _relisted(value, old)
     if isinstance(value, dict) and isinstance(old, InlineTable):
         return _retabled(value, old)
+    if _entries(value) and isinstance(old, AoT) and old:
+        return _reentered(value, old)
+    if isinstance(value, dict) and isinstance(old, Table):
+        return _refilled(value, copy.deepcopy(old))
     return None
+
+
+def _entries(value: object) -> TypeGuard[list[Any]]:
+    """非空、每一項都是物件的清單：表格陣列送回來的樣子。"""
+    return bool(value) and isinstance(value, list) and all(isinstance(v, dict) for v in value)
+
+
+def _reentered(value: list[Any], old: AoT) -> AoT:
+    """表格陣列（#518）：條目照 `twins` 配對，沒改的條目整塊照原文，改過的只換被改的值。
+
+    tomlkit 把條目內容之後、下一個表頭之前的空行與整行註解讀進那一筆條目裡（`_tail_holder`）。
+    在每一筆的複本上先切下這一段（`_cut_tail`），結尾緊貼下一個表頭的整行註解屬於下一筆、跟著它
+    走，其餘是位置之間的分隔、照位置留著；最後一筆之後的整段照位置留在最後（協調工作階段
+    2026-12-07 依需求檔 §5.2 定）。第一筆上方的註解在上一層，不屬於任何條目、照原位。新增的條目
+    照 tomlkit 的預設寫，前面給一個空行。
+    """
+    tables = [copy.deepcopy(table) for table in old.body]
+    separators = _separators([_cut_tail(table) for table in tables])
+    matched = twins(value, old)
+    entries = [
+        cast(Table, tomlkit.item(item)) if twin is None else _filled(item, tables[twin])
+        for item, twin in zip(value, matched, strict=True)
+    ]
+    for position, entry in enumerate(entries):
+        holder = _tail_holder(entry)
+        for item in _after(position, entries, matched, separators):
+            holder.append(None, item)
+    first = matched[0]
+    if first is not None and separators[1][first]:
+        # 排到第一個位置、前面沒有條目可接：註解寫在表頭之前（`[[` 前面照 indent 寫出）
+        lead = "".join(item.as_string() for item in separators[1][first])
+        entries[0].trivia.indent = lead + entries[0].trivia.indent
+    return AoT(entries, name=old.name, parsed=True)
+
+
+_Separators = tuple[list[list[Item]], list[list[Item]], list[Item]]
+
+
+def _after(
+    position: int, entries: list[Table], matched: list[int | None], separators: _Separators
+) -> list[Item]:
+    """位置 `position` 的條目後面接什麼：最後一個位置接原本最後一筆之後的整段；其餘接這個位置
+    原本的分隔（新增而超出原本筆數的位置給一個空行），再接下一個位置那一筆的前置註解。"""
+    gaps, leads, end = separators
+    if position == len(entries) - 1:
+        return end
+    gap = gaps[position] if position < len(gaps) else [Whitespace("\n")]
+    upcoming = matched[position + 1]
+    after = gap + (leads[upcoming] if upcoming is not None else [])
+    # 原本沒有結尾換行的最後一筆被移到前面：補一個換行，下一個表頭才會在新的一行
+    return after if _ends_line(entries[position], after) else [Whitespace("\n"), *after]
+
+
+def _separators(tails: list[list[Item]]) -> _Separators:
+    """每一筆條目切下的尾段 → （位置 i 之後的分隔, 第 i 筆的前置註解, 最後一筆之後的整段）。
+
+    第 i 筆（不是最後一筆）的尾段＝分隔＋第 i+1 筆的前置註解：結尾連續的整行註解
+    （緊貼下一個表頭、中間沒有空行）。第一筆沒有前置註解（在上一層）。
+    """
+    gaps: list[list[Item]] = []
+    leads: list[list[Item]] = [[]]
+    for tail in tails[:-1]:
+        cut = len(tail)
+        while cut and isinstance(tail[cut - 1], Comment):
+            cut -= 1
+        gaps.append(tail[:cut])
+        leads.append(tail[cut:])
+    return gaps, leads, tails[-1]
+
+
+def _ends_line(entry: Table, after: list[Item]) -> bool:
+    """條目加上後面要接的東西，結尾是換行（或什麼都沒有）：下一個表頭才會在新的一行。"""
+    text = entry.as_string() + "".join(item.as_string() for item in after)
+    return not text or text.endswith("\n")
+
+
+def _refilled(value: dict[str, Any], table: Table) -> Table:
+    """表格（#518）：在複本上只動改過的值。結尾的空行與註解先切下、改完再接回，新鍵才不會寫到
+    空行後面。"""
+    tail = _cut_tail(table)
+    _fill(value, table)
+    holder = _tail_holder(table)
+    for item in tail:
+        holder.append(None, item)
+    return table
+
+
+def _filled(value: dict[str, Any], table: Table) -> Table:
+    _fill(value, table)
+    return table
+
+
+def _fill(value: dict[str, Any], table: Table) -> None:
+    """在表格（的複本）裡就地只動改過的值：不在的鍵刪掉、新鍵接上、沒改的不碰（#518）。
+
+    子表格往下就地改，不整個換掉：換掉的話 tomlkit 會在它前面補空行。其餘改過的值交給
+    `toml_item`（陣列、行內表格、表格陣列照舊項的寫法；純量照原本的引號），賦值時 tomlkit 搬
+    舊項的 trivia，行內註解留著。新鍵怎麼寫不規定。
+    """
+    for key in [key for key in table if key not in value]:
+        del table[key]
+    for key, item in value.items():
+        if key not in table:
+            table[key] = item
+            continue
+        previous = table[key]
+        if same(item, previous):
+            continue
+        if isinstance(item, dict) and isinstance(previous, Table):
+            _fill(item, previous)
+        else:
+            table[key] = toml_item(keep_double(item, previous), previous)
+
+
+def _tail_holder(table: Table) -> Container:
+    """條目（表格）結尾的空行與整行註解所在的那一層：最後一項是子表格或子表格陣列時，
+    在它最裡面（tomlkit 的解析器把子表頭當成這一筆的子項往下讀）。不進點號鍵
+    （`a.b = 1` 寫在行內）。"""
+    holder = table.value
+    while (inner := _last_table(holder)) is not None:
+        holder = inner.value
+    return holder
+
+
+def _last_table(container: Container) -> Table | None:
+    filled = [(key, item) for key, item in container.body if not isinstance(item, Null)]
+    if not filled:
+        return None
+    key, last = filled[-1]
+    if key is None or key.is_dotted():
+        return None
+    if isinstance(last, AoT) and last.body:
+        last = last.body[-1]
+    return last if isinstance(last, Table) else None
+
+
+def _cut_tail(table: Table) -> list[Item]:
+    """從表格切下結尾連續的空行與整行註解（刪鍵留下的空格一併拿掉），回切下的那幾項。
+
+    改的是 `Container.body` 這個 list 結尾沒有鍵的幾格：tomlkit 的 `_map` 只記有鍵的格的位置，
+    都在它們前面，不受影響。
+    """
+    body = _tail_holder(table).body
+    cut = len(body)
+    while cut and body[cut - 1][0] is None:
+        cut -= 1
+    tail = [item for _, item in body[cut:] if not isinstance(item, Null)]
+    del body[cut:]
+    return tail
 
 
 def _relisted(value: list[Any], old: Array) -> Array:
@@ -152,7 +311,8 @@ def _groups(array: Array) -> list[Any]:
 def _toml_dates_kept(value: object, old: object) -> object:
     """新值裡沒改的日期類換回照原文寫的項（#475）：送來的是 API 給的字串，直接重建就寫成了字串。
 
-    只有整個重建的那一支用到（`[[表格陣列]]`、`[表格]`；行內的陣列與行內表格沿用舊項，#480）。
+    只有建新項的那一支用到（純量、換了種類的值；陣列、行內表格、表格陣列與表格沿用舊項，#480、
+    #518）。
     換成的是用舊項的原文重新讀出的新項（`tomlkit.value`），不是舊項本身：舊項帶著它在原本位置的
     空白，搬到重建的項裡會多出結尾空白（#475 的突變紀錄量到）。和 yaml 的 `_unshared` 同一個
     原則：不沿用屬於別處位置的物件。清單照 `twins` 配對（調序後也跟著元素走）、對照表逐鍵往下。
