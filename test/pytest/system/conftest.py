@@ -634,14 +634,14 @@ def _recording_in_process(run):
 
 
 def _start_shared_backend() -> None:
-    """照指令起共用的後端。種法同映像那一份（entrypoint）：
-    清單檔先提交、白名單根種進設定庫。"""
+    """照指令起共用的後端。種法同映像那一份（entrypoint）：清單檔先提交、
+    白名單根種進設定庫。清單檔還沒保存新納管預設主機名稱，由 `repo` 保存（#385）。"""
     root = pathlib.Path(tempfile.mkdtemp(prefix="cm-system-"))
     repo = root / "config-repo"
     sources = root / "sources"
     repo.mkdir()
     sources.mkdir()
-    (repo / "config-list.toml").write_text(_MINIMAL_LIST, encoding="utf-8")
+    (repo / "config-list.toml").write_text(_SEED_WITHOUT_HOSTNAME, encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
     _commit_all(str(repo), "chore: 種下清單檔")
     _seed_allowed_roots(str(repo), str(sources))
