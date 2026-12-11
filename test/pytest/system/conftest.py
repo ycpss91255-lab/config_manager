@@ -1,12 +1,14 @@
 """系統層的共用夾具：一個真的在跑、以真實 HTTP 回話的服務。
 
-同一份規格在兩個地方執行（#116、#97）：
+同一份規格在三個地方執行（#116、#97、#531）：
 
 1. `./script/test.sh` —— 在工具映像裡就地起服務。**由 pytest 執行**，所以
    `api/routes.py` 與 `api/cli.py` 的執行終於進得了覆蓋率工具的視野。
 2. `docker build --target runtime-test` —— 對**建好的映像**跑，`CM_SYSTEM_BASE_URL`
    指向映像內已經起好的服務。那才是 PDF §3.6.1 軸 2 對 System 的定義：
    「整個建好的映像，端到端」。
+3. `./script/test.sh --part api-external` —— 起服務指令模式：每一個後端都照
+   `CM_SYSTEM_START_COMMAND` 另起一個行程（檔尾那一段），不帶覆蓋率。
 
 第 1 點現在算得進數字了：覆蓋率的 `source` 是整個 `src/config_manager`（`pyproject.toml`），
 `api/` 也在 `script/coverage_gate.sh` 的四層下限（各 85）之內。所以這一層的 `api/routes`
