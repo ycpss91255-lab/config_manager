@@ -17,15 +17,20 @@
 保真度。只在其中一種環境會壞的缺陷，正是跑兩次才抓得到而跑一次抓不到的。
 """
 
+import collections
 import contextlib
 import gc
+import json
 import os
 import pathlib
+import shlex
+import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
-from typing import NamedTuple
+from typing import Any, NamedTuple
 import urllib.error
 import urllib.request
 
@@ -35,7 +40,7 @@ import uvicorn
 from config_manager.api.access_log import access_logged
 from config_manager.api.lock import LockBox
 from config_manager.api.routes import create_app
-from config_manager.core.roles import DEVELOPMENT
+from config_manager.core.roles import DEPLOYMENT, DEVELOPMENT
 
 
 class LoggingApi(NamedTuple):
@@ -526,3 +531,200 @@ def restarted(repo, api):
     for server, thread in started:
         server.should_exit = True
         thread.join(timeout=_STARTUP_TIMEOUT)
+
+
+# ── 起服務指令模式（#531）──────────────────────────────────────
+#
+# 設了 `CM_SYSTEM_START_COMMAND`，每一個後端都照那個指令另起一個行程，
+# 不在測試行程裡起：同一份 `test_api.py` 才能拿去對另一個後端實作跑
+# （#334 第 5 步）。指令後面由這裡接上參數：
+#
+#   --repo <設定庫>  --port <埠，只綁 127.0.0.1>
+#   --mode deployment|development
+#   [--runtime-dir <執行期目錄>]  [--access-log <每個請求一行的紀錄檔>]
+#
+# 允許的來源（CORS）不帶，用後端的預設：就地起的夾具也都用預設。
+# 白名單根也不帶：和就地起時一樣，由測試端先種進設定庫的
+# `allowed-roots.toml` 再起服務。現行 Python 後端的指令是
+# `python test/pytest/system/start_backend.py`。
+#
+# 沒設 `CM_SYSTEM_BASE_URL` 時，共用的 `api` 也在 `pytest_configure`
+# 照指令起，再把位址、設定庫、白名單根設成 `CM_SYSTEM_BASE_URL`、
+# `CM_SYSTEM_CONFIG_REPO`、`CM_SYSTEM_SOURCES_ROOT`——之後就和對著映像跑
+# （`runtime-test`）走同一條外部分支，既有的略過條件不必改。
+#
+# 這個模式另外記下每一則略過的規格與理由、在測試行程裡起服務
+# （`uvicorn.Server.run`）的規格，印在結尾；有 `CM_SYSTEM_SKIP_REPORT`
+# 就寫成 JSON 給 `check_external_mode.py` 判。沒設指令時這一段不動作。
+
+_START_COMMAND = "CM_SYSTEM_START_COMMAND"
+_SKIP_REPORT = "CM_SYSTEM_SKIP_REPORT"
+_SHARED_ENV = ("CM_SYSTEM_BASE_URL", "CM_SYSTEM_CONFIG_REPO", "CM_SYSTEM_SOURCES_ROOT")
+
+# 略過理由的類別（#531）。`check_external_mode.py` 用同樣的字判，
+# 改這裡要一起改那裡。
+OWN_SERVICE = "類別 1：每則自己的服務"
+SERVER_SIDE = "類別 2：在測試行程裡改動服務端"
+REPO_ON_DISK = "類別 3：測試端直接讀寫設定庫"
+AS_ROOT = "以 root 執行"
+UNCLASSIFIED = "未分類"
+
+# 照略過訊息的開頭分類；先比對到的先算。訊息改了而這裡沒跟上，
+# 會落到「未分類」、被檢查擋下。
+_SKIP_CATEGORIES = (
+    ("需就地注入失敗、每則自己起一個服務與設定庫", OWN_SERVICE),
+    ("需就地 monkeypatch", SERVER_SIDE),
+    ("需就地注入時鐘", SERVER_SIDE),
+    ("需就地寫 config-repo", REPO_ON_DISK),
+    ("需就地改 config-repo", REPO_ON_DISK),
+    ("需就地讀 config-repo", REPO_ON_DISK),
+    ("需在白名單根的上一層", REPO_ON_DISK),
+    ("root ", AS_ROOT),
+)
+
+_SHARED: dict[str, Any] = {}
+_REPORT: dict[str, list[Any]] = {"skipped": [], "in_process": []}
+_CURRENT: list[str] = []
+
+
+def _start_command() -> list[str]:
+    """起一個後端的指令（`CM_SYSTEM_START_COMMAND`，以 shlex 切開）；沒設是空的。"""
+    return shlex.split(os.environ.get(_START_COMMAND, ""))
+
+
+@contextlib.contextmanager
+def _started(repo, *, mode=DEPLOYMENT, runtime_dir=None, access_log=None):
+    """照指令另起一個後端、等它答話，回它的位址；離開時收掉那個行程。"""
+    port = _free_port()
+    argv = [*_start_command(), "--repo", str(repo), "--port", str(port), "--mode", mode]
+    if runtime_dir is not None:
+        argv += ["--runtime-dir", str(runtime_dir)]
+    if access_log is not None:
+        argv += ["--access-log", str(access_log)]
+    process = subprocess.Popen(argv)
+    base = f"http://127.0.0.1:{port}"
+    try:
+        _wait_until_answering(base)
+        yield base
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=_STARTUP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def skip_category(reason: str) -> str:
+    """略過理由屬於哪一類（#531）。"""
+    return next(
+        (category for prefix, category in _SKIP_CATEGORIES if reason.startswith(prefix)),
+        UNCLASSIFIED,
+    )
+
+
+def _recording_in_process(run):
+    """包住 `uvicorn.Server.run`：記下是哪一則規格在測試行程裡起了服務。"""
+
+    def recorded(self, *args, **kwargs):
+        _REPORT["in_process"].append(_CURRENT[0] if _CURRENT else "（不在任何一則規格裡）")
+        return run(self, *args, **kwargs)
+
+    return recorded
+
+
+def _start_shared_backend() -> None:
+    """照指令起共用的後端。種法同映像那一份（entrypoint）：
+    清單檔先提交、白名單根種進設定庫。"""
+    root = pathlib.Path(tempfile.mkdtemp(prefix="cm-system-"))
+    repo = root / "config-repo"
+    sources = root / "sources"
+    repo.mkdir()
+    sources.mkdir()
+    (repo / "config-list.toml").write_text(_MINIMAL_LIST, encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    _commit_all(str(repo), "chore: 種下清單檔")
+    _seed_allowed_roots(str(repo), str(sources))
+    stack = contextlib.ExitStack()
+    _SHARED.update(root=root, stack=stack)
+    base = stack.enter_context(_started(repo))
+    os.environ.update(dict(zip(_SHARED_ENV, (base, str(repo), str(sources)), strict=True)))
+
+
+def pytest_configure(config):
+    del config
+    if not _start_command():
+        return
+    _SHARED["run"] = uvicorn.Server.run
+    uvicorn.Server.run = _recording_in_process(uvicorn.Server.run)
+    if not os.environ.get("CM_SYSTEM_BASE_URL"):
+        _start_shared_backend()
+
+
+def pytest_unconfigure(config):
+    del config
+    if "run" in _SHARED:
+        uvicorn.Server.run = _SHARED.pop("run")
+    if "stack" in _SHARED:
+        _SHARED.pop("stack").close()
+        for name in _SHARED_ENV:
+            os.environ.pop(name, None)
+        shutil.rmtree(_SHARED.pop("root"), ignore_errors=True)
+
+
+def pytest_runtest_logstart(nodeid, location):
+    del location
+    _CURRENT[:] = [nodeid]
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    del nodeid, location
+    _CURRENT.clear()
+
+
+def pytest_runtest_logreport(report):
+    if not _start_command() or not report.skipped or hasattr(report, "wasxfail"):
+        return
+    longrepr = report.longrepr
+    reason = longrepr[2] if isinstance(longrepr, tuple) else str(longrepr)
+    reason = reason.removeprefix("Skipped: ")
+    _REPORT["skipped"].append(
+        {"nodeid": report.nodeid, "reason": reason, "category": skip_category(reason)}
+    )
+
+
+def _in_process() -> list[str]:
+    return list(dict.fromkeys(_REPORT["in_process"]))
+
+
+def pytest_terminal_summary(terminalreporter):
+    if not _start_command():
+        return
+    write = terminalreporter.write_line
+    skipped = _REPORT["skipped"]
+    counts = collections.Counter(row["category"] for row in skipped)
+    write(
+        f"起服務指令模式：略過 {len(skipped)} 則（"
+        + "、".join(f"{category} {count}" for category, count in sorted(counts.items()))
+        + "）"
+    )
+    for row in skipped:
+        write(f"  略過［{row['category']}］{row['nodeid']}：{row['reason']}")
+    write(f"起服務指令模式：在測試行程裡起服務的規格 {len(_in_process())} 則")
+    for nodeid in _in_process():
+        write(f"  就地起服務：{nodeid}")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    del session, exitstatus
+    path = os.environ.get(_SKIP_REPORT)
+    if not _start_command() or not path:
+        return
+    pathlib.Path(path).write_text(
+        json.dumps(
+            {"skipped": _REPORT["skipped"], "in_process": _in_process()},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
