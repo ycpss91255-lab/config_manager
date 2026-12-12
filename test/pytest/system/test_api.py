@@ -397,8 +397,6 @@ def test_the_import_commit_author_is_the_session_identity(api, sources_root, rep
     # #114（#6 的第四條驗收條件）：輸入的身分成為變更紀錄的作者，不只是畫面右上角那行字。
     # 就地讀 config-repo 的 git log，驗這次納管產生的 commit 作者＝當前 session 身分（端到端
     # 接線：session → identity.git_author → onboard → io.git.record → commit）。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地讀 config-repo 的 git log 驗 commit 作者")
     _post(api, "/api/session", {"name": "林巡檢", "email": "lin@example.com", "role": "developer"})
     source = _write_source(sources_root, "authored_by_lin.yaml")
 
@@ -429,8 +427,6 @@ def test_a_plain_dotdot_path_out_of_the_whitelist_is_refused(api, sources_root, 
     # v0.2.0 檢查點 4「以 ../ 嘗試逃逸白名單被攔截」的納管／瀏覽路徑那一半（#353）：路徑字面上
     # 從白名單根出發、用 `..` 走出去。其餘系統規格裡的 `..` 都夾在連結迴圈裡（F18）；單純的
     # `../` 只在核心層（T4）驗過。檔案真的存在，被拒的原因才會是白名單，不是找不到。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需在白名單根的上一層建檔")
     outside = pathlib.Path(sources_root).parent / f"dotdot_escape_{where}.yaml"
     outside.write_bytes(b"secret: 1\n")
     path = f"{sources_root}/../{outside.name}"
@@ -716,8 +712,6 @@ def test_a_whitelisted_symlink_to_a_file_outside_is_refused(api, sources_root, t
 def test_a_whitelist_root_that_is_a_file_does_not_list_its_parent(api, repo, tmp_path):
     # 白名單的根本身是一個檔案（API 加不進去，但設定檔可以被手改）：它的上層目錄不在白名單內，
     # 不能因為「跳到檔案所在的目錄」就把它列出來。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地改 config-repo 裡的白名單設定檔")
     lone = tmp_path / "lone_root.yaml"
     lone.write_bytes(b"l: 1\n")
     (tmp_path / "neighbour.yaml").write_bytes(b"n: 1\n")
@@ -740,8 +734,6 @@ def test_a_symlink_to_a_whitelist_root_that_is_a_file_does_not_list_its_parent(
     api, repo, sources_root, tmp_path
 ):
     # 同上，但經過連結：上層目錄要以**解析後的真正路徑**的上層判定——不是貼進來那條路徑的上層。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地改 config-repo 裡的白名單設定檔")
     lone = tmp_path / "lone_root_linked.yaml"
     lone.write_bytes(b"l: 1\n")
     link = pathlib.Path(sources_root) / "to_lone_root.yaml"
@@ -1250,8 +1242,6 @@ def test_changing_the_default_after_onboarding_leaves_that_entry_unchanged(
 def test_onboard_strips_control_chars_from_the_ambiguity_note(api, sources_root, repo):
     # ambiguity_note 進 commit 內文，io/git.history 以 \x1e/\x1f 當分隔符解析——含這些字元會把整庫
     # 變更紀錄切壞。端點在寫入前去掉控制字元（保留內容），#14 審查的縱深防禦。就地讀 git log 驗。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地讀 config-repo 的 git log 驗 commit 內文")
     _set_session(api)
     source = _write_source(sources_root, "note_clean.yaml", b"enabled: no\n")
 
@@ -1957,8 +1947,6 @@ def test_saving_a_draft_lists_it_and_leaves_the_target_untouched(api, sources_ro
 
 def test_saving_a_draft_records_no_change(api, sources_root, repo):
     # 儲存草稿不產生變更紀錄（T18）——就地比 HEAD。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地讀 config-repo 的 HEAD")
     _clear_drafts(api)
     entry = _onboard(api, sources_root, "draft_norecord.yaml")
     before = _head(repo)
@@ -2039,8 +2027,6 @@ def test_promote_writes_every_target_and_clears_the_drafts(api, sources_root):
 
 def test_promote_records_one_cfg_change_per_config_authored_by_the_session(api, sources_root, repo):
     # 每份 config 各一筆變更紀錄、同一次操作、作者＝進版者（T18）。就地讀 git log 驗。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地讀 config-repo 的 git log")
     _clear_drafts(api)
     first = _onboard(api, sources_root, "record_a.yaml")
     second = _onboard(api, sources_root, "record_b.yaml")
@@ -4017,8 +4003,6 @@ def test_each_list_element_carries_its_own_type(api, sources_root):
 def test_an_unreadable_previous_version_is_reported_not_called_the_first(api, sources_root, repo):
     # 前一版讀不到或解析不了（有人繞過工具把來源改壞）：這一版照常回，previous 為 null 並說原因與
     # 下一步——不能說成「這是第一筆」。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地改 config-repo 裡的來源複本並提交")
     _clear_drafts(api)
     entry = _onboard(api, sources_root, "f10_broken.yaml", b"count: 1\n")
     source = _get(api, f"/api/configs/{entry['uid']}")["source"]
@@ -4056,8 +4040,6 @@ def test_unmanaging_removes_the_config_from_the_list_and_keeps_the_target_file(a
 
 def test_unmanaging_records_an_unmanage_change_by_the_session_identity(api, sources_root, repo):
     # 解除納管本身留紀錄、作者＝身分。條目已不在清單、歷史端點以 404 擋，故就地讀 git log。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地讀 config-repo 的 git log")
     _clear_drafts(api)
     entry = _onboard(api, sources_root, "unmanage_rec.yaml", b"count: 1\n")
 
@@ -5960,8 +5942,6 @@ def test_a_value_that_fits_the_schema_still_saves(api, sources_root):
 
 def test_promoting_rechecks_against_the_schema_as_it_is_now(api, sources_root, repo):
     # 草稿存下之後 schema 被收緊：進版時依此刻的 schema 重驗、整批不進版，目標不動。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地改 config-repo 裡的 schema 檔")
     _clear_drafts(api)
     entry = _with_schema(api, sources_root, "layer2_promote.yaml")
     _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"count": 9}})
@@ -5987,8 +5967,6 @@ def test_one_draft_failing_at_promotion_leaves_the_other_target_and_the_records_
     # v0.3.0 檢查點 1「任一份驗證失敗時整批不進版」（#353）：兩份草稿、其中一份的參數在進版時
     # 沒過驗證 → 另一份的目標沒有寫出，也沒有產生任何變更紀錄（HEAD 不動）。上一則只有一份草稿、
     # 只看目標。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地改 config-repo 裡的 schema 檔")
     _clear_drafts(api)
     failing = _with_schema(api, sources_root, "layer2_batch_fail.yaml")
     passing = _onboard(api, sources_root, "layer2_batch_pass.yaml", b"speed: 1.5\n")
@@ -6035,8 +6013,6 @@ def test_adopting_as_a_draft_lists_the_schema_problems_as_warnings(api, sources_
 
 def test_a_broken_schema_file_blocks_saving_and_names_the_file(api, sources_root, repo):
     # schema 檔被改壞：不當成「沒有 schema」放行，回結構化的 500、指名那份檔案（不變式 2／4）。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地改 config-repo 裡的 schema 檔")
     _clear_drafts(api)
     entry = _with_schema(api, sources_root, "layer2_broken.yaml")
     schema_file = pathlib.Path(repo) / entry["schema"]
@@ -6075,8 +6051,6 @@ def test_reverting_to_a_version_from_before_the_schema_removes_the_schema(api, s
 
 def test_reverting_restores_the_schema_of_that_version_not_todays(api, sources_root, repo):
     # 開發者後來收緊了 schema（上限 5）；退回收緊之前的版本，schema 也回到當時——不拿今天的擋舊內容。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地改 config-repo 裡的 schema 檔並提交")
     _clear_drafts(api)
     entry = _with_schema(api, sources_root, "revert_schema_back.yaml", b"count: 9\n")
     _promote_value(api, entry["uid"], "count", 8)
@@ -6120,8 +6094,6 @@ def test_a_revert_that_does_not_touch_the_schema_says_so(api, sources_root):
 
 def test_the_detail_carries_the_schema_hints_for_each_field(api, sources_root, repo):
     # 欄位表據此設輸入框的範圍與選項。只鎖型別的骨架沒有東西要提示；收緊之後才有。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地改 config-repo 裡的 schema 檔")
     entry = _with_schema(api, sources_root, "hints.yaml")
     assert _get(api, f"/api/configs/{entry['uid']}")["constraints"] == {}
     schema_file = pathlib.Path(repo) / entry["schema"]
@@ -6139,8 +6111,6 @@ def test_the_detail_carries_the_schema_hints_for_each_field(api, sources_root, r
 
 def test_the_detail_carries_the_string_length_hints_of_a_field(api, sources_root, repo):
     # F6（人工驗收 U34）：字串的長度限制也帶給介面——清空不能空白的欄位才能在輸入當下就標示。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地改 config-repo 裡的 schema 檔")
     entry = _with_schema(api, sources_root, "hints_length.yaml", b"name: amr01\n")
     schema_file = pathlib.Path(repo) / entry["schema"]
     schema = json.loads(schema_file.read_text(encoding="utf-8"))
@@ -6154,8 +6124,6 @@ def test_the_detail_carries_the_string_length_hints_of_a_field(api, sources_root
 
 def test_a_broken_schema_still_shows_the_values_and_says_what_is_wrong(api, sources_root, repo):
     # schema 壞了不讓整份內容跟著讀不到——值要看得到才能退版或解除納管；錯誤以文字帶回。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地改 config-repo 裡的 schema 檔")
     entry = _with_schema(api, sources_root, "hints_broken.yaml")
     (pathlib.Path(repo) / entry["schema"]).write_text("{ not json", encoding="utf-8")
 
@@ -6551,8 +6519,6 @@ def _refused(api, path, payload):
 def test_breaking_a_rule_holds_the_save_back_until_a_reason_is_given(api, sources_root, repo):
     # 第 3 層不硬擋：違反規則時儲存先停下來（409、kind 說明是要理由）、指名規則與欄位；
     # 帶了理由再送就存得成，回應列出這份內容的警告。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     _clear_drafts(api)
     entry = _with_rules(api, sources_root, repo, "rule_hold.yaml", _LO_BELOW_HI)
     request = {"uid": entry["uid"], "edits": {"lo": 9}}
@@ -6577,8 +6543,6 @@ def test_breaking_a_rule_holds_the_save_back_until_a_reason_is_given(api, source
 
 def test_the_reason_is_written_into_the_change_record(api, sources_root, repo):
     # 理由記入變更紀錄：主旨照舊，內文一行 `override(<規則>): <理由>`；歷史另以結構化欄位回報。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     _clear_drafts(api)
     entry = _with_rules(api, sources_root, repo, "rule_rec.yaml", _LO_BELOW_HI)
     _post(api, "/api/drafts", {
@@ -6595,8 +6559,6 @@ def test_the_reason_is_written_into_the_change_record(api, sources_root, repo):
 
 
 def test_content_that_satisfies_the_rules_saves_without_any_reason(api, sources_root, repo):
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     _clear_drafts(api)
     entry = _with_rules(api, sources_root, repo, "rule_ok.yaml", _LO_BELOW_HI)
 
@@ -6609,8 +6571,6 @@ def test_content_that_satisfies_the_rules_saves_without_any_reason(api, sources_
 
 def test_a_reason_does_not_get_past_a_hard_error(api, sources_root, repo):
     # override 後的修改仍走完整驗證：理由只略過第 3 層的警告，第 2 層（schema）照擋。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     _clear_drafts(api)
     entry = _with_rules(api, sources_root, repo, "rule_hard.yaml", _LO_BELOW_HI)
     _post(api, f"/api/configs/{entry['uid']}/schema", {})
@@ -6629,8 +6589,6 @@ def test_a_rule_added_after_saving_blocks_promotion_until_a_reason_is_given(
 ):
     # 進版時重驗：草稿存下時還沒有規則。規則加上後進版被擋、指名那份與那條規則；回去帶理由
     # 重存就進得了版。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     _clear_drafts(api)
     entry = _onboard(api, sources_root, "rule_late.yaml", b"lo: 1\nhi: 5\n")
     _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"lo": 9}})
@@ -6663,8 +6621,6 @@ def _reverted_to_a_rule_breaking_version(api, sources_root, repo, name):
 def test_reverting_to_a_version_that_breaks_todays_rule_is_not_held_back(api, sources_root, repo):
     # v0.8.0 第 1 條（#355 定案 (a)）：規則是整個 config-repo 的政策，不隨單一 config 退版。退版本身
     # 不驗證（與 schema 同一個定案，#39）：退到違反今天規則的那一版照樣退得回去，不要理由。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     _clear_drafts(api)
 
     entry = _reverted_to_a_rule_breaking_version(api, sources_root, repo, "rule_revert.yaml")
@@ -6674,8 +6630,6 @@ def test_reverting_to_a_version_that_breaks_todays_rule_is_not_held_back(api, so
 
 def test_after_a_revert_todays_rule_still_holds_the_next_save_back(api, sources_root, repo):
     # 規則沒有跟著退回那一版：退版之後的下一次儲存照今天的規則判，違反就停下來要理由。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     _clear_drafts(api)
     entry = _reverted_to_a_rule_breaking_version(api, sources_root, repo, "rule_revert_next.yaml")
 
@@ -6686,8 +6640,6 @@ def test_after_a_revert_todays_rule_still_holds_the_next_save_back(api, sources_
 
 def test_a_value_missing_from_the_referenced_config_is_a_warning(api, sources_root, repo):
     # 外部一致性＝跨 config 對照：這份用到的 frame 必須是另一份定義過的。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     _clear_drafts(api)
     robot = _onboard(api, sources_root, "rule_robot.yaml", b"frames: [base_link, odom]\n")
     rules = (
@@ -6706,8 +6658,6 @@ def test_a_value_missing_from_the_referenced_config_is_a_warning(api, sources_ro
 def test_a_broken_rules_file_is_a_warning_to_override_not_a_dead_end(api, sources_root, repo):
     # 規則檔寫壞：不讓存檔整個失敗（那會成為路障），也不默默當成沒有規則——要填理由才略得過，
     # 留下紀錄讓開發者看得到。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     _clear_drafts(api)
     broken = '[[rules]]\nid = "r"\nleft = "lo"\nop = "<<"\nvalue = 1\n'
     entry = _with_rules(api, sources_root, repo, "rule_broken.yaml", broken)
@@ -6724,8 +6674,6 @@ def test_a_broken_rules_file_is_a_warning_to_override_not_a_dead_end(api, source
 
 def test_adopting_a_target_that_breaks_a_rule_points_to_the_draft_route(api, sources_root, repo):
     # 「將目標現況納入來源」不另開填理由的入口：指去走「先納入、待修正」，在草稿上填。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     _clear_drafts(api)
     entry = _with_rules(api, sources_root, repo, "rule_adopt.yaml", _LO_BELOW_HI)
     pathlib.Path(entry["target"]).write_bytes(b"lo: 9\nhi: 5\n")
@@ -6748,8 +6696,6 @@ def _write_lintrc(repo, text):
 
 def test_the_lintrc_in_the_repo_changes_what_the_first_layer_accepts(api, sources_root, repo):
     # 規則檔的修改實際改變驗證行為：預設擋 `yes`；設定檔放寬布林寫法後同一份內容存得成。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的 .lintrc.toml")
     _clear_drafts(api)
     entry = _onboard(api, sources_root, "lintrc_bool.yaml", b"enabled: yes\ncount: 1\n",
                      note="第 1 行「yes」已確認")
@@ -6771,8 +6717,6 @@ def test_an_unusable_lintrc_blocks_saving_with_a_structured_error_naming_it(
     api, sources_root, repo
 ):
     # 它管的是硬擋的第 1 層：壞了不能當成預設值放行——結構化 500、指名那份檔。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的 .lintrc.toml")
     _clear_drafts(api)
     entry = _onboard(api, sources_root, "lintrc_broken.yaml", b"count: 1\n")
     _write_lintrc(repo, '[yaml]\nduplicate_key = "ignore"\n')
@@ -7006,7 +6950,7 @@ def test_under_warn_a_toml_config_with_a_subtable_in_each_entry_has_no_duplicate
 # 就不載入草稿（看的是來源，不是目標）；帶 `rule` 的照載（第 3 層只警告）。被拒與進版被擋時的下一步
 # 只寫介面裡做得到的（以來源覆蓋目標、只捨棄這一份），不叫人去儲存、填理由。後面幾則護欄：頂層是
 # 物件的字、後端的 `problems`、解析不了時的訊息照舊。改清單檔、schema、規則或 .lintrc.toml 的幾則在
-# CM_SYSTEM_BASE_URL 有設時跳過（照既有寫法）。
+# 外部模式下也照跑，直接寫服務那一份設定庫（#536）。
 
 _LIST_SOURCE = b"- a\n- b\n"
 # 第 1 行結尾一個空白：預設 trailing_whitespace = "error"。
@@ -7092,8 +7036,6 @@ def test_adopting_a_top_level_list_that_breaks_its_schema_as_a_draft_is_refused(
     # 第 2 層：schema 要求元素是整數，目標沒有第 1 層的問題、只是不符 schema。「產生 schema」
     # 對頂層不是物件的會拒（422），所以清單檔與 schema 檔直接寫進設定庫（前例：改清單檔再還原、
     # 直接改寫 schema 檔），結束時還原。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地改 config-repo 裡的清單檔與 schema 檔")
     entry = _drifted(api, sources_root, "nonobject_schema.yaml", b"- 1\n- 2\n", b"- a\n- b\n")
     uid = entry["uid"]
     root = pathlib.Path(repo)
@@ -7134,8 +7076,6 @@ def test_adopting_a_top_level_list_that_breaks_a_rule_says_no_reason_can_be_give
     api, sources_root, repo
 ):
     # 409：這種區塊沒有理由欄，不說「在儲存時填寫略過的理由」。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     entry = _list_breaking_a_rule(api, sources_root, repo, "nonobject_rule_adopt.yaml")
 
     code, said, _ = _resolved(api, entry["uid"], "adopt")
@@ -7147,8 +7087,6 @@ def test_promoting_a_top_level_list_held_back_by_a_rule_points_to_discarding_it_
     api, sources_root, repo
 ):
     # 帶 `rule` 的照載；進版被擋時，下一步不是「在儲存時填寫理由」，是只捨棄這一份。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     entry = _list_breaking_a_rule(api, sources_root, repo, "nonobject_rule_promote.yaml")
     _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt_draft"})
 
@@ -7163,8 +7101,6 @@ def test_promoting_a_top_level_list_with_an_error_points_to_discarding_it_alone(
 ):
     # 先納入時 .lintrc.toml 把尾隨空白降成警告（照載）；之後拿掉這個檔、預設又是 error，進版被擋在
     # 第 1 層。這一份頁面上改不了，下一步不是「修正後再進版」。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的 .lintrc.toml")
     entry = _drifted(
         api, sources_root, "nonobject_lintrc.yaml", _LIST_SOURCE, _LIST_WITH_A_TRAILING_SPACE
     )
@@ -7211,8 +7147,6 @@ def test_an_unparsable_target_gets_the_same_refusal_whatever_the_shape_of_the_so
 
 def test_promoting_a_top_level_list_held_back_by_a_rule_is_refused(api, sources_root, repo):
     # 護欄（修之前就綠）：帶 `rule` 的照載，但頁面上填不了理由，進版照舊被擋。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     entry = _list_breaking_a_rule(api, sources_root, repo, "nonobject_rule_held.yaml")
     _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt_draft"})
 
@@ -7281,9 +7215,6 @@ def _promote_refused_for_a_rule(api, sources_root, repo):
 def test_a_config_with_a_table_keeps_the_words_of_its_refusals(api, sources_root, repo, refused):
     # 護欄（修之前就綠）：頂層是物件的 409 與進版被擋的兩句照舊（修正要求 8），字以 main 2e7275c
     # 為準。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔與 .lintrc.toml")
-
     said, expected = refused(api, sources_root, repo)
 
     assert said == expected
@@ -7295,8 +7226,6 @@ def test_the_suggestions_for_a_top_level_list_stay_as_the_backend_wrote_them(
 ):
     # 護欄（修之前就綠）：帶 `rule` 的建議換成實話是頁面的事，後端的 `problems` 不變（`_absent()`
     # 的字）。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     entry = _list_breaking_a_rule(api, sources_root, repo, f"nonobject_rule_said_{action}.yaml")
     if action == "adopt":
         _, _, problems = _resolved(api, entry["uid"], "adopt")
@@ -8939,8 +8868,6 @@ def test_search_says_where_a_non_utf8_source_cannot_be_read(api, sources_root):
 def test_a_rule_referencing_a_non_utf8_config_names_its_line_and_column(
     api, sources_root, repo
 ):
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地寫 config-repo 裡的規則檔")
     robot_bytes = b'frames:\n  - "\xff"\n'
     with _onboarded_516(api, sources_root, "utf8_516_robot.yaml", robot_bytes, "yaml") as robot:
         nav = _onboard(api, sources_root, "utf8_516_nav.yaml", b"frame: odom\n")
@@ -8987,8 +8914,6 @@ def test_inspect_names_the_line_and_column_of_a_non_utf8_config_list(
 
 
 def test_a_non_utf8_schema_file_names_its_line_and_column(api, sources_root, repo):
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地改 config-repo 裡的 schema 檔")
     _clear_drafts(api)
     entry = _with_schema(api, sources_root, "utf8_516_schema.yaml")
     schema_file = pathlib.Path(repo) / entry["schema"]
@@ -9061,8 +8986,6 @@ def test_promoting_over_a_source_copy_that_became_non_utf8_still_succeeds(
     api, sources_root, repo
 ):
     # `checks.source_has_table`（進版）讀不了時照舊回 True，不變成 500。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地改 config-repo 裡的來源複本")
     _clear_drafts(api)
     entry = _onboard(api, sources_root, "utf8_516_promote.yaml", b"count: 1\n")
     try:
