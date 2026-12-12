@@ -18,7 +18,7 @@ import difflib
 import math
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any, cast
 from urllib.parse import urldefrag, urljoin
@@ -308,7 +308,7 @@ def _looped_refs(schema: object) -> list[tuple[_Where, str]]:
     """迴圈上的參照（位置, 原值），依位置排序；沒有迴圈回空。"""
     steps = _in_place_steps(schema)
     found: set[tuple[_Where, str]] = set()
-    for group in _strongly_connected(steps):
+    for group in _Components(steps).found():
         members = set(group)
         found |= {
             ref for node in group for target, ref in steps[node] if target in members and ref
@@ -377,47 +377,53 @@ def _in_place_children(node: Mapping[str, object]) -> list[Mapping[str, object]]
     return [child for child in found if isinstance(child, Mapping)]
 
 
-def _strongly_connected(steps: Mapping[int, list[_Step]]) -> list[list[int]]:
+@dataclass
+class _Components:
     """Tarjan 的強連通分量，不遞迴（schema 再深也不會撞上遞迴上限）。"""
-    index: dict[int, int] = {}
-    low: dict[int, int] = {}
-    stack: list[int] = []
-    on_stack: set[int] = set()
-    groups: list[list[int]] = []
-    for start in steps:
-        if start in index:
-            continue
+
+    steps: Mapping[int, list[_Step]]
+    index: dict[int, int] = field(default_factory=dict)
+    low: dict[int, int] = field(default_factory=dict)
+    stack: list[int] = field(default_factory=list)
+    on_stack: set[int] = field(default_factory=set)
+    groups: list[list[int]] = field(default_factory=list)
+
+    def found(self) -> list[list[int]]:
+        for start in self.steps:
+            if start not in self.index:
+                self._from(start)
+        return self.groups
+
+    def _from(self, start: int) -> None:
         work = [(start, 0)]
         while work:
             node, position = work.pop()
             if position == 0:
-                index[node] = low[node] = len(index)
-                stack.append(node)
-                on_stack.add(node)
-            targets = steps[node]
+                self.index[node] = self.low[node] = len(self.index)
+                self.stack.append(node)
+                self.on_stack.add(node)
+            targets = self.steps[node]
             if position < len(targets):
                 work.append((node, position + 1))
                 target = targets[position][0]
-                if target not in index:
+                if target not in self.index:
                     work.append((target, 0))
-                elif target in on_stack:
-                    low[node] = min(low[node], index[target])
+                elif target in self.on_stack:
+                    self.low[node] = min(self.low[node], self.index[target])
                 continue
-            if low[node] == index[node]:
-                groups.append(_pop_group(stack, on_stack, node))
+            if self.low[node] == self.index[node]:
+                self.groups.append(self._pop_group(node))
             if work:
                 parent = work[-1][0]
-                low[parent] = min(low[parent], low[node])
-    return groups
+                self.low[parent] = min(self.low[parent], self.low[node])
 
-
-def _pop_group(stack: list[int], on_stack: set[int], node: int) -> list[int]:
-    """從堆疊上取出以 `node` 為根的那一個分量。"""
-    group: list[int] = []
-    while not group or group[-1] != node:
-        group.append(stack.pop())
-        on_stack.discard(group[-1])
-    return group
+    def _pop_group(self, node: int) -> list[int]:
+        """從堆疊上取出以 `node` 為根的那一個分量。"""
+        group: list[int] = []
+        while not group or group[-1] != node:
+            group.append(self.stack.pop())
+            self.on_stack.discard(group[-1])
+        return group
 
 
 def check_schema(text: str, fmt: str, schema: Mapping[str, object]) -> list[Problem]:
