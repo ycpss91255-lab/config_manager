@@ -50,6 +50,7 @@ import pytest
 import uvicorn
 from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import sync_playwright
+import external_faults as faults
 from held_routes import HeldRoutes, hold_back, in_order, take_held, wait_until_held
 from v8_coverage import line_coverage
 
@@ -57,7 +58,6 @@ from config_manager.api.lock import LockBox
 from config_manager.api.routes import create_app
 from config_manager.core.config_list import load as load_config_list
 from config_manager.core import parse as core_parse
-from config_manager.io import drift as drift_io
 from config_manager.io import promote as promote_io
 from config_manager.io.errors import TargetNotWritable
 
@@ -11594,8 +11594,10 @@ def test_saving_a_draft_after_a_promote_removes_the_promote_message(open_page, r
 
 # ── T11：「未還原」的畫面（F36，#345）────────────────────────────────────────────────
 # 規格：cm-verify fix-plan-F36-20261110（第三版）；issue #345。每則自己有一份設定庫與一個服務，
-# 標示不跨規格殘留。進版回滾照 U24 第 2 輪的實際失敗注入：第 2 份寫出時設擁有者被拒、
-# 回滾還原第 1 份時也被拒。
+# 標示不跨規格殘留。進版回滾的失敗從服務行程外面造（#535，`external_faults`）：第 2 筆 commit 時
+# 把 targets/ 設成不可寫——b 寫不進去、回滾還原 a 時也寫不回去，依賴後端執行 git hooks。
+# 外部造不出的（還原時設擁有者被拒、reset 之後核對做不完）照 U24 第 2 輪的實際失敗在測試行程裡注入，
+# 那幾則等 #534（參數列最前面的 `awaiting_534`）。
 # 清單與來源複本先提交：回滾會 `git reset --hard`，沒提交的清單會被退掉。目標在設定庫目錄底下的
 # targets/，**不提交**——提交了，reset 會連目標也「還原」，重現不了沒還原的那一份。
 
@@ -11671,7 +11673,25 @@ def _repo_check_refused(patch) -> None:
     patch.setattr(promote_io, "tracked_clean", _status_fails)
 
 
-def _left_behind_page(open_page, repo, monkeypatch, *, restore_fails=True, repo_check_fails=False):
+def _left_behind_page(open_page, repo):
+    """a、b 兩份草稿進版失敗，a 的還原步驟失敗（帶「未還原」）。失敗從服務行程外面造（#535）：
+    第 2 筆 commit 時 targets/ 變成不可寫，只在這次進版有效。回 (頁面, 目標)；a、b 的區塊都開著。"""
+    faults.skip_as_root()
+    targets = _listing_many(repo, {"a": "count: 3\n", "b": "speed: 1.5\n"})
+    _commit_list_and_sources(repo)
+    page = open_page(identity=_DEVELOPER)
+    page.wait_for_selector("[data-testid='config-tree']", state="visible")
+    _save_draft_for(page, _PARAM_UID, "count", "4")
+    _save_draft_for(page, _SECOND_UID, "speed", "2.5")
+    with faults.read_only_at_second_commit(repo, pathlib.Path(targets["a"]).parent):
+        page.click("[data-testid='promote-all']")
+        page.wait_for_selector(_PROMOTE_ERROR, state="visible")
+    return page, targets
+
+
+def _left_behind_page_by_patch(
+    open_page, repo, monkeypatch, *, restore_fails=True, repo_check_fails=False
+):
     """a、b 兩份草稿進版失敗。預設 a 的還原步驟失敗（帶「未還原」）；`restore_fails=False` 時
     還原都成功。
     `repo_check_fails` 讓 reset 之後的核對做不完（設定庫回滾結果無法確認）。注入只在這次進版有效。
@@ -11765,11 +11785,11 @@ def _warning_names_a(page, targets) -> bool:
 
 
 def test_a_left_behind_promote_marks_the_tree_with_the_rechecked_state_without_a_rescan(
-    open_page, repo, monkeypatch
+    open_page, repo
 ):
     # 不按檢查差異：a 的目標留著這次要寫入的值、來源退回去了 → 重新比對後是偏離，加「未還原」；
     # 不會留著失敗前的「一致」又沒有標示。草稿點與進版計數保留。
-    page, _ = _left_behind_page(open_page, repo, monkeypatch)
+    page, _ = _left_behind_page(open_page, repo)
 
     page.wait_for_selector(_row_mark(), state="visible")
     assert (
@@ -11781,9 +11801,9 @@ def test_a_left_behind_promote_marks_the_tree_with_the_rechecked_state_without_a
 
 
 def test_a_marked_target_that_matches_the_source_again_shows_in_sync_with_the_mark(
-    open_page, repo, monkeypatch
+    open_page, repo
 ):
-    page, targets = _left_behind_page(open_page, repo, monkeypatch)
+    page, targets = _left_behind_page(open_page, repo)
 
     _back_in_sync(page, targets)
 
@@ -11792,10 +11812,10 @@ def test_a_marked_target_that_matches_the_source_again_shows_in_sync_with_the_ma
 
 
 def test_with_only_an_unconfirmed_repo_nothing_is_marked_and_the_warning_says_unconfirmed(
-    open_page, repo, monkeypatch
+    awaiting_534, open_page, repo, monkeypatch
 ):
     # 還原步驟都成功、設定庫只核對到 HEAD：樹上不標「未還原」，涉及的區塊有補充說明。
-    page, _ = _left_behind_page(open_page, repo, monkeypatch, restore_fails=False,
+    page, _ = _left_behind_page_by_patch(open_page, repo, monkeypatch, restore_fails=False,
                                 repo_check_fails=True)
 
     page.wait_for_selector(_WARNING, state="visible")
@@ -11864,9 +11884,9 @@ def test_when_the_marks_cannot_be_read_the_page_says_no_mark_is_no_proof(open_pa
 
 
 def test_the_marked_panel_names_the_failed_step_the_reason_and_the_original_failure(
-    open_page, repo, monkeypatch
+    awaiting_534, open_page, repo, monkeypatch
 ):
-    page, _ = _left_behind_page(open_page, repo, monkeypatch)
+    page, _ = _left_behind_page_by_patch(open_page, repo, monkeypatch)
 
     page.wait_for_selector(_panel_mark(), state="visible")
     banner = page.inner_text(_panel_mark())
@@ -11890,8 +11910,8 @@ def test_the_marked_panel_names_the_failed_step_the_reason_and_the_original_fail
     ) == (True, True, True, True, True, True, True, True)
 
 
-def test_the_warning_stays_after_another_config_promotes(open_page, repo, monkeypatch):
-    page, targets = _left_behind_page(open_page, repo, monkeypatch)
+def test_the_warning_stays_after_another_config_promotes(open_page, repo):
+    page, targets = _left_behind_page(open_page, repo)
     page.wait_for_selector(_WARNING, state="visible")
     page.click(f"[data-testid='panel-{_PARAM_UID}'] [data-testid='panel-discard']")
     _confirm(page)
@@ -11903,8 +11923,8 @@ def test_the_warning_stays_after_another_config_promotes(open_page, repo, monkey
     assert _warning_names_a(page, targets)
 
 
-def test_the_warning_stays_after_another_write_fails(open_page, repo, monkeypatch):
-    page, targets = _left_behind_page(open_page, repo, monkeypatch)
+def test_the_warning_stays_after_another_write_fails(open_page, repo):
+    page, targets = _left_behind_page(open_page, repo)
     page.wait_for_selector(_WARNING, state="visible")
     _b_drifted_with_its_diff_open(page, targets)
     page.route(
@@ -11920,9 +11940,9 @@ def test_the_warning_stays_after_another_write_fails(open_page, repo, monkeypatc
 
 
 def test_the_warning_stays_through_a_cancelled_and_a_confirmed_confirmation(
-    open_page, repo, monkeypatch
+    open_page, repo
 ):
-    page, targets = _left_behind_page(open_page, repo, monkeypatch)
+    page, targets = _left_behind_page(open_page, repo)
     page.wait_for_selector(_WARNING, state="visible")
     _b_drifted_with_its_diff_open(page, targets)
 
@@ -11937,8 +11957,8 @@ def test_the_warning_stays_through_a_cancelled_and_a_confirmed_confirmation(
     assert (after_cancel, _warning_names_a(page, targets)) == (True, True)
 
 
-def test_the_warning_stays_after_draft_attribute_and_schema_writes(open_page, repo, monkeypatch):
-    page, targets = _left_behind_page(open_page, repo, monkeypatch)
+def test_the_warning_stays_after_draft_attribute_and_schema_writes(open_page, repo):
+    page, targets = _left_behind_page(open_page, repo)
     page.wait_for_selector(_WARNING, state="visible")
     panel = f"[data-testid='panel-{_SECOND_UID}']"
     stayed = []
@@ -11965,9 +11985,9 @@ def test_the_warning_stays_after_draft_attribute_and_schema_writes(open_page, re
 
 
 def test_the_warning_stays_through_rescans_searches_reloads_and_reentry(
-    open_page, repo, monkeypatch
+    open_page, repo
 ):
-    page, targets = _left_behind_page(open_page, repo, monkeypatch)
+    page, targets = _left_behind_page(open_page, repo)
     page.wait_for_selector(_WARNING, state="visible")
     stayed = []
 
@@ -11991,9 +12011,9 @@ def test_the_warning_stays_through_rescans_searches_reloads_and_reentry(
 
 
 def test_the_panel_banner_and_the_tree_mark_stay_when_the_panel_is_redrawn(
-    open_page, repo, monkeypatch
+    open_page, repo
 ):
-    page, _ = _left_behind_page(open_page, repo, monkeypatch)
+    page, _ = _left_behind_page(open_page, repo)
     page.wait_for_selector(_panel_mark(), state="visible")
 
     page.fill(f"[data-testid='panel-{_PARAM_UID}'] {_param_value('count')}", "5")
@@ -12005,9 +12025,9 @@ def test_the_panel_banner_and_the_tree_mark_stay_when_the_panel_is_redrawn(
 
 
 def test_overwriting_the_marked_target_removes_its_mark_and_says_so_without_claiming_a_restore(
-    open_page, repo, monkeypatch
+    open_page, repo
 ):
-    page, _ = _left_behind_page(open_page, repo, monkeypatch)
+    page, _ = _left_behind_page(open_page, repo)
     page.wait_for_selector(_WARNING, state="visible")
     _diff_of(page, _PARAM_UID)
 
@@ -12026,8 +12046,8 @@ def test_overwriting_the_marked_target_removes_its_mark_and_says_so_without_clai
     ) == (None, True, True, False, False)
 
 
-def test_unmanaging_the_marked_config_says_it_only_stops_tracking(open_page, repo, monkeypatch):
-    page, _ = _left_behind_page(open_page, repo, monkeypatch)
+def test_unmanaging_the_marked_config_says_it_only_stops_tracking(open_page, repo):
+    page, _ = _left_behind_page(open_page, repo)
     page.wait_for_selector(_WARNING, state="visible")
     page.click(f"[data-testid='panel-{_PARAM_UID}'] [data-testid='panel-discard']")
     _confirm(page)
@@ -12048,9 +12068,9 @@ def test_unmanaging_the_marked_config_says_it_only_stops_tracking(open_page, rep
 
 
 def test_a_marked_in_sync_panel_offers_a_rewrite_whose_confirmation_says_it_rewrites_anyway(
-    open_page, repo, monkeypatch
+    open_page, repo
 ):
-    page, targets = _left_behind_page(open_page, repo, monkeypatch)
+    page, targets = _left_behind_page(open_page, repo)
     _back_in_sync(page, targets)
     page.wait_for_selector(_REWRITE, state="visible")
     seen = _resolve_requests(page)
@@ -12070,9 +12090,11 @@ def test_a_marked_in_sync_panel_offers_a_rewrite_whose_confirmation_says_it_rewr
 
 
 def test_with_a_repo_mark_the_rewrite_is_not_offered_and_the_steps_hold_off(
-    open_page, repo, monkeypatch
+    awaiting_534, open_page, repo, monkeypatch
 ):
-    page, targets = _left_behind_page(open_page, repo, monkeypatch, repo_check_fails=True)
+    page, targets = _left_behind_page_by_patch(
+        open_page, repo, monkeypatch, repo_check_fails=True
+    )
     _back_in_sync(page, targets)
 
     page.wait_for_selector(_panel_mark(), state="visible")
@@ -12083,21 +12105,14 @@ def test_with_a_repo_mark_the_rewrite_is_not_offered_and_the_steps_hold_off(
 
 
 def test_a_rewrite_whose_record_fails_shows_no_success_and_keeps_the_warning(
-    open_page, repo, monkeypatch
+    open_page, repo
 ):
-    page, targets = _left_behind_page(open_page, repo, monkeypatch)
+    page, targets = _left_behind_page(open_page, repo)
     _back_in_sync(page, targets)
     page.wait_for_selector(_REWRITE, state="visible")
 
-    recorded = []
-
-    def _record_refused(*args, **kwargs):
-        del kwargs
-        recorded.append(args[1])  # 寫出之後、記錄時真的被注入失敗
-        raise subprocess.CalledProcessError(128, ["git", "commit"], stderr="注入")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(drift_io, "record_empty", _record_refused)
+    # 記錄由設定庫的 commit-msg hook 以結束碼 1 拒絕（#535），依賴後端執行 git hooks
+    with faults.commit_refused(repo) as refused:
         page.click(_REWRITE)
         sent = _rewrite_sent(page)
         page.wait_for_selector(
@@ -12110,15 +12125,16 @@ def test_a_rewrite_whose_record_fails_shows_no_success_and_keeps_the_warning(
         page.is_hidden(_PROMOTE_DONE),
         _warning_names_a(page, targets),
         page.is_visible(_row_mark()),
-        recorded,
+        # 寫出之後、記錄時真的失敗：git 試著提交 a 的紀錄一次、被拒（#535：換掉呼叫紀錄）
+        [subject.startswith(f"cfg({_PARAM_UID}):") for subject in refused],
         sent,  # 真的送出了重新寫出、後端在記錄那一步失敗而回 500
-    ) == (True, True, True, [_PARAM_UID], (500, "rewrite"))
+    ) == (True, True, True, [True], (500, "rewrite"))
 
 
 def test_the_history_says_a_rewrite_reset_the_owner_and_mode_from_the_list(
-    open_page, repo, monkeypatch
+    open_page, repo
 ):
-    page, targets = _left_behind_page(open_page, repo, monkeypatch)
+    page, targets = _left_behind_page(open_page, repo)
     _back_in_sync(page, targets)
     page.wait_for_selector(_REWRITE, state="visible")
     page.click(_REWRITE)
