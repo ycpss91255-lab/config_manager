@@ -2335,6 +2335,7 @@ merge-gate 與 merge job 都呼叫它，所以每一道檢查認的是同一套�
 | 描述只有一個關閉參照、指到本 repo 一張開著而且沒被完成過的 issue，`closingIssuesReferences` 正好是那一張 | 以 0 結束，印出那一張 |
 | `Closes: #N`、`CLOSES #N` 這類帶冒號或大寫的寫法，`closingIssuesReferences` 一致 | 照樣通過 |
 | 描述沒有關閉關鍵字；或只有 `Discloses #N` 這類關鍵字前面還連著英數字的字 | 非零結束，指名 PR，下一步寫「先開 issue，再在描述寫 `Closes #N`」 |
+| 描述是 PR 範本（`.github/pull_request_template.md`）原樣、沒有填（#368） | 非零結束，原因是描述沒有關閉關鍵字：範本自己不帶任何關閉參照，HTML 註解裡也沒有（照範本開的 PR 才不會綁到範本裡的例子） |
 | 描述解析出兩張以上（照「repo＋編號」算） | 非零結束，列出那幾張 |
 | 關鍵字指到別的 repo（`other/repo#N`，號碼和本 repo 某張 issue 相同也一樣）、指到 PR、指到不存在的編號，或後面接的是網址（例如 PR 留言的網址） | 非零結束，指名那一個參照 |
 | `closingIssuesReferences` 多出描述以外的 issue，或和描述指的不是同一張 | 非零結束，指名那張 |
@@ -2358,6 +2359,7 @@ milestone 與執行紀錄的現況，不讀事件內容。被觀察的行為：
 |---|---|
 | 綁定判定沒過 | 非零結束，印出綁定判定自己的原因 |
 | PR 描述沒有 `## TDD red` 段落；段落裡沒有本 repo 的 Actions 執行連結，也沒有「不適用：<理由>」 | 非零結束 |
+| 描述是 PR 範本原樣、只在前面加上綁定那一行，PR 只改 `.md`（#368） | 非零結束，原因是段落裡沒有執行連結也沒有「不適用：<理由>」：範本有 `## TDD red` 段落，但沒有替人填好任何一種，HTML 註解裡也沒有 |
 | 連結的執行沒有任何一次 attempt 是 `failure`；不是 `.github/workflows/ci.yaml` 的執行；不是 `pull_request` 事件（例如功能分支上手動觸發的）；`pull_requests` 沒有這個 PR 的編號（同一個分支名稱、別的 PR 的執行也不算） | 非零結束，逐一指名不算的原因 |
 | 失敗的只有流程檢查（例如 checkpoints），或只有 `build` | 非零結束——`build` 建映像與 bats 拆不開，不列入 |
 | 可認定 red 的 job（unit-integration、api、bats、web-e2e；matrix 分片取括號前的名稱）失敗，但只失敗在 `specs` 以外的步驟（checkout、`prepare`） | 非零結束 |

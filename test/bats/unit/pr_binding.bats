@@ -90,6 +90,20 @@ compliant() {
   [ "${status}" -eq 1 ]
 }
 
+# 範本是 repo 裡的檔，不是替身：照範本開的 PR，描述（含 HTML 註解）會被這支逐字讀（#368）。
+# 讀範本單獨一行：範本不在時讓這一行失敗，而不是把空字串當描述（空描述也是「沒有關閉關鍵字」）。
+@test "PR 範本原樣當描述時失敗，原因是描述沒有關閉關鍵字：範本自己不帶關閉參照" {
+  compliant
+  local template
+  template="$(cat "${REPO_ROOT}/.github/pull_request_template.md")"
+  fixture_pr 1 "feat(x): 一則變更（#7）" "${template}"
+  pr_commits "feat(x): 一則變更"
+
+  run "${BINDING}" 1 "${BASE}"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"描述沒有關閉關鍵字"* ]]
+}
+
 @test "描述解析出兩張 issue 時失敗，列出那兩張" {
   compliant
   fixture_issue 8 "feat(x): 另一件事" ""
