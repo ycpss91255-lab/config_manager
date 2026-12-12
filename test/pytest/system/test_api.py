@@ -6183,7 +6183,7 @@ _NAMED = (_UNPROCESSABLE, (True, True, True, True, True))
 
 
 @pytest.mark.parametrize(
-    ("name", "content", "fmt", "edits", "field"),
+    "case",
     [
         ("beyond_double.yaml", b"v: 0.5\n", "yaml", {"v": 10**309}, "v"),
         ("beyond_double.json", b'{"v": 0.5}\n', "json", {"v": 10**309}, "v"),
@@ -6195,11 +6195,12 @@ _NAMED = (_UNPROCESSABLE, (True, True, True, True, True))
     ids=["yaml", "json", "yaml-list", "toml", "yaml-negative", "json-list"],
 )
 def test_an_integer_beyond_double_into_a_double_field_is_refused_by_name(
-    api, sources_root, name, content, fmt, edits, field
+    api, sources_root, case
 ):
     # #530：現值是小數的欄位，整數要先轉成 float 才寫得出小數點（keep_double）；超出 double
     # 能表示的範圍（約 ±1.8e308）轉不了。main 上 OverflowError → 裸 500（yaml、json、yaml 清單
     # 量過，其餘讀碼推論）。修好後在寫出之前就擋，撞不到 #532 的換行。
+    name, content, fmt, edits, field = case
     _clear_drafts(api)
     entry = _onboard_as(api, sources_root, name, content, fmt)
     try:
@@ -6233,7 +6234,7 @@ def test_an_integer_beyond_double_into_a_field_specified_as_double_is_refused_by
 
 
 @pytest.mark.parametrize(
-    ("name", "content", "specify", "field"),
+    "case",
     [
         ("double_in_range.yaml", b"v: 0.5\n", False, "v"),
         ("double_in_range_specified.yaml", b"count: 3\n", True, "count"),
@@ -6241,9 +6242,10 @@ def test_an_integer_beyond_double_into_a_field_specified_as_double_is_refused_by
     ids=["double-field", "specified-double"],
 )
 def test_an_integer_in_double_range_is_still_written_as_a_double(
-    api, sources_root, name, content, specify, field
+    api, sources_root, case
 ):
     # 護欄（#530）：範圍內的整數照舊轉成小數。Python 裡 2 == 2.0，要比型別。
+    name, content, specify, field = case
     _clear_drafts(api)
     entry = _onboard_as(api, sources_root, name, content, "yaml")
     try:
