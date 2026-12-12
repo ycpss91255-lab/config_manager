@@ -83,6 +83,20 @@ def git_hooks(repo, hooks):
         else:
             subprocess.run([*config, "--unset", "core.hooksPath"], check=False)
         shutil.rmtree(directory, ignore_errors=True)
+        _restored_hooks(config, previous, directory)
+
+
+def _restored_hooks(config, previous, directory):
+    """核對 hook 真的拿掉了：`core.hooksPath` 回到原本的值（原本沒設就是沒有）、hook 目錄已刪。
+    沒還原就讓這一則失敗——不默默過，否則後面用同一份設定庫的規格會跑到這些 hook、連帶紅。"""
+    now = subprocess.run(
+        [*config, "--get", "core.hooksPath"], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    if (now, directory.exists()) != (previous, False):
+        raise AssertionError(
+            f"hook 沒有還原：core.hooksPath 是 {now!r}（原本 {previous!r}），"
+            f"hook 目錄 {directory} {'還在' if directory.exists() else '已刪'}"
+        )
 
 
 @contextlib.contextmanager
