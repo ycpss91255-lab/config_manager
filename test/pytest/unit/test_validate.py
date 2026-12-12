@@ -894,10 +894,10 @@ def test_refs_that_point_somewhere_inside_the_schema_are_accepted(case):
 
 # ── schema 檢查：在同一個值上繞成迴圈的參照就擋（#528）──────────────────────────────
 # 迴圈上每一步都停在同一個實例位置（`$ref`、`$dynamicRef`、`allOf`／`anyOf`／`oneOf`／`not`、
-# `if`／`then`／`else`、`dependentSchemas`），驗證時會一直繞回來、停不下來，是壞的 schema（不變式 2）。
-# 不看迴圈上的 schema 有沒有別的內容；`$defs` 裡沒被用到的也擋。至少一步往下一層（`properties`、
-# `items` 等）的是合法的遞迴，照收。下一步比「打斷這個迴圈」，不只比「下一步：」：I/O 層包裝時
-# 固定接一句「下一步：」。
+# `if`／`then`／`else`、`dependentSchemas`），驗證時會一直繞回來、停不下來，
+# 是壞的 schema（不變式 2）。不看迴圈上的 schema 有沒有別的內容；`$defs` 裡沒被用到的也擋。
+# 至少一步往下一層（`properties`、`items` 等）的是合法的遞迴，照收。下一步比「打斷這個迴圈」，
+# 不只比「下一步：」：I/O 層包裝時固定接一句「下一步：」。
 
 
 def _loop(count, **defs):
