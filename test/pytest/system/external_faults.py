@@ -5,9 +5,10 @@
 
 - 目標所在的目錄設成不可寫：寫出要先在那個目錄開暫存檔（`io/atomic`），開不了就寫不進去。只讓第 k 份
   寫不進去時，那一份的目標放在自己的子目錄。
-- 設定庫的 git hook（設定庫本機設 `core.hooksPath`，只在那一次請求前後）：控制「第 1 份寫出成功、之後
-  才失敗」的時機，讓 reset 或 commit 失敗。**依賴後端提交時執行 git hooks**：後端改用不跑 hooks 的
-  git 函式庫時，用這些的規格對它會紅（`doc/TEST-PLAN.md` T9）。
+- 設定庫的 git hook（設定庫本機設 `core.hooksPath`，只在那一次請求前後）：控制「第 1 份
+  寫出成功、之後才失敗」的時機，讓 reset 或 commit 失敗。
+  **依賴後端提交時執行 git hooks**：後端改用不跑 hooks 的 git 函式庫時，
+  用這些的規格對它會紅（`doc/TEST-PLAN.md` T9）。
 
 以 root 執行時目錄權限擋不住，用目錄權限的規格呼叫 `skip_as_root` 略過。
 """
@@ -63,8 +64,9 @@ def read_only(directory):
 
 @contextlib.contextmanager
 def git_hooks(repo, hooks):
-    """這一段裡設定庫的 git 跑 `hooks`（hook 名 → sh 內文）。離開時一定把 `core.hooksPath` 改回原本的
-    值（原本沒設就拿掉）、刪掉 hook 檔：設定庫可能是共用的，留著會讓後面的規格也跑到這些 hook。"""
+    """這一段裡設定庫的 git 跑 `hooks`（hook 名 → sh 內文）。離開時一定把 `core.hooksPath`
+    改回原本的值（原本沒設就拿掉）、刪掉 hook 檔：設定庫可能是共用的，
+    留著會讓後面的規格也跑到這些 hook。"""
     directory = pathlib.Path(tempfile.mkdtemp(prefix="cm-hooks-"))
     for name, body in hooks.items():
         script = directory / name

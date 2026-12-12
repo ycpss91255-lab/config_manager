@@ -2123,9 +2123,11 @@ def test_promote_kth_write_failure_restores_targets_and_withdraws_records(
     before = _head(repo)
     failing_call = 2  # 第 k 份（k=2）：第 1 份已寫出、已記錄，回滾才有東西可還原
 
-    with faults.read_only(faults.real_dir(second["target"])):
-        with pytest.raises(urllib.error.HTTPError) as exc:
-            _post(api, "/api/promote", {})
+    with (
+        faults.read_only(faults.real_dir(second["target"])),
+        pytest.raises(urllib.error.HTTPError) as exc,
+    ):
+        _post(api, "/api/promote", {})
 
     assert exc.value.code == _SERVER_ERROR
     # 產品對「第 2 份的目錄寫不進去」的說法，指名那個目錄（#535：換掉比對注入自帶的字）
@@ -2189,9 +2191,11 @@ def test_promote_rollback_restores_mode_and_owner_and_leaves_no_temporary_file(
     _post(api, "/api/drafts", {"uid": second["uid"], "edits": {"speed": 2}})
     before_repo = _repo_state(repo)
 
-    with faults.read_only(faults.real_dir(second["target"])):
-        with pytest.raises(urllib.error.HTTPError) as exc:
-            _post(api, "/api/promote", {})
+    with (
+        faults.read_only(faults.real_dir(second["target"])),
+        pytest.raises(urllib.error.HTTPError) as exc,
+    ):
+        _post(api, "/api/promote", {})
 
     assert exc.value.code == _SERVER_ERROR
     after_stat = os.stat(first["target"])
@@ -2220,9 +2224,11 @@ def test_promote_rollback_does_not_touch_the_config_whose_write_failed(
     _post(api, "/api/drafts", {"uid": first["uid"], "edits": {"max_vel": 1.2}})
     _post(api, "/api/drafts", {"uid": second["uid"], "edits": {"speed": 2}})
 
-    with faults.read_only(faults.real_dir(second["target"])):
-        with pytest.raises(urllib.error.HTTPError) as exc:
-            _post(api, "/api/promote", {})
+    with (
+        faults.read_only(faults.real_dir(second["target"])),
+        pytest.raises(urllib.error.HTTPError) as exc,
+    ):
+        _post(api, "/api/promote", {})
 
     assert exc.value.code == _SERVER_ERROR
     after = os.stat(second["target"])
@@ -2249,9 +2255,11 @@ def test_a_rollback_that_cannot_restore_a_target_names_it_and_leaves_it_as_new_c
     _post(api, "/api/drafts", {"uid": second["uid"], "edits": {"speed": 2}})
     before = _head(repo)
 
-    with faults.read_only_at_second_commit(repo, pathlib.Path(sources_root) / shared):
-        with pytest.raises(urllib.error.HTTPError) as exc:
-            _post(api, "/api/promote", {})
+    with (
+        faults.read_only_at_second_commit(repo, pathlib.Path(sources_root) / shared),
+        pytest.raises(urllib.error.HTTPError) as exc,
+    ):
+        _post(api, "/api/promote", {})
 
     assert exc.value.code == _SERVER_ERROR
     # 回滾錯誤的 detail 是物件（#345）：可讀的那一整段在 message（規格變更，不是放寬）。
@@ -2673,8 +2681,9 @@ def _promote_left_behind(api, sources_root, repo, monkeypatch, name):
 
 
 def _promote_left_behind_from_outside(api, sources_root, repo, name):
-    """同 `_promote_left_behind`，失敗從服務行程外面造（#535）：兩份放同一個子目錄，第 2 筆 commit 時
-    設成不可寫——第 2 份寫不進去、還原第 1 份時也寫不回去。依賴後端執行 git hooks。"""
+    """同 `_promote_left_behind`，失敗從服務行程外面造（#535）：兩份放同一個子目錄，
+    第 2 筆 commit 時設成不可寫——第 2 份寫不進去、還原第 1 份時也寫不回去。
+    依賴後端執行 git hooks。"""
     faults.skip_as_root()
     _clear_drafts(api)
     shared = faults.own_dir(sources_root, name)
@@ -2683,9 +2692,11 @@ def _promote_left_behind_from_outside(api, sources_root, repo, name):
     _post(api, "/api/drafts", {"uid": first["uid"], "edits": {"max_vel": 1.2}})
     _post(api, "/api/drafts", {"uid": second["uid"], "edits": {"speed": 2}})
     before = _head(repo)
-    with faults.read_only_at_second_commit(repo, pathlib.Path(sources_root) / shared):
-        with pytest.raises(urllib.error.HTTPError) as exc:
-            _post(api, "/api/promote", {})
+    with (
+        faults.read_only_at_second_commit(repo, pathlib.Path(sources_root) / shared),
+        pytest.raises(urllib.error.HTTPError) as exc,
+    ):
+        _post(api, "/api/promote", {})
     return first, second, before, (exc.value.code, _message_of(_detail(exc.value)))
 
 
@@ -2800,9 +2811,11 @@ def test_a_left_behind_adopt_names_adopting_and_says_the_drafts_did_not_change(
     name = f"{faults.own_dir(sources_root, 'f37_adopt')}/f37_adopt.yaml"
     entry = _drifted(api, sources_root, name)
     with _restoring_shared_repo(repo):
-        with faults.write_and_reset_refused(repo, entry["target"]):
-            with pytest.raises(urllib.error.HTTPError) as exc:
-                _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt"})
+        with (
+            faults.write_and_reset_refused(repo, entry["target"]),
+            pytest.raises(urllib.error.HTTPError) as exc,
+        ):
+            _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt"})
         message = _message_of(_detail(exc.value))
 
         assert (
@@ -2827,9 +2840,11 @@ def test_a_left_behind_revert_names_reverting_and_says_there_were_no_drafts(
     _promote_value(api, entry["uid"], "count", 3)
     first_cfg = _history(api, entry["uid"])[-1]["sha"]
     with _restoring_shared_repo(repo):
-        with faults.write_and_reset_refused(repo, entry["target"]):
-            with pytest.raises(urllib.error.HTTPError) as exc:
-                _post(api, f"/api/configs/{entry['uid']}/revert", {"version": first_cfg})
+        with (
+            faults.write_and_reset_refused(repo, entry["target"]),
+            pytest.raises(urllib.error.HTTPError) as exc,
+        ):
+            _post(api, f"/api/configs/{entry['uid']}/revert", {"version": first_cfg})
         message = _message_of(_detail(exc.value))
 
         assert (
@@ -2967,8 +2982,9 @@ def _marked(api, fresh_sources, fresh_repo, name):
 
 
 def _marked_by_patch(api, fresh_sources, fresh_repo, monkeypatch, name):
-    """同 `_marked`，失敗照 U24 第 2 輪的實際情況在測試行程裡注入：第 2 份寫出時設擁有者被拒、回滾還原
-    第 1 份時也被拒。外部造不出（要目標屬於別的帳號），用它的規格等 #534（#535 的逐則表）。"""
+    """同 `_marked`，失敗照 U24 第 2 輪的實際情況在測試行程裡注入：第 2 份寫出時設擁有者被拒、
+    回滾還原第 1 份時也被拒。外部造不出（要目標屬於別的帳號），
+    用它的規格等 #534（#535 的逐則表）。"""
     first, second = _two_drafts(api, fresh_sources, name)
     with _unchanged_repo(fresh_repo), monkeypatch.context() as patch:
         _realistic_chown_refusals(patch)
@@ -3358,9 +3374,11 @@ def test_a_left_behind_adopt_or_revert_adds_a_repo_event_with_its_own_operation(
             (reverted, f"/api/configs/{reverted['uid']}/revert", {"version": first_cfg}),
         ):
             # 每次請求各自造：上一次留下的 index.lock 要先拿掉，這一次的 stage 才跑得動（#535）
-            with faults.write_and_reset_refused(fresh_repo, entry["target"]):
-                with pytest.raises(urllib.error.HTTPError):
-                    _post(own_api, path, body)
+            with (
+                faults.write_and_reset_refused(fresh_repo, entry["target"]),
+                pytest.raises(urllib.error.HTTPError),
+            ):
+                _post(own_api, path, body)
     # 讀標示放在殘留核對之後、區塊外：區塊內只有預期會失敗而被接住的請求，殘留核對（多出 2 筆
     # 紀錄、工作樹與索引沒有未提交的變更）一定先執行；讀標示失敗不會讓它被跳過（11/10 紅燈那一輪
     # 就是這樣跳過的）。
@@ -3381,9 +3399,12 @@ def test_other_server_errors_keep_a_plain_string_detail(
     entry = _onboard(own_api, fresh_sources, "f36_plain.yaml", b"count: 1\n")
     _post(own_api, "/api/drafts", {"uid": entry["uid"], "edits": {"count": 2}})
     faults.skip_as_root()
-    with _unchanged_repo(fresh_repo), faults.read_only(faults.real_dir(entry["target"])):
-        with pytest.raises(urllib.error.HTTPError) as exc:
-            _post(own_api, "/api/promote", {})
+    with (
+        _unchanged_repo(fresh_repo),
+        faults.read_only(faults.real_dir(entry["target"])),
+        pytest.raises(urllib.error.HTTPError) as exc,
+    ):
+        _post(own_api, "/api/promote", {})
 
     assert (exc.value.code, isinstance(_detail(exc.value), str)) == (_SERVER_ERROR, True)
 
@@ -3536,7 +3557,8 @@ def test_a_rewrite_whose_record_fails_keeps_the_mark_and_leaves_no_record(
     with _unchanged_repo(fresh_repo), faults.commit_refused(fresh_repo) as refused:
         code, body = _refused_with(lambda: _rewrite(own_api, first["uid"]))
     after = (_row(own_api, first["uid"])["left_behind"], len(_history(own_api, first["uid"])))
-    # 寫出之後、記錄時真的失敗：git 試著提交這一份的紀錄一次、被 commit-msg 拒絕（#535：換掉呼叫紀錄）
+    # 寫出之後、記錄時真的失敗：git 試著提交這一份的紀錄一次、被 commit-msg 拒絕
+    # （#535：換掉呼叫紀錄）
     recorded = [subject.startswith(f"cfg({first['uid']}):") for subject in refused]
 
     assert (code, after == before, "left_behind_cleared" in body, recorded) == (
@@ -3550,7 +3572,8 @@ def test_a_rewrite_whose_record_and_putting_the_bytes_back_both_fail_keeps_the_m
     first, _ = _marked_in_sync(own_api, fresh_sources, fresh_repo, "f36_rewrite_back")
     before = _row(own_api, first["uid"])["left_behind"]
 
-    # commit-msg 先把目標所在的目錄設成不可寫、再拒絕這筆紀錄：記錄失敗，接著放回位元組也失敗（#535）
+    # commit-msg 先把目標所在的目錄設成不可寫、再拒絕這筆紀錄：記錄失敗，
+    # 接著放回位元組也失敗（#535）
     failing = faults.commit_refused(fresh_repo, fresh_sources)
     with _unchanged_repo(fresh_repo), failing as refused:
         code, body = _refused_with(lambda: _rewrite(own_api, first["uid"]))
