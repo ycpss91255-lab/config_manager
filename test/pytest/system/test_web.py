@@ -183,15 +183,22 @@ def runtime(tmp_path):
 
 
 @pytest.fixture
-def api(repo, site, runtime, started_backend):
+def api(repo, site, runtime, request):
     """真的 FastAPI 服務，只放行頁面所在的那個來源。
 
     設了起服務的指令時照指令另起（#537）：帶進設定庫、
     頁面所在的來源與執行期目錄（規格直接讀寫那個目錄裡的
     `start-id`、`host-candidate.json`）。收 `monkeypatch`
-    的規格由 `started_backend` 以第 2 類略過。沒設時就地起。
+    的規格由 conftest 的 `started_backend` 以第 2 類略過。
+    沒設時就地起。
+
+    只在設了指令時才向 conftest 要 `started_backend`：
+    `test/bats/integration/` 的探針以 `-p test_web` 把這個檔
+    當外掛載入，載不到 system 的 conftest。判斷與略過訊息
+    仍在 conftest，這裡只看指令有沒有設。
     """
-    if started_backend is not None:
+    if os.environ.get("CM_SYSTEM_START_COMMAND"):
+        started_backend = request.getfixturevalue("started_backend")
         with started_backend(repo, origins=(site,), runtime_dir=runtime) as base:
             yield base
         return
