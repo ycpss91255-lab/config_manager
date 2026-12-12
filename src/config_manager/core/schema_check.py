@@ -15,9 +15,11 @@ JSON Schema 描述的是**解析後的資料結構**，所以同一份 schema �
 from __future__ import annotations
 
 import difflib
+import math
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any, cast
 from urllib.parse import urldefrag, urljoin
 
@@ -37,8 +39,46 @@ def _is_integer(_checker: object, value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _exact(number: int | float) -> Fraction | None:
+    """數的十進位精確值，無限大與 NaN 回 None。
+
+    整數照原值；浮點數照讀進來的數的最短十進位寫法：
+    `0.07` 就是 7/100，不是它的二進位近似。
+    用 `float.__repr__` 不用 `repr`：toml、yaml 讀進來的數是 float 的子類別
+    （tomlkit `Float`、ruamel `ScalarFloat`），不讓子類別自己的寫法混進來。
+    精度照解析後的數，不照原文（#527）。
+    """
+    if isinstance(number, int):
+        return Fraction(number)
+    if not math.isfinite(number):
+        return None
+    return Fraction(float.__repr__(number))
+
+
+def _multiple_of(
+    validator: Any, step: int | float, instance: object, _schema: object
+) -> Iterator[ValidationError]:
+    """`multipleOf` 照十進位精確判斷（#527）。
+
+    jsonschema 內建的判法對小數倍數用浮點除法：
+    - `0.07 / 0.01` 是 `7.000000000000001`，真的是倍數的值被擋；
+    - 商在 2^52 以上時浮點商一定是整數，照十進位不是倍數的反而放行；
+    - 超過浮點上限的整數丟 `OverflowError`。
+    這裡兩邊都換成十進位精確的分數再求餘數，大整數不經浮點。
+    不用 `Decimal`：預設精度下商超過 28 位會丟例外。
+    無限大與 NaN 判不了，落向安全、判成不是倍數（不變式 4）。
+    訊息和 jsonschema 的逐字相同。
+    """
+    if not validator.is_type(instance, "number"):  # 布林不算數字（jsonschema 的 is_number）
+        return
+    value, unit = _exact(cast(int | float, instance)), _exact(step)
+    if value is None or unit is None or value % unit != 0:
+        yield ValidationError(f"{instance!r} is not a multiple of {step}")
+
+
 _Validator = validators.extend(  # type: ignore[no-untyped-call]  # stub 沒標這個函式
     Draft202012Validator,
+    validators={"multipleOf": _multiple_of},
     type_checker=Draft202012Validator.TYPE_CHECKER.redefine("integer", _is_integer),
 )
 

@@ -3989,6 +3989,34 @@ def test_a_number_with_a_range_gets_min_max_and_flags_a_value_outside_it(open_pa
     assert page.get_attribute(_row("max_vel"), "data-valid") == "true"
 
 
+# #527：頁面對 multipleOf 照十進位精確判，和後端一致（不留 1e-9 的容許誤差）。
+# 值照 `Number()` 讀進來的數判、不照輸入框原文：`0.07000000000000001` 讀進來就是 0.07，
+# 後端也照 0.07 收下。
+_DECIMAL_MULTIPLE_SAVE = f"[data-testid='panel-{_PARAM_UID}'] [data-testid='panel-save']"
+
+
+@pytest.mark.parametrize(
+    ("typed", "multiple"),
+    [
+        ("1234567.89", True),  # main 上比值和最近整數差約 1.5e-8，被標
+        ("1234567890.12", True),  # 差約 1.5e-5：擋「只把容許誤差放大」
+        ("0.070000000001", False),  # 差約 1e-10，main 上不標：擋「以容許誤差判」
+        ("0.07", True),  # 護欄
+        ("0.07000000000000001", True),  # 護欄：擋「照輸入框原文判」
+    ],
+)
+def test_a_decimal_multiple_is_judged_exactly_on_the_page(open_page, repo, typed, multiple):
+    _listing_with_schema(repo, "v: 0.5\n", {"v": {"type": "number", "multipleOf": 0.01}})
+    page = _open_panel(open_page())
+
+    page.fill(_param_value("v"), typed)
+
+    flagged = "0.01 的倍數" in _validation(page, "v")
+    valid = page.get_attribute(_row("v"), "data-valid")
+    disabled = page.is_disabled(_DECIMAL_MULTIPLE_SAVE)
+    assert (flagged, valid, disabled) == (not multiple, str(multiple).lower(), not multiple)
+
+
 def test_an_integer_typed_into_a_double_field_stays_a_double(open_page, repo):
     # AC2：把 double 參數改成整數樣子的值，在輸入當下就被擋回 double——離開欄位即補上小數點，
     # 寫出去的是 `2.0` 不是 `2`（ROS 的 1 vs 1.0）。

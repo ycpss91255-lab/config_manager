@@ -2808,9 +2808,29 @@ function currentValue(control, row) {
   return control.value;
 }
 
+// 數的十進位精確值（#527）：拆成 [整數尾數（BigInt）, 10 的指數]。Number 照 String() 的最短往返寫法（和
+// 後端 Python 的 repr 一樣取最短、最接近的那個），所以照讀進來的數判、不照輸入框原文；BigInt 照原值。
+// 無限大、NaN 拆不出來，回 null。
+function decimalParts(value) {
+  const found = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/.exec(String(value));
+  if (!found) return null;
+  const [, sign, integer, fraction = "", exponent = "0"] = found;
+  return [BigInt(`${sign}${integer}${fraction}`), Number(exponent) - fraction.length];
+}
+
+// 倍數照十進位精確判斷（#527），和後端 core/schema_check 的 _multiple_of 一致：兩邊對齊到較小的指數，
+// 以 BigInt 求餘數。不用浮點除法或容許誤差：0.07 ÷ 0.01 在浮點數上不是整數，而容許誤差同時有比後端嚴
+// （1234567.89 配 0.01）和比後端鬆（0.070000000001 配 0.01）的值。判不了的落向安全，當成不是倍數。
+function notMultiple(value, step) {
+  const [a, b] = [decimalParts(value), decimalParts(step)];
+  if (!a || !b) return true;
+  const low = Math.min(a[1], b[1]);
+  const scaled = ([digits, exponent]) => digits * 10n ** BigInt(exponent - low);
+  return scaled(a) % scaled(b) !== 0n;
+}
+
 // 值相對 schema 的範圍／倍數（#40）。回原因與修法；合格回空字串。值或界限可能是 BigInt（#476）：BigInt 和
-// Number 比大小是精確的。倍數：值與倍數都是整數時以 BigInt 求餘數，和後端 jsonschema 對整數倍數的算法
-// （instance % multipleOf）一樣精確；有一邊是小數才以容許誤差比（0.3 ÷ 0.1 在浮點數上不是整數）。
+// Number 比大小是精確的。倍數照十進位精確判斷（notMultiple，#527）。
 function rangeProblem(number, hint) {
   if (!hint) return "";
   if (hint.minimum !== undefined && number < hint.minimum) return `超出範圍：不可小於 ${hint.minimum}`;
@@ -2821,12 +2841,8 @@ function rangeProblem(number, hint) {
   if (hint.exclusiveMaximum !== undefined && number >= hint.exclusiveMaximum) {
     return `超出範圍：必須小於 ${hint.exclusiveMaximum}`;
   }
-  if (hint.multipleOf !== undefined) {
-    const ratio = Number(number) / Number(hint.multipleOf);
-    const off = whole(number) && whole(hint.multipleOf)
-      ? BigInt(number) % BigInt(hint.multipleOf) !== 0n
-      : Math.abs(ratio - Math.round(ratio)) > 1e-9;
-    if (off) return `必須是 ${hint.multipleOf} 的倍數`;
+  if (hint.multipleOf !== undefined && notMultiple(number, hint.multipleOf)) {
+    return `必須是 ${hint.multipleOf} 的倍數`;
   }
   return "";
 }
