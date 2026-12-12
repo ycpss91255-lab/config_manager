@@ -6688,6 +6688,215 @@ def test_an_unretrievable_external_ref_is_refused_by_the_external_check(
     assert _refused_naming(saved, schema_file, ref) == (_SERVER_ERROR, True)
 
 
+# ── T9：schema 的參照在同一個值上繞成迴圈時，schema 檢查就擋、具名說出迴圈（#528）──────
+# 修之前 schema 檢查放行，驗證時一路遞迴到 RecursionError：存草稿、進版是本文只有
+# `Internal Server Error` 的 500，有草稿的 `GET` 與指定型別說成「來源複本讀不到」（量過）。
+# 回應一律經 `_answer` 取狀態碼與本文、不先解析：純文字本文照原文回，修之前紅在斷言。
+# 「打斷這個迴圈」要比：讀不出來的 schema 包裝時固定接一句「下一步：」，只比它擋不下錯修法。
+
+_DEFS_A, _DEFS_B = "#/$defs/a", "#/$defs/b"
+_SOURCE_UNREADABLE = "來源複本讀不到或解析不了"
+
+
+def _ref_loop(**defs):
+    """`count` 指向 `#/$defs/a`，`$defs` 放 `defs`；`name` 照骨架。"""
+    return _count_is({"$ref": _DEFS_A}, {"$defs": defs})
+
+
+# 「現象」那一份：a→b→a。
+_MUTUAL_LOOP = _ref_loop(a={"$ref": _DEFS_B}, b={"$ref": _DEFS_A})
+
+
+def _names_loop(text, refs=(_DEFS_A, _DEFS_B)):
+    """訊息指出那個迴圈：迴圈上每個參照的值、下一步（打斷這個迴圈）。"""
+    wanted = (*refs, "打斷這個迴圈", "下一步：")
+    return isinstance(text, str) and all(part in text for part in wanted)
+
+
+def _refused_loop(outcome, schema_file, refs=(_DEFS_A, _DEFS_B)):
+    """(狀態碼, 是不是結構化的 `{message, file}`、file 是那份 schema、message 指出那個迴圈)。"""
+    status, detail = outcome
+    named = (
+        isinstance(detail, dict)
+        and detail.get("file") == str(schema_file)
+        and _names_loop(detail.get("message"), refs)
+    )
+    return status, named
+
+
+def test_a_ref_loop_is_named_in_the_schema_error_and_the_values_still_show(
+    api, sources_root, repo
+):
+    # 修之前（量過）：`schema_error` 是 null，值照回。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, "ref_loop_get.yaml", _COUNT_AND_NAME)
+    with _swapped_schema(api, repo, entry, _MUTUAL_LOOP):
+        detail = _get(api, f"/api/configs/{entry['uid']}")
+
+    assert (_names_loop(detail["schema_error"]), detail["values"]) == (
+        True, {"count": 3, "name": "a"}
+    )
+
+
+def test_saving_under_a_ref_loop_is_refused_naming_the_loop(api, sources_root, repo):
+    # 修之前（量過）：本文只有 Internal Server Error 的 500。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, "ref_loop_save.yaml", _COUNT_AND_NAME)
+    uid = entry["uid"]
+    with _swapped_schema(api, repo, entry, _MUTUAL_LOOP) as schema_file:
+        saved = _save_count(api, uid, 5)
+        drafted = uid in _draft_uids(api)
+
+    assert (_refused_loop(saved, schema_file), drafted) == ((_SERVER_ERROR, True), False)
+
+
+def test_promoting_under_a_ref_loop_names_it_and_keeps_the_draft(api, sources_root, repo):
+    # 草稿是在骨架 schema 時存的，之後 schema 才換成迴圈。修之前（量過）：本文只有
+    # Internal Server Error 的 500。草稿還在、目標不變。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, "ref_loop_promote.yaml", _COUNT_AND_NAME)
+    uid = entry["uid"]
+    _post(api, "/api/drafts", {"uid": uid, "edits": {"count": 4}})
+    with _swapped_schema(api, repo, entry, _MUTUAL_LOOP) as schema_file:
+        promoted = _answer(lambda: _post(api, "/api/promote", {}))
+        kept = uid in _draft_uids(api)
+        target = pathlib.Path(entry["target"]).read_bytes()
+
+    assert (_refused_loop(promoted, schema_file), kept, target) == (
+        (_SERVER_ERROR, True), True, _COUNT_AND_NAME
+    )
+
+
+def test_specifying_a_type_under_a_ref_loop_names_the_loop_not_the_source(
+    api, sources_root, repo
+):
+    # 修之前（量過）：500，字串 detail 說成「來源複本讀不到或解析不了」。設定庫的 schema 檔不動。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, "ref_loop_type.yaml", _COUNT_AND_NAME)
+    with _swapped_schema(api, repo, entry, _MUTUAL_LOOP) as schema_file:
+        before = schema_file.read_bytes()
+        specified = _answer(lambda: _specify(api, entry["uid"], "name", "string"))
+        after = schema_file.read_bytes()
+
+    blames_source = _SOURCE_UNREADABLE in json.dumps(specified[1], ensure_ascii=False)
+    assert (_refused_loop(specified, schema_file), blames_source, after) == (
+        (_SERVER_ERROR, True), False, before
+    )
+
+
+def test_with_a_draft_a_ref_loop_is_not_a_bare_500_nor_blamed_on_the_source(
+    api, sources_root, repo
+):
+    # 只斷言不是本文只有 Internal Server Error 的 500、不說成來源複本；狀態碼與其餘內容不在這張
+    # （#528「限定」）。修之前（量過）：500，說成「來源複本讀不到或解析不了」。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, "ref_loop_draft.yaml", _COUNT_AND_NAME)
+    uid = entry["uid"]
+    _post(api, "/api/drafts", {"uid": uid, "edits": {"count": 4}})
+    with _swapped_schema(api, repo, entry, _MUTUAL_LOOP):
+        _status, detail = _answer(lambda: _get(api, f"/api/configs/{uid}"))
+
+    blames_source = _SOURCE_UNREADABLE in json.dumps(detail, ensure_ascii=False)
+    assert (detail != _BARE_500, blames_source) == (True, False)
+
+
+@pytest.mark.parametrize("action", ["adopt", "adopt_draft"])
+def test_adopting_under_a_ref_loop_names_the_loop(api, sources_root, repo, action):
+    # 目標在介面外改成 count: 5（偏離），再換 schema。來源複本、目標都不動，也不載入草稿。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, f"ref_loop_{action}.yaml", _COUNT_AND_NAME)
+    target = pathlib.Path(entry["target"])
+    target.write_bytes(b"count: 5\nname: a\n")
+    source = pathlib.Path(repo) / entry["source"]
+    before = source.read_bytes()
+    with _swapped_schema(api, repo, entry, _MUTUAL_LOOP) as schema_file:
+        path = f"/api/configs/{entry['uid']}/resolve"
+        adopted = _answer(lambda: _post(api, path, {"action": action}))
+        after = (source.read_bytes(), target.read_bytes(), entry["uid"] in _draft_uids(api))
+
+    assert (_refused_loop(adopted, schema_file), after) == (
+        (_SERVER_ERROR, True), (before, b"count: 5\nname: a\n", False)
+    )
+
+
+# 其他繞成迴圈的寫法：(換 schema 的方式, 迴圈上每個參照的值)。
+_OTHER_LOOPS = {
+    "self": (_ref_loop(a={"$ref": _DEFS_A}), (_DEFS_A,)),
+    "three": (
+        _ref_loop(a={"$ref": _DEFS_B}, b={"$ref": "#/$defs/c"}, c={"$ref": _DEFS_A}),
+        (_DEFS_A, _DEFS_B, "#/$defs/c"),
+    ),
+    # 迴圈上的 schema 另帶關鍵字也擋。
+    "with-type": (
+        _ref_loop(a={"$ref": _DEFS_B, "type": "integer"}, b={"$ref": _DEFS_A}),
+        (_DEFS_A, _DEFS_B),
+    ),
+    "all-of": (
+        _ref_loop(a={"allOf": [{"$ref": _DEFS_B}]}, b={"$ref": _DEFS_A}), (_DEFS_A, _DEFS_B)
+    ),
+    # 沒有被任何欄位用到、驗證時走不到的也擋（修之前存得成）。
+    "unused-defs": (
+        _count_is(
+            {"type": "integer"}, {"$defs": {"a": {"$ref": _DEFS_B}, "b": {"$ref": _DEFS_A}}}
+        ),
+        (_DEFS_A, _DEFS_B),
+    ),
+    # 經 `$dynamicRef` 繞回：只看 `$ref` 的偵測會漏。
+    "dynamic": (_ref_loop(a={"$dynamicAnchor": "a", "$dynamicRef": "#a"}), ("#a",)),
+}
+
+
+@pytest.mark.parametrize("case", list(_OTHER_LOOPS))
+def test_other_ref_loops_are_named_the_same_way(api, sources_root, repo, case):
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, f"ref_loop_{case}.yaml", _COUNT_AND_NAME)
+    change, refs = _OTHER_LOOPS[case]
+    with _swapped_schema(api, repo, entry, change) as schema_file:
+        error = _get(api, f"/api/configs/{entry['uid']}")["schema_error"]
+        saved = _save_count(api, entry["uid"], 5)
+
+    assert (_names_loop(error, refs), _refused_loop(saved, schema_file, refs)) == (
+        True, (_SERVER_ERROR, True)
+    )
+
+
+def _tree_is(schema):
+    """`tree` 是樹狀結構：每個節點的 `children` 是節點的清單，經 `items` 往下一層再繞回來。"""
+    node = {
+        "type": "object",
+        "properties": {"children": {"type": "array", "items": {"$ref": "#/$defs/node"}}},
+    }
+    return {
+        **schema,
+        "$defs": {"node": node},
+        "properties": {**schema["properties"], "tree": {"$ref": "#/$defs/node"}},
+    }
+
+
+def test_a_tree_shaped_recursive_schema_still_checks_values(api, sources_root, repo):
+    # 護欄：至少一步往下一層的遞迴是合法的，照舊可用。
+    _clear_drafts(api)
+    content = b"count: 3\nname: a\ntree:\n  children:\n  - children: []\n"
+    entry = _with_schema(api, sources_root, "ref_loop_tree.yaml", content)
+    uid = entry["uid"]
+    deeper = {"children": [{"children": [{"children": []}]}]}
+    with _swapped_schema(api, repo, entry, _tree_is):
+        error = _get(api, f"/api/configs/{uid}")["schema_error"]
+        saved = _answer(
+            lambda: _post(api, "/api/drafts", {"uid": uid, "edits": {"tree": deeper}})
+        )
+        _clear_drafts(api)
+        wrong = _answer(
+            lambda: _post(api, "/api/drafts", {"uid": uid, "edits": {"tree": {"children": 5}}})
+        )
+
+    problems = wrong[1].get("problems", []) if isinstance(wrong[1], dict) else []
+    paths = [problem.get("path") for problem in problems]
+    assert (error, saved[0], wrong[0], "tree.children" in paths) == (
+        None, _OK, _UNPROCESSABLE, True
+    )
+
+
 # ── T9：有草稿時 schema 讀不出來，單筆內容同沒有草稿時（#529）────────────────────────
 # 值與草稿照回、`schema_error` 說原因與下一步，不回 500。存草稿、進版照舊擋（護欄那一則）。
 

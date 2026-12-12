@@ -883,14 +883,90 @@ _RESOLVING_REFS = {
         {"$ref": "https://x/n.json#/$defs/m"},
         **{"$defs": {"n": {"$id": "https://x/n.json", "$defs": {"m": _N}}}},
     ),
-    # 只有 `$ref` 的互指迴圈指得到、不是指不到（迴圈歸 #528）：這裡不擋，也不追著繞。
-    "ref-only-loop": _fields(
-        {"type": "integer"},
-        **{"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}},
-    ),
+    # 只有 `$ref` 的互指迴圈（`ref-only-loop`）指得到，但會繞成迴圈：改由下面 #528 那一段驗它被擋。
 }
 
 
 @pytest.mark.parametrize("case", list(_RESOLVING_REFS))
 def test_refs_that_point_somewhere_inside_the_schema_are_accepted(case):
     assert ensure_valid_schema(_RESOLVING_REFS[case]) is None
+
+
+# ── schema 檢查：在同一個值上繞成迴圈的參照就擋（#528）──────────────────────────────
+# 迴圈上每一步都停在同一個實例位置（`$ref`、`$dynamicRef`、`allOf`／`anyOf`／`oneOf`／`not`、
+# `if`／`then`／`else`、`dependentSchemas`），驗證時會一直繞回來、停不下來，是壞的 schema（不變式 2）。
+# 不看迴圈上的 schema 有沒有別的內容；`$defs` 裡沒被用到的也擋。至少一步往下一層（`properties`、
+# `items` 等）的是合法的遞迴，照收。下一步比「打斷這個迴圈」，不只比「下一步：」：I/O 層包裝時
+# 固定接一句「下一步：」。
+
+
+def _loop(count, **defs):
+    """`count` 用 `count` 那份 schema，`$defs` 放 `defs`。"""
+    return _fields(count, **{"$defs": defs})
+
+
+_TO_A = {"$ref": "#/$defs/a"}
+_TO_B = {"$ref": "#/$defs/b"}
+_DEFS_A, _DEFS_B, _DEFS_C = "#/$defs/a", "#/$defs/b", "#/$defs/c"
+
+# 每格：(schema, 迴圈上每個參照的值)。
+_LOOPS = {
+    "mutual": (_loop(_TO_A, a=_TO_B, b=_TO_A), (_DEFS_A, _DEFS_B)),
+    "self": (_loop(_TO_A, a=_TO_A), (_DEFS_A,)),
+    "three": (
+        _loop(_TO_A, a=_TO_B, b={"$ref": _DEFS_C}, c=_TO_A), (_DEFS_A, _DEFS_B, _DEFS_C)
+    ),
+    # 迴圈上的 schema 另帶關鍵字也擋：判斷看會不會停在同一個值上，不看有沒有實際內容。
+    "with-type": (_loop(_TO_A, a={**_TO_B, "type": "integer"}, b=_TO_A), (_DEFS_A, _DEFS_B)),
+    "all-of": (_loop(_TO_A, a={"allOf": [_TO_B]}, b=_TO_A), (_DEFS_A, _DEFS_B)),
+    "any-of": (_loop(_TO_A, a={"anyOf": [_TO_A]}), (_DEFS_A,)),
+    "one-of": (_loop(_TO_A, a={"oneOf": [_TO_A]}), (_DEFS_A,)),
+    "not": (_loop(_TO_A, a={"not": _TO_A}), (_DEFS_A,)),
+    "if": (_loop(_TO_A, a={"if": _TO_A}), (_DEFS_A,)),
+    "then": (_loop(_TO_A, a={"if": True, "then": _TO_A}), (_DEFS_A,)),
+    "else": (_loop(_TO_A, a={"if": False, "else": _TO_A}), (_DEFS_A,)),
+    "dependent-schemas": (_loop(_TO_A, a={"dependentSchemas": {"x": _TO_A}}), (_DEFS_A,)),
+    "dynamic": (_loop(_TO_A, a={"$dynamicAnchor": "a", "$dynamicRef": "#a"}), ("#a",)),
+    # 沒有被任何欄位用到、驗證時走不到的也擋。
+    "unused-defs": (_loop({"type": "integer"}, a=_TO_B, b=_TO_A), (_DEFS_A, _DEFS_B)),
+    # #526 的 `ref-only-loop` 那一格（同一組字），#526 時照收，這張改成擋。
+    "ref-only-loop": (_loop({"type": "integer"}, a=_TO_B, b=_TO_A), (_DEFS_A, _DEFS_B)),
+}
+
+
+@pytest.mark.parametrize("case", list(_LOOPS))
+def test_a_ref_loop_that_stays_on_the_same_value_is_refused_naming_its_refs(case):
+    schema, refs = _LOOPS[case]
+
+    with pytest.raises(SchemaInvalid) as raised:
+        ensure_valid_schema(schema)
+
+    # I/O 層包裝時只帶 reason，所以迴圈上的參照與下一步（打斷迴圈）都要在 reason 裡。
+    reason, message = raised.value.reason, str(raised.value)
+    assert (
+        all(part in reason for part in (*refs, "打斷這個迴圈")), "下一步：" in message
+    ) == (True, True)
+
+
+# 至少一步往下一層的是合法的遞迴，照收。欄位底下的 `#` 遞迴、經 `properties` 互指的 `$defs`
+# 已在 #526 的 `_RESOLVING_REFS`（`hash-recursion`、`mutual-defs`），這裡不重複。
+_DESCENDING_LOOPS = {
+    "tree": _loop(
+        _TO_A,
+        a={"type": "object", "properties": {"children": {"type": "array", "items": _TO_A}}},
+    ),
+    "pattern-properties": _loop(_TO_A, a={"type": "object", "patternProperties": {"^x": _TO_A}}),
+    "additional-properties": _loop(_TO_A, a={"type": "object", "additionalProperties": _TO_A}),
+    "prefix-items": _loop(_TO_A, a={"type": "array", "prefixItems": [_TO_A]}),
+    "contains": _loop(_TO_A, a={"type": "array", "contains": _TO_A}),
+    # 迴圈上有一步停在同一個值（`allOf`）、另一步往下一層（`properties`）：照收。
+    "mixed": _loop(_TO_A, a={"allOf": [_TO_B]}, b={"properties": {"x": _TO_A}}),
+    # `const`／`default` 裡長得像參照、照字面會指回自己的資料：不是參照。
+    "const-data": _loop({"type": "integer"}, a={"const": {"$ref": "#/$defs/a/const"}}),
+    "default-data": _loop({"type": "integer"}, a={"default": {"$ref": "#/$defs/a/default"}}),
+}
+
+
+@pytest.mark.parametrize("case", list(_DESCENDING_LOOPS))
+def test_a_ref_loop_that_goes_one_level_down_is_accepted(case):
+    assert ensure_valid_schema(_DESCENDING_LOOPS[case]) is None
