@@ -6134,6 +6134,84 @@ def test_a_broken_schema_still_shows_the_values_and_says_what_is_wrong(api, sour
     assert entry["schema"] in detail["schema_error"] and "下一步" in detail["schema_error"]
 
 
+# ── T9：有草稿時 schema 讀不出來，單筆內容同沒有草稿時（#529）────────────────────────
+# 值與草稿照回、`schema_error` 說原因與下一步，不回 500。存草稿、進版照舊擋（護欄那一則）。
+
+
+def _symlink_outside(schema_file, elsewhere):
+    # 換成符號連結、指到 `.schemas/` 以外一份合法的 schema：`read_schema` 以 realpath 判斷，不讀。
+    outside = elsewhere / "outside_schema.json"
+    outside.write_text('{"type": "object"}', encoding="utf-8")
+    schema_file.unlink()
+    schema_file.symlink_to(outside)
+
+
+_BREAK_SCHEMA = {
+    "not_json": lambda path, _: path.write_text("{ not json", encoding="utf-8"),
+    "missing": lambda path, _: path.unlink(),
+    "not_a_schema": lambda path, _: path.write_text('{"type": 5}', encoding="utf-8"),
+    "top_level_true": lambda path, _: path.write_text("true", encoding="utf-8"),
+    "symlink_outside": _symlink_outside,
+}
+
+
+@pytest.mark.parametrize("how", list(_BREAK_SCHEMA))
+def test_a_broken_schema_with_a_draft_still_shows_the_values_and_the_draft(
+    api, sources_root, repo, tmp_path, how
+):
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, f"draft_schema_{how}.yaml")
+    try:
+        _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"count": 4}})
+        _BREAK_SCHEMA[how](pathlib.Path(repo) / entry["schema"], tmp_path)
+
+        detail = _detail_or_status(api, f"/api/configs/{entry['uid']}")
+
+        said = "" if isinstance(detail, int) else detail["schema_error"] or ""
+        explained = entry["schema"] in said and "下一步：" in said
+        assert (_picked(detail, "values", "draft_values"), explained) == (
+            ({"count": 3}, {"count": 4}), True,
+        )
+    finally:
+        _clear_drafts(api)
+
+
+def _refusal(api, path, payload):
+    """寫入被擋時的（狀態碼, `file`）；沒被擋回 "accepted"。"""
+    try:
+        _post(api, path, payload)
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read())["detail"]["file"]
+    return "accepted"
+
+
+def test_saving_and_promoting_with_a_broken_schema_stay_refused_and_keep_the_draft(
+    api, sources_root, repo
+):
+    # 護欄：單筆內容照回值，不是讓寫入把讀不出來的 schema 當成沒有——存草稿、進版照舊結構化 500、
+    # 指名 schema 檔；改壞之前存的草稿還在、目標不變。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, "draft_schema_writes.yaml")
+    schema_file = pathlib.Path(repo) / entry["schema"]
+    try:
+        _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"count": 4}})
+        before = pathlib.Path(entry["target"]).read_bytes()
+        schema_file.write_text("{ not json", encoding="utf-8")
+
+        refused = [
+            _refusal(api, "/api/drafts", {"uid": entry["uid"], "edits": {"count": 5}}),
+            _refusal(api, "/api/promote", {}),
+        ]
+
+        kept = [draft["uid"] for draft in _get(api, "/api/drafts")["drafts"]]
+        after = pathlib.Path(entry["target"]).read_bytes()
+        assert (refused, kept, after) == (
+            [(_SERVER_ERROR, str(schema_file))] * 2, [entry["uid"]], before,
+        )
+    finally:
+        _clear_drafts(api)
+
+
 # ── T9：人工指定型別（POST /api/configs/{uid}/types，#285、ADR-00000021）───────
 
 
@@ -6726,6 +6804,55 @@ def test_an_unusable_lintrc_blocks_saving_with_a_structured_error_naming_it(
         detail = json.loads(exc.value.read())["detail"]
         assert exc.value.code == _SERVER_ERROR
         assert detail["file"].endswith(".lintrc.toml") and "ignore" in detail["message"]
+    finally:
+        (pathlib.Path(repo) / ".lintrc.toml").unlink(missing_ok=True)
+
+
+def _lintrc_named(detail):
+    """單筆內容的頂層 `warnings` 有沒有一則指名 `.lintrc.toml`、帶下一步；回應是狀態碼時回 False。"""
+    if isinstance(detail, int):
+        return False
+    return any(
+        ".lintrc.toml" in problem["message"] and problem["suggestion"]
+        for problem in detail["warnings"]
+    )
+
+
+def test_an_unusable_lintrc_with_a_draft_still_shows_the_values_and_names_it(
+    api, sources_root, repo
+):
+    # 有草稿時（#529）：第 1 層的設定讀不出來，值與草稿照回、不回 500；這份草稿的檢查沒跑成，
+    # 頂層 `warnings` 指名那份檔、說下一步，不靜默略過。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "lintrc_draft.yaml", b"count: 3\n")
+    try:
+        _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"count": 4}})
+        _write_lintrc(repo, "[yaml")
+
+        detail = _detail_or_status(api, f"/api/configs/{entry['uid']}")
+
+        assert (_picked(detail, "values", "draft_values"), _lintrc_named(detail)) == (
+            ({"count": 3}, {"count": 4}), True,
+        )
+    finally:
+        (pathlib.Path(repo) / ".lintrc.toml").unlink(missing_ok=True)
+        _clear_drafts(api)
+
+
+def test_an_unusable_lintrc_without_a_draft_leaves_the_detail_as_it_was(
+    api, sources_root, repo
+):
+    # 對照（#529）：沒有草稿時單筆內容不跑檢查、不讀 `.lintrc.toml`——值照回，也不提它。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "lintrc_no_draft.yaml", b"count: 3\n")
+    try:
+        _write_lintrc(repo, "[yaml")
+
+        detail = _detail_or_status(api, f"/api/configs/{entry['uid']}")
+
+        assert (_picked(detail, "values", "draft_values"), _lintrc_named(detail)) == (
+            ({"count": 3}, None), False,
+        )
     finally:
         (pathlib.Path(repo) / ".lintrc.toml").unlink(missing_ok=True)
 
