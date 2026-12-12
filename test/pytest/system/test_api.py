@@ -6393,7 +6393,7 @@ def test_refs_that_resolve_inside_the_same_schema_still_work(api, sources_root, 
 
 _COUNT_PATH = "properties／count"
 _MISSING = "#/$defs/missing"
-_NAMED = b"count: 3\nname: a\n"
+_COUNT_AND_NAME = b"count: 3\nname: a\n"
 _BARE_500 = "Internal Server Error"
 
 
@@ -6420,7 +6420,7 @@ def test_a_ref_to_nowhere_is_named_at_the_schema_check_and_saving_is_refused(
 ):
     # 修之前（量過）：`schema_error` 是 null，存草稿回本文只有 Internal Server Error 的 500。
     _clear_drafts(api)
-    entry = _with_schema(api, sources_root, "ref_nowhere.yaml", _NAMED)
+    entry = _with_schema(api, sources_root, "ref_nowhere.yaml", _COUNT_AND_NAME)
     uid = entry["uid"]
     with _swapped_schema(api, repo, entry, _count_is({"$ref": _MISSING})) as schema_file:
         error = _get(api, f"/api/configs/{uid}")["schema_error"]
@@ -6435,7 +6435,7 @@ def test_a_ref_to_nowhere_is_named_at_the_schema_check_and_saving_is_refused(
 def test_specifying_a_type_names_a_ref_to_nowhere(api, sources_root, repo):
     # 修之前（量過）：本文只有 Internal Server Error 的 500。設定庫的 schema 檔不動。
     _clear_drafts(api)
-    entry = _with_schema(api, sources_root, "ref_nowhere_type.yaml", _NAMED)
+    entry = _with_schema(api, sources_root, "ref_nowhere_type.yaml", _COUNT_AND_NAME)
     with _swapped_schema(api, repo, entry, _count_is({"$ref": _MISSING})) as schema_file:
         before = schema_file.read_bytes()
         specified = _answer(lambda: _specify(api, entry["uid"], "name", "string"))
@@ -6449,7 +6449,7 @@ def test_specifying_a_type_names_a_ref_to_nowhere(api, sources_root, repo):
 def test_promoting_names_a_ref_to_nowhere_and_keeps_the_draft(api, sources_root, repo):
     # 草稿是在骨架 schema 時存的，之後 schema 才換成指不到的參照。草稿還在、目標不變。
     _clear_drafts(api)
-    entry = _with_schema(api, sources_root, "ref_nowhere_promote.yaml", _NAMED)
+    entry = _with_schema(api, sources_root, "ref_nowhere_promote.yaml", _COUNT_AND_NAME)
     uid = entry["uid"]
     _post(api, "/api/drafts", {"uid": uid, "edits": {"count": 4}})
     with _swapped_schema(api, repo, entry, _count_is({"$ref": _MISSING})) as schema_file:
@@ -6458,7 +6458,7 @@ def test_promoting_names_a_ref_to_nowhere_and_keeps_the_draft(api, sources_root,
         target = pathlib.Path(entry["target"]).read_bytes()
 
     assert (_refused_nowhere(promoted, schema_file, _MISSING), kept, target) == (
-        (_SERVER_ERROR, True), True, _NAMED
+        (_SERVER_ERROR, True), True, _COUNT_AND_NAME
     )
 
 
@@ -6467,7 +6467,7 @@ def test_with_a_draft_the_detail_is_not_a_bare_500_for_a_ref_to_nowhere(
 ):
     # 只斷言不是本文只有 Internal Server Error 的 500；狀態碼與本文內容不在這張（#526「限定」）。
     _clear_drafts(api)
-    entry = _with_schema(api, sources_root, "ref_nowhere_draft.yaml", _NAMED)
+    entry = _with_schema(api, sources_root, "ref_nowhere_draft.yaml", _COUNT_AND_NAME)
     uid = entry["uid"]
     _post(api, "/api/drafts", {"uid": uid, "edits": {"count": 4}})
     with _swapped_schema(api, repo, entry, _count_is({"$ref": _MISSING})):
@@ -6480,7 +6480,7 @@ def test_with_a_draft_the_detail_is_not_a_bare_500_for_a_ref_to_nowhere(
 def test_adopting_names_a_ref_to_nowhere(api, sources_root, repo, action):
     # 目標在介面外改成 count: 5（偏離），再換 schema。來源複本、目標都不動，也不載入草稿。
     _clear_drafts(api)
-    entry = _with_schema(api, sources_root, f"ref_nowhere_{action}.yaml", _NAMED)
+    entry = _with_schema(api, sources_root, f"ref_nowhere_{action}.yaml", _COUNT_AND_NAME)
     target = pathlib.Path(entry["target"])
     target.write_bytes(b"count: 5\nname: a\n")
     source = pathlib.Path(repo) / entry["source"]
@@ -6538,7 +6538,7 @@ _NOWHERE = {
 @pytest.mark.parametrize("case", list(_NOWHERE))
 def test_other_refs_to_nowhere_are_named_the_same_way(api, sources_root, repo, case):
     _clear_drafts(api)
-    entry = _with_schema(api, sources_root, f"ref_nowhere_{case}.yaml", _NAMED)
+    entry = _with_schema(api, sources_root, f"ref_nowhere_{case}.yaml", _COUNT_AND_NAME)
     change, ref, where = _NOWHERE[case]
     with _swapped_schema(api, repo, entry, change) as schema_file:
         error = _get(api, f"/api/configs/{entry['uid']}")["schema_error"]
