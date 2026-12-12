@@ -260,6 +260,11 @@ jobs:
     # 份數只寫在 matrix 這一處：傳給 test.sh 的 <i>/<n> 由 strategy.job-index／job-total
     # 算出來，不另外抄一個數字。寫錯也不會靜默——gate 會指出哪些規格沒有被任何一份跑到。
     # fail-fast: false：一份失敗不取消其餘的，失敗的規格一次看齊。
+    #
+    # specs 這一步跑兩段，前一段紅了後一段照跑（#531）：同一份規格先就地起服務跑（帶覆蓋率，
+    # 結果給 gate），再以起服務指令模式跑（每個後端照指令另起行程）並檢查略過清單（不帶覆蓋率、
+    # 不寫 ci-parts/）。後一段跟著同一個 <i>/<n> 分：集中在一份，那一份就多出整支 test_api.py。
+    # 放在 specs 裡而不是另開 job：紅燈要落在 merge-gate 認得的 job（RED_JOBS）。
     strategy:
       fail-fast: false
       matrix:
@@ -281,7 +286,11 @@ jobs:
           CM_TEST_IMAGE_CACHE: gha
           CM_TEST_IMAGE_TAG: ${{ env.CM_CI_KEY }}
       - name: specs
-        run: ./script/test.sh --part api "$(( JOB_INDEX + 1 ))/${JOB_TOTAL}"
+        run: |
+          status=0
+          ./script/test.sh --part api "$(( JOB_INDEX + 1 ))/${JOB_TOTAL}" || status=$?
+          ./script/test.sh --part api-external "$(( JOB_INDEX + 1 ))/${JOB_TOTAL}" || status=$?
+          exit "${status}"
         env:
           CM_TEST_IMAGE_PREBUILT: "1"
           CM_TEST_IMAGE_TAG: ${{ env.CM_CI_KEY }}

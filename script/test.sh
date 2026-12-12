@@ -23,7 +23,7 @@ readonly TEST_IMAGE_CACHE_SCOPE="config_manager-test-tools"
 usage() {
   cat <<'USAGE'
 用法：script/test.sh [--level <name>] [--lint [<tool>]] [--file <path>] [--filter <regex>]
-                     [--part fast | api <i>/<n> | web <i>/<n> | bats | gate]
+                     [--part fast | api <i>/<n> | api-external <i>/<n> | web <i>/<n> | bats | gate]
       script/test.sh --prepare
 
   （不帶參數）        lint ＋ 全部層級 ＋ 覆蓋率
@@ -38,6 +38,9 @@ usage() {
   --part <段>         把不帶參數的那一次執行拆成幾段分開跑，CI 用它平行：
                       fast         test_api.py 與 test_web.py 以外的全部 pytest 規格，帶覆蓋率
                       api <i>/<n>  test_api.py 依收集順序輪流分成 n 份，跑第 i 份，帶覆蓋率
+                      api-external <i>/<n>
+                                   同 api 的第 i 份，改以起服務指令模式跑（每個後端照指令
+                                   另起行程），再檢查略過清單；不帶覆蓋率、不寫 ci-parts/
                       web <i>/<n>  test_web.py 依收集順序輪流分成 n 份，跑第 i 份，帶覆蓋率
                       bats         全部層級的 bats 規格
                       gate         確認每一條 pytest 規格恰好被一段跑過，合併各段的覆蓋率，
@@ -480,6 +483,8 @@ note_levels_without_specs() {
 readonly PARTS_DIR="ci-parts"
 readonly API_SPEC="test/pytest/system/test_api.py"
 readonly WEB_SPEC="test/pytest/system/test_web.py"
+readonly EXTERNAL_STARTER="test/pytest/system/start_backend.py"
+readonly EXTERNAL_CHECK="test/pytest/system/check_external_mode.py"
 
 # 用法錯誤：說哪裡錯，連同用法一起送到 fd 2，以 2 結束。
 part_usage_error() {
@@ -574,6 +579,41 @@ run_part_share() {
   awk -v i="${index}" -v n="${total}" '(NR - 1) % n == i - 1' "${all}" >"${ids}"
   run_pytest_part "${group}-${index}-of-${total}" "${ids}"
   rm -f "${all}" "${ids}"
+}
+
+# test_api.py 的第 i 份（共 n 份，分法同 api），以起服務指令模式再跑一次（#531）：每一個後端
+# 都照 CM_SYSTEM_START_COMMAND 另起行程，CLI 照 CM_SYSTEM_CLI_COMMAND 叫。跑完不論結果，再以
+# check_external_mode.py 檢查那一次的略過清單。
+#
+# 不帶覆蓋率、不寫 ci-parts/：gate 只讀 ci-parts/，同一則規格仍只被 api 那一段算一次。檢查那一次
+# 拿掉 CM_SYSTEM_START_COMMAND，conftest 才不會又起一個共用的後端。
+run_part_api_external() {
+  local share="$1"
+  [[ "${share}" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] \
+    || part_usage_error "api-external 要一個 <i>/<n>（例如 2/3），拿到的是「${share}」"
+  local index="${BASH_REMATCH[1]}" total="${BASH_REMATCH[2]}"
+  (( index <= total )) || part_usage_error "api-external 的第 ${index} 份超出了總共 ${total} 份"
+
+  local all ids report status=0
+  all="$(mktemp)"
+  ids="$(mktemp)"
+  report="$(mktemp)"
+  collect_ids "${all}" "${API_SPEC}"
+  awk -v i="${index}" -v n="${total}" '(NR - 1) % n == i - 1' "${all}" >"${ids}"
+  if [[ ! -s "${ids}" ]]; then
+    printf 'test.sh: api-external 的第 %s 份一條規格都沒有分到，沒有東西可跑\n' "${index}" >&2
+    printf 'test.sh: 下一步：份數不要多於 %s 的規格數\n' "${API_SPEC}" >&2
+    exit 2
+  fi
+
+  CM_SYSTEM_START_COMMAND="python ${EXTERNAL_STARTER}" \
+    CM_SYSTEM_CLI_COMMAND="python -m config_manager.api.cli" \
+    CM_SYSTEM_SKIP_REPORT="${report}" \
+    PYTHONPATH="${REPO_ROOT}/src" \
+    pytest "@${ids}" || status=$?
+  CM_SYSTEM_SKIP_REPORT="${report}" pytest "${EXTERNAL_CHECK}" || status=$?
+  rm -f "${all}" "${ids}" "${report}"
+  return "${status}"
 }
 
 # 把各段合起來，再交給 coverage_gate.sh。
@@ -747,6 +787,10 @@ run_part() {
   case "${1:-}" in
     fast) run_part_fast ;;
     api) [[ $# -ge 2 ]] || part_usage_error "api 後面要接 <i>/<n>"; run_part_share api "${API_SPEC}" "$2" ;;
+    api-external)
+      [[ $# -ge 2 ]] || part_usage_error "api-external 後面要接 <i>/<n>"
+      run_part_api_external "$2"
+      ;;
     web) [[ $# -ge 2 ]] || part_usage_error "web 後面要接 <i>/<n>"; run_part_share web "${WEB_SPEC}" "$2" ;;
     bats) run_bats_levels ;;
     gate) run_part_gate ;;

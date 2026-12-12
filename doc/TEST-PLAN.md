@@ -1010,20 +1010,48 @@ T19 用 `PATH` 上的假 `docker` 只看得到 hook **呼叫了什麼**，看不
 
 走真實 HTTP 對一個真的在跑的服務測。
 
-**規格放在 `test/pytest/system/test_api.py`，同一份檔案在兩個地方執行**（#116、#97）：
+**規格放在 `test/pytest/system/test_api.py`，同一份檔案在三個地方執行**（#116、#97、#531）：
 
 | 執行者 | 服務起在哪 | 拿到的是什麼 |
 |---|---|---|
-| `script/test.sh` | 工具映像裡就地起（`uvicorn` 起在 loopback） | **由 pytest 執行**，`api/` 因此進得了覆蓋率工具的視野 |
+| `script/test.sh`（`--part api`） | 工具映像裡就地起（`uvicorn` 起在 loopback，同一個行程） | **由 pytest 執行**，`api/` 因此算得進覆蓋率 |
+| `script/test.sh --part api-external` | 每一個後端都照設定的指令**另起一個行程**（起服務指令模式，#531） | **只經 HTTP 與磁碟上的設定庫**——同一份規格之後能拿去測別的後端實作（#334 第 5 步） |
 | `docker build --target runtime-test` | **建好的映像**裡已經起好的那個 | **保真度**——那才是會被部署的東西 |
 
-**「進得了視野」不等於「有數字」。** 覆蓋率的 `source` 目前只有 `core/`
-（`pyproject.toml`），所以 `api/` 仍然不出現在報告裡。搬過來解掉的是「規格不由
-pytest 執行」這個結構障礙，量測範圍是另一件工作——見「已知的量測缺口」。
+**覆蓋率算得到 `api/`。** 覆蓋率的 `source` 是整個 `src/config_manager`（`pyproject.toml`），
+`api/` 在 `script/coverage_gate.sh` 的四個下限（各 85）之內；就地起服務那一段的執行算進數字。
+（這裡先前寫「`source` 目前只有 `core/`」，是 #97 之前的狀態，#531 改正。）起服務指令模式那一段
+不帶覆蓋率，也不寫 `ci-parts/`，gate 只算就地那一段。
 
-`CM_SYSTEM_BASE_URL` 決定走哪一種：設了就對它測，沒設就自己起一個。**兩者跑同一個
+`CM_SYSTEM_BASE_URL` 決定走哪一種：設了就對它測，沒設就自己起一個。**跑的是同一個
 檔案，所以不會分歧**；各自補上對方拿不到的東西。只在其中一種環境會壞的缺陷，正是
 跑兩次才抓得到而跑一次抓不到的。
+
+**起服務指令模式（#531）。** 設了 `CM_SYSTEM_START_COMMAND`，每一個後端都照那個指令另起：
+共用的 `api`（沒設 `CM_SYSTEM_BASE_URL` 時，`conftest.py` 的 `pytest_configure` 起，再把位址、
+設定庫、白名單根設成 `CM_SYSTEM_BASE_URL`、`CM_SYSTEM_CONFIG_REPO`、`CM_SYSTEM_SOURCES_ROOT`），
+以及每則另起的 `api_fresh`、`api_developing`、`api_logging`、`restarted`、`host_name_service`。
+
+- **指令要能帶進的設定**（`conftest.py` 在指令後面接上；以後的 Rust 後端要收同樣的旗標）：
+  `--repo <設定庫>`、`--port <埠>`（只綁 127.0.0.1）、`--mode deployment|development`，
+  需要時再加 `--runtime-dir <執行期目錄>`（`host_name_service`）與 `--access-log <檔>`
+  （`api_logging`；每個請求一行，附加寫入，測試端讀檔）。允許的來源（CORS）不帶，用後端的預設；
+  白名單根也不帶，和就地起時一樣由測試端先種進設定庫的 `allowed-roots.toml`。
+- **起現行 Python 後端的指令**是 `python test/pytest/system/start_backend.py`。不用
+  `config_manager.api.cli serve`：它設不到執行期目錄，紀錄行也只寫 stderr。
+- **CI**：`api` job 的 `specs` 步驟在就地那一段之後跑 `--part api-external <i>/<n>`（同一個分片，
+  前一段紅了照跑）。它設指令、`CM_SYSTEM_CLI_COMMAND` 與 `PYTHONPATH`，跑完再以
+  `test/pytest/system/check_external_mode.py`（不以 `test_` 開頭，只在這裡指名執行）檢查略過清單。
+- **還會略過的只剩三類**，略過清單照略過訊息的開頭分類、印在結尾：
+  - 類別 2：規格在測試行程裡改動服務端（替換函式、改時鐘、改 `LockBox`）。含收 `monkeypatch`
+    的 `own_api` 規格、`api_alone` 的規格、`lock_box_of` 拿不到另起服務的 LockBox 的那幾則。
+  - 類別 3：測試端直接讀寫服務的設定庫（規則檔、schema 檔、`.lintrc.toml` 等）。
+  - 以 root 執行時才略過的權限規格（和外部模式無關）。
+
+  有規格因類別 1（要這一則自己的服務）略過、有規格在測試行程裡起服務（`uvicorn.Server.run`）、
+  或有略過訊息分不出類別，檢查就紅。類別 2、3 的改寫是 #334 S0a 後續的 issue。
+- 只設 `CM_SYSTEM_BASE_URL`、沒設指令時（`runtime-test`）照舊：需要自己服務的規格略過，
+  `api_developing` 等夾具在測試行程裡起服務，略過清單與檢查都不動作。
 
 **先前放在 `test/bats/runtime/`，那是錯的兩次。** 一是 `runtime` 不是層級——設計
 §3.6.1 軸 2 只有 unit／integration／system／acceptance，而這些規格斷言的範圍是
@@ -1192,6 +1220,11 @@ CLI 是 HTTP 端點的 client（ADR-00000009），**其測試不重複驗證業�
 | 服務未啟動時，訊息明確指出服務未啟動（而非連線錯誤堆疊） |
 | **（F1）`browse --path <白名單內的檔案>` 與畫面一樣：印出它所在目錄的清單，並寫出「已選：<路徑>」** |
 | **（F8 決定 C）`CM_ACCESS_LOG`**：未設或 `0` → `ServePlan.access_log=False`；`1` → True；其他值具名拒絕（`AccessLogInvalid`，訊息含變數名與下一步）。`serve` 依它決定要不要把 `api/access_log.access_logged` 掛到 app 上（預設不掛） |
+
+**CLI 的指令可以設定（#531）。** 設了 `CM_SYSTEM_CLI_COMMAND`（以 shlex 切開），CLI 規格照它叫、
+環境照傳，PYTHONPATH 由設指令的那一方負責，不再從 `config_manager.__file__` 推套件路徑；沒設時照舊叫
+`sys.executable -m config_manager.api.cli`，沒設 `PYTHONPATH` 時從套件的位置補。起服務指令模式那一段
+（T9）設成 `python -m config_manager.api.cli`。
 
 **規格與 T9 同放 `test/pytest/system/test_api.py`**，理由相同：CLI 要對著一個真的在跑的
 服務測。同一份規格檔裡，CLI 那幾則排在 HTTP 那幾則之後，用的是前面寫進 config-repo 的

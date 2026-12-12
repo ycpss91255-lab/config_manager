@@ -1,12 +1,14 @@
 """系統層的共用夾具：一個真的在跑、以真實 HTTP 回話的服務。
 
-同一份規格在兩個地方執行（#116、#97）：
+同一份規格在三個地方執行（#116、#97、#531）：
 
 1. `./script/test.sh` —— 在工具映像裡就地起服務。**由 pytest 執行**，所以
    `api/routes.py` 與 `api/cli.py` 的執行終於進得了覆蓋率工具的視野。
 2. `docker build --target runtime-test` —— 對**建好的映像**跑，`CM_SYSTEM_BASE_URL`
    指向映像內已經起好的服務。那才是 PDF §3.6.1 軸 2 對 System 的定義：
    「整個建好的映像，端到端」。
+3. `./script/test.sh --part api-external` —— 起服務指令模式：每一個後端都照
+   `CM_SYSTEM_START_COMMAND` 另起一個行程（檔尾那一段），不帶覆蓋率。
 
 第 1 點現在算得進數字了：覆蓋率的 `source` 是整個 `src/config_manager`（`pyproject.toml`），
 `api/` 也在 `script/coverage_gate.sh` 的四層下限（各 85）之內。所以這一層的 `api/routes`
@@ -17,15 +19,20 @@
 保真度。只在其中一種環境會壞的缺陷，正是跑兩次才抓得到而跑一次抓不到的。
 """
 
+import collections
 import contextlib
 import gc
+import json
 import os
 import pathlib
+import shlex
+import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
-from typing import NamedTuple
+from typing import Any, NamedTuple
 import urllib.error
 import urllib.request
 
@@ -35,7 +42,7 @@ import uvicorn
 from config_manager.api.access_log import access_logged
 from config_manager.api.lock import LockBox
 from config_manager.api.routes import create_app
-from config_manager.core.roles import DEVELOPMENT
+from config_manager.core.roles import DEPLOYMENT, DEVELOPMENT
 
 
 class LoggingApi(NamedTuple):
@@ -230,6 +237,8 @@ class HostNameService(NamedTuple):
 
     def another_start(self):
         """同一份設定庫與執行期目錄上再起一次服務——服務的「下一次啟動」。"""
+        if _start_command():
+            return _started(self.repo, runtime_dir=self.runtime)
         return _serving(create_app(str(self.repo), runtime_dir=str(self.runtime)))
 
 
@@ -249,7 +258,8 @@ def host_name_service(tmp_path, sources_root):
     """自己的設定庫（還沒保存新納管預設主機名稱）、自己的執行期目錄、自己起的服務（#385）。
 
     兩個測試環境都就地起（比照 `api_alone`）：規格要在執行期目錄放候選、要改清單檔的
-    `[defaults]`、要比較兩次啟動，不能動 session 共用的那一份。
+    `[defaults]`、要比較兩次啟動，不能動 session 共用的那一份。設了起服務的指令時照指令
+    另起（#531），執行期目錄以 `--runtime-dir` 帶過去。
     """
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -259,8 +269,13 @@ def host_name_service(tmp_path, sources_root):
     _seed_allowed_roots(str(repo), sources_root)
     runtime = tmp_path / "run"
     runtime.mkdir(mode=0o700)
+    service = HostNameService("", repo, runtime)
+    if _start_command():
+        with _started(repo, runtime_dir=runtime) as base:
+            yield service._replace(url=base)
+        return
     with _serving(create_app(str(repo), runtime_dir=str(runtime))) as base:
-        yield HostNameService(base, repo, runtime)
+        yield service._replace(url=base)
 
 
 def _seed_allowed_roots(repo, root):
@@ -309,6 +324,8 @@ def lock_box_of():
     """
 
     def _of(base: str) -> LockBox:
+        if base not in _LOCK_BOXES and _start_command():
+            pytest.skip(_ANOTHER_PROCESS)
         assert base in _LOCK_BOXES, f"{base} 不是這個 session 就地起的服務，沒有記下它的 LockBox"
         return _LOCK_BOXES[base]
 
@@ -350,10 +367,12 @@ def api(repo, sources_root):
 
 @pytest.fixture
 def fresh_sources(tmp_path):
-    """這一則自己的白名單根目錄（F36，#345），放候選來源檔與目標。外部映像控不了 server 端模組、
-    也不能另起服務，在這裡就略過——規格本體一行都不跑。"""
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地注入失敗、每則自己起一個服務與設定庫；外部映像控不了 server 端模組")
+    """這一則自己的白名單根目錄（F36，#345），放候選來源檔與目標。
+
+    只設 `CM_SYSTEM_BASE_URL`、沒設起服務的指令時（對著映像跑），另起不了這一則自己的服務，
+    在這裡就略過——規格本體一行都不跑。設了指令就照指令另起（`api_fresh`，#531）。"""
+    if os.environ.get("CM_SYSTEM_BASE_URL") and not _start_command():
+        pytest.skip(_NO_OWN_SERVICE)
     path = tmp_path / "sources"
     path.mkdir()
     return str(path)
@@ -379,14 +398,23 @@ def fresh_repo(tmp_path, fresh_sources):
 
 
 @pytest.fixture
-def api_fresh(fresh_repo):
+def api_fresh(fresh_repo, request):
     """這一則自己起的一個部署模式服務（F36，#345），掛在這一則自己的設定庫上，回位址。
 
     「未還原」標示放在服務的記憶體、掛在 app 上，設定庫那一筆又不會自動收起：共用的 `api` 會讓
     標示跨規格殘留。身分、編輯階段、草稿、標示與設定庫都是這一則自己的；唯一共用的是測試端的
     cookie 罐（票沿用、不換），由 `test_api.py` 的 `own_api` 核對。逐則起、逐則收。
     （名字不叫 api_alone：那是 F23 排隊規格已在用的夾具，回 (位址, LockBox)。）
+
+    設了起服務的指令時照指令另起（#531）。收 `monkeypatch` 的規格在測試行程裡替換產品函式，
+    另起的行程不受影響，以第 2 類略過。
     """
+    if _start_command():
+        if "monkeypatch" in request.fixturenames:
+            pytest.skip(_PATCHES_THE_SERVER)
+        with _started(fresh_repo) as base:
+            yield base
+        return
     port = _free_port()
     app = create_app(fresh_repo)
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
@@ -413,8 +441,13 @@ def api_developing(repo, sources_root, api):
     請求從檔讀，兩個服務看到同一份），身分與編輯階段各自獨立（掛在各自的 app 上）。
 
     逐則起、逐則收（不是 session 範圍）：第二個服務只在用到它的那幾則活著，不陪跑整個 session。
+    設了起服務的指令時照指令另起（#531），不記 LockBox。
     """
     del sources_root, api  # 只為了排序：白名單已由 `api` 種好；外部服務時那份是 entrypoint 種的
+    if _start_command():
+        with _started(repo, mode=DEVELOPMENT) as base:
+            yield base
+        return
     port = _free_port()
     before = _lock_box_ids()
     app = create_app(repo, mode=DEVELOPMENT)
@@ -435,13 +468,53 @@ def api_developing(repo, sources_root, api):
         thread.join(timeout=_STARTUP_TIMEOUT)
 
 
+def _past_the_probe(lines):
+    """探路那一筆的紀錄在回應之後才寫：等它進來再清，免得它稍後混進測試的紀錄裡。"""
+    until = time.monotonic() + 2
+    while not lines and time.monotonic() < until:
+        time.sleep(0.02)
+    lines.clear()
+
+
+class _LogFileLines:
+    """另起的後端寫進檔的紀錄行（#531），用法同 `api_logging` 就地那份 list：
+    `bool`／`len`、逐行讀、`clear`。每次讀都重讀那個檔；`clear` 只記下讀到哪裡。"""
+
+    def __init__(self, path: pathlib.Path) -> None:
+        self._path = path
+        self._seen = 0
+
+    def _lines(self) -> list[str]:
+        if not self._path.exists():
+            return []
+        return self._path.read_text(encoding="utf-8").splitlines()[self._seen:]
+
+    def __len__(self) -> int:
+        return len(self._lines())
+
+    def __iter__(self):
+        return iter(self._lines())
+
+    def clear(self) -> None:
+        self._seen += len(self._lines())
+
+
 @pytest.fixture
-def api_logging(repo, sources_root, api):
+def api_logging(repo, sources_root, api, tmp_path):
     """一個**掛了 access log** 的服務（F8 決定 C）：逐則起、逐則收，比照 `api_developing`。
 
     紀錄收進 `lines`（`sink`），測試直接讀；預設的 `api` 沒開，對照用。
+    設了起服務的指令時照指令另起（#531），紀錄行寫進 `--access-log` 的檔，
+    `lines` 每次讀都重讀那個檔。
     """
     del sources_root, api  # 只為了排序：白名單已由 `api` 種好；外部服務時那份是 entrypoint 種的
+    if _start_command():
+        log = tmp_path / "access.log"
+        with _started(repo, access_log=log) as base:
+            lines = _LogFileLines(log)
+            _past_the_probe(lines)
+            yield LoggingApi(base, lines)
+        return
     port = _free_port()
     app = create_app(repo)
     lines: list[str] = []
@@ -454,11 +527,7 @@ def api_logging(repo, sources_root, api):
     base = f"http://127.0.0.1:{port}"
     try:
         _wait_until_answering(base)
-        # 探路那一筆的紀錄在回應之後才寫：等它進來再清，免得它稍後混進測試的紀錄裡。
-        until = time.monotonic() + 2
-        while not lines and time.monotonic() < until:
-            time.sleep(0.02)
-        lines.clear()
+        _past_the_probe(lines)
         yield LoggingApi(base, lines)
     finally:
         server.should_exit = True
@@ -473,8 +542,13 @@ def api_alone(repo, sources_root, api):
     這一則，不拖累整個 session 共用的 `api`。LockBox 從建 app 前後的物件差出來，不用
     `lock_box_of`（那支只認 `api`／`api_developing` 起的服務）。收尾時放掉還持有的
     階段、把排隊通知換回去。連對著映像跑時也就地起（比照 `api_developing`）。
+
+    設了起服務的指令時以第 2 類略過、不起服務（#531）：用它的規格都要改回傳的 LockBox
+    （時鐘、鎖、排隊通知），另起的行程拿不到。
     """
     del sources_root, api  # 只為了排序：白名單已由 `api` 種好
+    if _start_command():
+        pytest.skip(_ANOTHER_PROCESS)
     before = {id(obj) for obj in gc.get_objects() if isinstance(obj, LockBox)}
     app = create_app(repo)
     box = next(
@@ -508,8 +582,11 @@ def restarted(repo, api):
     """
     del api  # 只為了排序：repo 與白名單由 `api` 那邊備妥
     started = []
+    external = contextlib.ExitStack()
 
     def start():
+        if _start_command():
+            return external.enter_context(_started(repo))  # 照指令另起（#531）
         port = _free_port()
         server = uvicorn.Server(
             uvicorn.Config(create_app(repo), host="127.0.0.1", port=port, log_level="error")
@@ -523,6 +600,217 @@ def restarted(repo, api):
 
     yield start
 
+    external.close()
     for server, thread in started:
         server.should_exit = True
         thread.join(timeout=_STARTUP_TIMEOUT)
+
+
+# ── 起服務指令模式（#531）──────────────────────────────────────
+#
+# 設了 `CM_SYSTEM_START_COMMAND`，每一個後端都照那個指令另起一個行程，
+# 不在測試行程裡起：同一份 `test_api.py` 才能拿去對另一個後端實作跑
+# （#334 第 5 步）。指令後面由這裡接上參數：
+#
+#   --repo <設定庫>  --port <埠，只綁 127.0.0.1>
+#   --mode deployment|development
+#   [--runtime-dir <執行期目錄>]  [--access-log <每個請求一行的紀錄檔>]
+#
+# 允許的來源（CORS）不帶，用後端的預設：就地起的夾具也都用預設。
+# 白名單根也不帶：和就地起時一樣，由測試端先種進設定庫的
+# `allowed-roots.toml` 再起服務。現行 Python 後端的指令是
+# `python test/pytest/system/start_backend.py`。
+#
+# 沒設 `CM_SYSTEM_BASE_URL` 時，共用的 `api` 也在 `pytest_configure`
+# 照指令起，再把位址、設定庫、白名單根設成 `CM_SYSTEM_BASE_URL`、
+# `CM_SYSTEM_CONFIG_REPO`、`CM_SYSTEM_SOURCES_ROOT`——之後就和對著映像跑
+# （`runtime-test`）走同一條外部分支，既有的略過條件不必改。
+#
+# 這個模式另外記下每一則略過的規格與理由、在測試行程裡起服務
+# （`uvicorn.Server.run`）的規格，印在結尾；有 `CM_SYSTEM_SKIP_REPORT`
+# 就寫成 JSON 給 `check_external_mode.py` 判。沒設指令時這一段不動作。
+
+_START_COMMAND = "CM_SYSTEM_START_COMMAND"
+_SKIP_REPORT = "CM_SYSTEM_SKIP_REPORT"
+_SHARED_ENV = ("CM_SYSTEM_BASE_URL", "CM_SYSTEM_CONFIG_REPO", "CM_SYSTEM_SOURCES_ROOT")
+
+# 略過理由的類別（#531）。`check_external_mode.py` 用同樣的字判，
+# 改這裡要一起改那裡。
+OWN_SERVICE = "類別 1：每則自己的服務"
+SERVER_SIDE = "類別 2：在測試行程裡改動服務端"
+REPO_ON_DISK = "類別 3：測試端直接讀寫設定庫"
+AS_ROOT = "以 root 執行"
+UNCLASSIFIED = "未分類"
+
+# 照略過訊息的開頭分類；先比對到的先算。訊息改了而這裡沒跟上，
+# 會落到「未分類」、被檢查擋下。
+_SKIP_CATEGORIES = (
+    ("需每則自己起一個服務與設定庫", OWN_SERVICE),
+    ("需在測試行程裡改動服務端", SERVER_SIDE),
+    ("需就地 monkeypatch", SERVER_SIDE),
+    ("需就地注入時鐘", SERVER_SIDE),
+    ("需就地寫 config-repo", REPO_ON_DISK),
+    ("需就地改 config-repo", REPO_ON_DISK),
+    ("需就地讀 config-repo", REPO_ON_DISK),
+    ("需在白名單根的上一層", REPO_ON_DISK),
+    ("root ", AS_ROOT),
+)
+
+# 這張新加的略過訊息（#531）。
+_NO_OWN_SERVICE = (
+    "需每則自己起一個服務與設定庫；只設 CM_SYSTEM_BASE_URL、"
+    "沒設 CM_SYSTEM_START_COMMAND 時另起不了"
+)
+_PATCHES_THE_SERVER = (
+    "需在測試行程裡改動服務端：這一則以 monkeypatch 替換產品函式，另起的行程不受影響"
+)
+_ANOTHER_PROCESS = (
+    "需在測試行程裡改動服務端：要改這個服務的 LockBox，照指令另起的行程拿不到"
+)
+
+_SHARED: dict[str, Any] = {}
+_REPORT: dict[str, list[Any]] = {"skipped": [], "in_process": []}
+_CURRENT: list[str] = []
+
+
+def _start_command() -> list[str]:
+    """起一個後端的指令（`CM_SYSTEM_START_COMMAND`，以 shlex 切開）；沒設是空的。"""
+    return shlex.split(os.environ.get(_START_COMMAND, ""))
+
+
+@contextlib.contextmanager
+def _started(repo, *, mode=DEPLOYMENT, runtime_dir=None, access_log=None):
+    """照指令另起一個後端、等它答話，回它的位址；離開時收掉那個行程。"""
+    port = _free_port()
+    argv = [*_start_command(), "--repo", str(repo), "--port", str(port), "--mode", mode]
+    if runtime_dir is not None:
+        argv += ["--runtime-dir", str(runtime_dir)]
+    if access_log is not None:
+        argv += ["--access-log", str(access_log)]
+    process = subprocess.Popen(argv)
+    base = f"http://127.0.0.1:{port}"
+    try:
+        _wait_until_answering(base)
+        yield base
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=_STARTUP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def skip_category(reason: str) -> str:
+    """略過理由屬於哪一類（#531）。"""
+    return next(
+        (category for prefix, category in _SKIP_CATEGORIES if reason.startswith(prefix)),
+        UNCLASSIFIED,
+    )
+
+
+def _recording_in_process(run):
+    """包住 `uvicorn.Server.run`：記下是哪一則規格在測試行程裡起了服務。"""
+
+    def recorded(self, *args, **kwargs):
+        _REPORT["in_process"].append(_CURRENT[0] if _CURRENT else "（不在任何一則規格裡）")
+        return run(self, *args, **kwargs)
+
+    return recorded
+
+
+def _start_shared_backend() -> None:
+    """照指令起共用的後端。種法同映像那一份（entrypoint）：清單檔先提交、
+    白名單根種進設定庫。清單檔還沒保存新納管預設主機名稱，由 `repo` 保存（#385）。"""
+    root = pathlib.Path(tempfile.mkdtemp(prefix="cm-system-"))
+    repo = root / "config-repo"
+    sources = root / "sources"
+    repo.mkdir()
+    sources.mkdir()
+    (repo / "config-list.toml").write_text(_SEED_WITHOUT_HOSTNAME, encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    _commit_all(str(repo), "chore: 種下清單檔")
+    _seed_allowed_roots(str(repo), str(sources))
+    stack = contextlib.ExitStack()
+    _SHARED.update(root=root, stack=stack)
+    base = stack.enter_context(_started(repo))
+    os.environ.update(dict(zip(_SHARED_ENV, (base, str(repo), str(sources)), strict=True)))
+
+
+def pytest_configure(config):
+    del config
+    if not _start_command():
+        return
+    _SHARED["run"] = uvicorn.Server.run
+    uvicorn.Server.run = _recording_in_process(uvicorn.Server.run)
+    if not os.environ.get("CM_SYSTEM_BASE_URL"):
+        _start_shared_backend()
+
+
+def pytest_unconfigure(config):
+    del config
+    if "run" in _SHARED:
+        uvicorn.Server.run = _SHARED.pop("run")
+    if "stack" in _SHARED:
+        _SHARED.pop("stack").close()
+        for name in _SHARED_ENV:
+            os.environ.pop(name, None)
+        shutil.rmtree(_SHARED.pop("root"), ignore_errors=True)
+
+
+def pytest_runtest_logstart(nodeid, location):
+    del location
+    _CURRENT[:] = [nodeid]
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    del nodeid, location
+    _CURRENT.clear()
+
+
+def pytest_runtest_logreport(report):
+    if not _start_command() or not report.skipped or hasattr(report, "wasxfail"):
+        return
+    longrepr = report.longrepr
+    reason = longrepr[2] if isinstance(longrepr, tuple) else str(longrepr)
+    reason = reason.removeprefix("Skipped: ")
+    _REPORT["skipped"].append(
+        {"nodeid": report.nodeid, "reason": reason, "category": skip_category(reason)}
+    )
+
+
+def _in_process() -> list[str]:
+    return list(dict.fromkeys(_REPORT["in_process"]))
+
+
+def pytest_terminal_summary(terminalreporter):
+    if not _start_command():
+        return
+    write = terminalreporter.write_line
+    skipped = _REPORT["skipped"]
+    counts = collections.Counter(row["category"] for row in skipped)
+    write(
+        f"起服務指令模式：略過 {len(skipped)} 則（"
+        + "、".join(f"{category} {count}" for category, count in sorted(counts.items()))
+        + "）"
+    )
+    for row in skipped:
+        write(f"  略過［{row['category']}］{row['nodeid']}：{row['reason']}")
+    write(f"起服務指令模式：在測試行程裡起服務的規格 {len(_in_process())} 則")
+    for nodeid in _in_process():
+        write(f"  就地起服務：{nodeid}")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    del session, exitstatus
+    path = os.environ.get(_SKIP_REPORT)
+    if not _start_command() or not path:
+        return
+    pathlib.Path(path).write_text(
+        json.dumps(
+            {"skipped": _REPORT["skipped"], "in_process": _in_process()},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
