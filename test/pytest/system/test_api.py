@@ -6027,6 +6027,124 @@ def test_a_broken_schema_file_blocks_saving_and_names_the_file(api, sources_root
     assert _get(api, "/api/drafts")["count"] == 0
 
 
+# ── T9：schema 的 multipleOf 照十進位精確判斷（#527）─────────────────────────────────
+# 小數的倍數用浮點除法判，0.07 配 0.01、0.3 配 0.1 這類真的是倍數的值被擋；
+# 商在 2^52 以上時浮點商一定是整數，照十進位不是倍數的反而放行。
+# 真的不是倍數的照舊擋、訊息照舊。每則存完清掉草稿。
+
+
+def _with_steps(api, sources_root, repo, name, fields):
+    """`fields` 是欄位→（舊值的寫法, multipleOf）。依 `name` 的副檔名納管成 yaml 或 json、
+    產生 schema 骨架，再就地把每個欄位的 schema 換成 number 加那個倍數。"""
+    if name.endswith(".json"):
+        text = json.dumps({key: json.loads(old) for key, (old, _) in fields.items()}) + "\n"
+        entry = _onboard_as(api, sources_root, name, text.encode(), "json")
+        drafted = _post(api, f"/api/configs/{entry['uid']}/schema", {})
+        entry = {**entry, "schema": drafted["schema"]}
+    else:
+        content = "".join(f"{key}: {old}\n" for key, (old, _) in fields.items()).encode()
+        entry = _with_schema(api, sources_root, name, content)
+    schema_file = pathlib.Path(repo) / entry["schema"]
+    schema = json.loads(schema_file.read_text(encoding="utf-8"))
+    for key, (_, step) in fields.items():
+        schema["properties"][key] = {"type": "number", "multipleOf": step}
+    schema_file.write_text(json.dumps(schema), encoding="utf-8")
+    return entry
+
+
+_DECIMAL_STEPS = {"v": ("0.5", 0.01), "w": ("0.5", 0.1)}
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        {"v": 0.07}, {"w": 0.3}, {"v": 1234567.89}, {"v": 1234567890.12},  # main 上被擋
+        {"w": 1.1}, {"v": 1}, {"w": 2},  # 護欄：main 上也存得成
+    ],
+    ids=str,
+)
+def test_a_value_that_is_a_decimal_multiple_saves(api, sources_root, repo, edits):
+    _clear_drafts(api)
+    entry = _with_steps(
+        api, sources_root, repo,
+        f"multiple_ok_{next(iter(edits.values()))}.yaml", _DECIMAL_STEPS,
+    )
+    try:
+        status, _ = _saved_or_refused(api, entry["uid"], edits)
+        saved = [draft["uid"] for draft in _get(api, "/api/drafts")["drafts"]]
+        assert (status, saved) == (200, [entry["uid"]])
+    finally:
+        _clear_drafts(api)
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [{"v": 0.075}, {"w": 0.35}, {"w": 1.15}, {"v": 0.070000000001}],
+    ids=str,
+)
+def test_a_value_that_is_not_a_decimal_multiple_is_still_refused(api, sources_root, repo, edits):
+    # 護欄：前三個的商離整數約 0.5（擋「一律放行小數」「捨入到倍數的位數」）；
+    # 0.070000000001 離整數約 1e-10（擋「以容許誤差判」）。
+    _clear_drafts(api)
+    entry = _with_steps(
+        api, sources_root, repo,
+        f"multiple_off_{next(iter(edits.values()))}.yaml", _DECIMAL_STEPS,
+    )
+    try:
+        status, detail = _saved_or_refused(api, entry["uid"], edits)
+        said = [problem.get("message", "") for problem in detail.get("problems", [])]
+        assert (status, _problem_paths(detail), ["multipleOf 規則" in text for text in said]) == (
+            _UNPROCESSABLE, list(edits), [True],
+        )
+    finally:
+        _clear_drafts(api)
+
+
+@pytest.mark.parametrize(
+    ("value", "status"),
+    [
+        (12345678901234567, _UNPROCESSABLE),  # main 上放行（浮點商剛好是整數）
+        (1500000000000000.2, _UNPROCESSABLE),  # 商很大的小數，main 上放行
+        (12345678901234566, 200),
+        (12345678901234569, 200),  # 讀成雙精度是 …568：擋「先轉 float 再判」
+    ],
+    ids=str,
+)
+def test_a_large_quotient_is_judged_in_exact_decimal_too(api, sources_root, repo, value, status):
+    # 行為改變（#527 方向 5）：值除以小數倍數的商在 2^52 以上，照十進位不是倍數的修好後會被擋。
+    _clear_drafts(api)
+    entry = _with_steps(
+        api, sources_root, repo, f"multiple_large_{value}.yaml", {"n": ("3", 0.3)},
+    )
+    try:
+        got, detail = _saved_or_refused(api, entry["uid"], {"n": value})
+        paths = ["n"] if status == _UNPROCESSABLE else []
+        assert (got, _problem_paths(detail)) == (status, paths)
+    finally:
+        _clear_drafts(api)
+
+
+def test_an_integer_beyond_double_is_judged_without_a_server_error(api, sources_root, repo):
+    # 方向 7（讀碼推論，動工先量）：main 上 `10**309 / 0.1` 丟 OverflowError、
+    # 回裸 500（本文是純文字，不解析）。舊值是整數的欄位，才不會在套改動時先被
+    # keep_double 轉成 float。照十進位 10**309 ÷ (1/10) = 10**310 是整數，是倍數，存得成。
+    # 用 json：yaml 寫出 310 位數的那一行會被換行、留下行尾空白，被第 1 層擋成 422
+    # （#532，和倍數判斷無關；#532 修好後可補 yaml）。被擋時印出回應本文，條件仍只要求 200。
+    _clear_drafts(api)
+    entry = _with_steps(
+        api, sources_root, repo, "multiple_beyond_double.json", {"count": ("3", 0.1)},
+    )
+    try:
+        try:
+            _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"count": 10**309}})
+            status, said = _OK, ""
+        except urllib.error.HTTPError as error:
+            status, said = error.code, error.read().decode("utf-8", "replace")
+        assert status == _OK, said
+    finally:
+        _clear_drafts(api)
+
+
 # ── T9：退版時 schema 跟著回到那一版（#39 的定案，ADR-00000021）────────────────
 
 
