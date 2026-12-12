@@ -6218,7 +6218,9 @@ def _save_count(api, uid, value):
 
 def _names_ref(text, ref, where="count"):
     """訊息指出那個參照：它的值、在 schema 裡的位置、下一步（放進同一份 schema 的 `$defs`）。"""
-    return isinstance(text, str) and all(part in text for part in (ref, where, "$defs", "下一步："))
+    # 比「#/$defs/」不比「$defs」：參照放在 `$defs` 底下時，位置本身就含「$defs」。
+    wanted = (ref, where, "#/$defs/", "下一步：")
+    return isinstance(text, str) and all(part in text for part in wanted)
 
 
 def _refused_naming(outcome, schema_file, ref, where="count"):

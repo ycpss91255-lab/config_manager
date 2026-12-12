@@ -739,7 +739,7 @@ def test_a_ref_outside_the_schema_document_is_refused_naming_it(case):
     # I/O 層包裝時只帶 reason，所以值、位置與下一步（放進同一份 schema 的 $defs）都要在 reason 裡。
     reason, message = raised.value.reason, str(raised.value)
     assert (
-        all(part in reason for part in (ref, where, "$defs")), "下一步：" in message
+        all(part in reason for part in (ref, where, "#/$defs/")), "下一步：" in message
     ) == (True, True)
 
 
