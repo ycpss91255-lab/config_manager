@@ -6630,6 +6630,190 @@ def test_refs_that_resolve_inside_the_same_schema_still_work(api, sources_root, 
     ) == (None, (_UNPROCESSABLE, True), _OK, 1)
 
 
+# ── T9：schema 裡指不到的內部 `$ref` 在 schema 檢查時就擋，具名說出是哪一個（#526）──────
+# 斷掉的參照就是壞的 schema（不變式 2）：`schema_error` 說出來，存草稿、指定型別、進版、將現況
+# 納入來源回結構化的 500，不回本文只有 `Internal Server Error` 的 500（§0.4）。位置比「properties／
+# count」這段路徑：referencing 的錯誤訊息本來就帶出整份 schema（含 'count' 與那個值）。
+
+_COUNT_PATH = "properties／count"
+_MISSING = "#/$defs/missing"
+_COUNT_AND_NAME = b"count: 3\nname: a\n"
+_BARE_500 = "Internal Server Error"
+
+
+def _names_nowhere(text, ref, where=_COUNT_PATH):
+    """訊息指出那個指不到的參照：它的值、在 schema 裡的位置、下一步（補上或刪掉它）。"""
+    # 比「或刪掉這個參照」不只比「下一步：」：讀不出來的 schema 包裝時固定接一句「下一步：」。
+    wanted = (ref, where, "或刪掉這個參照", "下一步：")
+    return isinstance(text, str) and all(part in text for part in wanted)
+
+
+def _refused_nowhere(outcome, schema_file, ref, where=_COUNT_PATH):
+    """(狀態碼, 是不是結構化的 `{message, file}`、file 是那份 schema、message 指出那個參照)。"""
+    status, detail = outcome
+    named = (
+        isinstance(detail, dict)
+        and detail.get("file") == str(schema_file)
+        and _names_nowhere(detail.get("message"), ref, where)
+    )
+    return status, named
+
+
+def test_a_ref_to_nowhere_is_named_at_the_schema_check_and_saving_is_refused(
+    api, sources_root, repo
+):
+    # 修之前（量過）：`schema_error` 是 null，存草稿回本文只有 Internal Server Error 的 500。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, "ref_nowhere.yaml", _COUNT_AND_NAME)
+    uid = entry["uid"]
+    with _swapped_schema(api, repo, entry, _count_is({"$ref": _MISSING})) as schema_file:
+        error = _get(api, f"/api/configs/{uid}")["schema_error"]
+        saved = _save_count(api, uid, 4)
+        drafted = uid in _draft_uids(api)
+
+    assert (
+        _names_nowhere(error, _MISSING), _refused_nowhere(saved, schema_file, _MISSING), drafted
+    ) == (True, (_SERVER_ERROR, True), False)
+
+
+def test_specifying_a_type_names_a_ref_to_nowhere(api, sources_root, repo):
+    # 修之前（量過）：本文只有 Internal Server Error 的 500。設定庫的 schema 檔不動。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, "ref_nowhere_type.yaml", _COUNT_AND_NAME)
+    with _swapped_schema(api, repo, entry, _count_is({"$ref": _MISSING})) as schema_file:
+        before = schema_file.read_bytes()
+        specified = _answer(lambda: _specify(api, entry["uid"], "name", "string"))
+        after = schema_file.read_bytes()
+
+    assert (_refused_nowhere(specified, schema_file, _MISSING), after) == (
+        (_SERVER_ERROR, True), before
+    )
+
+
+def test_promoting_names_a_ref_to_nowhere_and_keeps_the_draft(api, sources_root, repo):
+    # 草稿是在骨架 schema 時存的，之後 schema 才換成指不到的參照。草稿還在、目標不變。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, "ref_nowhere_promote.yaml", _COUNT_AND_NAME)
+    uid = entry["uid"]
+    _post(api, "/api/drafts", {"uid": uid, "edits": {"count": 4}})
+    with _swapped_schema(api, repo, entry, _count_is({"$ref": _MISSING})) as schema_file:
+        promoted = _answer(lambda: _post(api, "/api/promote", {}))
+        kept = uid in _draft_uids(api)
+        target = pathlib.Path(entry["target"]).read_bytes()
+
+    assert (_refused_nowhere(promoted, schema_file, _MISSING), kept, target) == (
+        (_SERVER_ERROR, True), True, _COUNT_AND_NAME
+    )
+
+
+def test_with_a_draft_the_detail_is_not_a_bare_500_for_a_ref_to_nowhere(
+    api, sources_root, repo
+):
+    # 只斷言不是本文只有 Internal Server Error 的 500；狀態碼與本文內容不在這張（#526「限定」）。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, "ref_nowhere_draft.yaml", _COUNT_AND_NAME)
+    uid = entry["uid"]
+    _post(api, "/api/drafts", {"uid": uid, "edits": {"count": 4}})
+    with _swapped_schema(api, repo, entry, _count_is({"$ref": _MISSING})):
+        _status, detail = _answer(lambda: _get(api, f"/api/configs/{uid}"))
+
+    assert detail != _BARE_500
+
+
+@pytest.mark.parametrize("action", ["adopt", "adopt_draft"])
+def test_adopting_names_a_ref_to_nowhere(api, sources_root, repo, action):
+    # 目標在介面外改成 count: 5（偏離），再換 schema。來源複本、目標都不動，也不載入草稿。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, f"ref_nowhere_{action}.yaml", _COUNT_AND_NAME)
+    target = pathlib.Path(entry["target"])
+    target.write_bytes(b"count: 5\nname: a\n")
+    source = pathlib.Path(repo) / entry["source"]
+    before = source.read_bytes()
+    with _swapped_schema(api, repo, entry, _count_is({"$ref": _MISSING})) as schema_file:
+        path = f"/api/configs/{entry['uid']}/resolve"
+        adopted = _answer(lambda: _post(api, path, {"action": action}))
+        after = (source.read_bytes(), target.read_bytes(), entry["uid"] in _draft_uids(api))
+
+    assert (_refused_nowhere(adopted, schema_file, _MISSING), after) == (
+        (_SERVER_ERROR, True), (before, b"count: 5\nname: a\n", False)
+    )
+
+
+# 其他指不到的寫法：(換 schema 的方式, 訊息裡要有的值, 位置)。
+_NOWHERE = {
+    "anchor": (_count_is({"$ref": "#foo"}), "#foo", _COUNT_PATH),
+    # 鍵照字面就叫 `x~0y`／`x~1y`：解開跳脫後是 `x~y`／`x/y`，指不到。
+    "escaped-tilde": (
+        _count_is({"$ref": "#/$defs/x~0y"}, {"$defs": {"x~0y": {"type": "integer"}}}),
+        "#/$defs/x~0y",
+        _COUNT_PATH,
+    ),
+    "escaped-slash": (
+        _count_is({"$ref": "#/$defs/x~1y"}, {"$defs": {"x~1y": {"type": "integer"}}}),
+        "#/$defs/x~1y",
+        _COUNT_PATH,
+    ),
+    # 走進字串：referencing 丟 ValueError；走進數字：丟 TypeError（都不是參照錯誤）。
+    "into-string": (_count_is({"$ref": "#/type/x"}), "#/type/x", _COUNT_PATH),
+    "into-number": (
+        _count_is({"type": "integer", "minimum": 0, "$ref": "#/properties/count/minimum/x"}),
+        "#/properties/count/minimum/x",
+        _COUNT_PATH,
+    ),
+    "dynamic": (_count_is({"$dynamicRef": "#missing"}), "#missing", _COUNT_PATH),
+    # 等於嵌入 `$id` 的 URI 屬於同一份文件（#525 的界線），片段指不到。
+    "embedded-id-fragment": (
+        _count_is(
+            {"$ref": "https://example.com/n.json#/missing"},
+            {"$defs": {"n": {"$id": "https://example.com/n.json", "type": "integer"}}},
+        ),
+        "https://example.com/n.json#/missing",
+        _COUNT_PATH,
+    ),
+    # 沒有被任何欄位用到、驗證時走不到的也擋（修之前存得成）。
+    "unused-defs": (
+        _count_is({"type": "integer"}, {"$defs": {"broken": {"$ref": _MISSING}}}),
+        _MISSING,
+        "$defs／broken",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_NOWHERE))
+def test_other_refs_to_nowhere_are_named_the_same_way(api, sources_root, repo, case):
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, f"ref_nowhere_{case}.yaml", _COUNT_AND_NAME)
+    change, ref, where = _NOWHERE[case]
+    with _swapped_schema(api, repo, entry, change) as schema_file:
+        error = _get(api, f"/api/configs/{entry['uid']}")["schema_error"]
+        saved = _save_count(api, entry["uid"], 4)
+
+    assert (
+        _names_nowhere(error, ref, where), _refused_nowhere(saved, schema_file, ref, where)
+    ) == (True, (_SERVER_ERROR, True))
+
+
+# 外部抓不到的（檔不在、本機埠沒人聽）：#525 先合併，同一則輸入在 schema 檢查就擋、不去抓，
+# 驗 #525 的具名錯誤（#526「限定」：A 先合併時當護欄）。
+_UNRETRIEVABLE = {
+    "file-missing": lambda tmp: (tmp / "missing.json").as_uri(),
+    "port-9": lambda tmp: "http://127.0.0.1:9/num.json",
+}
+
+
+@pytest.mark.parametrize("case", list(_UNRETRIEVABLE))
+def test_an_unretrievable_external_ref_is_refused_by_the_external_check(
+    api, sources_root, repo, tmp_path, case
+):
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, f"ref_unretrievable_{case}.yaml")
+    ref = _UNRETRIEVABLE[case](tmp_path)
+    with _swapped_schema(api, repo, entry, _count_is({"$ref": ref})) as schema_file:
+        saved = _save_count(api, entry["uid"], 5)
+
+    assert _refused_naming(saved, schema_file, ref) == (_SERVER_ERROR, True)
+
+
 # ── T9：有草稿時 schema 讀不出來，單筆內容同沒有草稿時（#529）────────────────────────
 # 值與草稿照回、`schema_error` 說原因與下一步，不回 500。存草稿、進版照舊擋（護欄那一則）。
 

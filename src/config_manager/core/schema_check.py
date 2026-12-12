@@ -25,6 +25,9 @@ from urllib.parse import urldefrag, urljoin
 
 from jsonschema import Draft202012Validator, validators
 from jsonschema.exceptions import SchemaError, ValidationError
+from referencing import Registry
+from referencing.exceptions import Unresolvable
+from referencing.jsonschema import DRAFT202012, Schema, SchemaRegistry
 
 from config_manager.core.errors import SchemaInvalid
 from config_manager.core.locate import Parts, locator
@@ -99,6 +102,7 @@ def ensure_valid_schema(schema: object) -> None:
             reason,
         ) from error
     _refuse_outside_refs(schema)
+    _refuse_nowhere_refs(schema)
 
 
 # ── 參照（`$ref`／`$dynamicRef`，#525）──────────────────────────────
@@ -209,6 +213,47 @@ def _refuse_outside_refs(schema: object) -> None:
         f"schema 本身不能用（{reason}）。"
         f"下一步：把 {outside[0].value} 的內容"
         "放進同一份 schema 的 $defs，改用 #/$defs/ 開頭的參照",
+        reason,
+    )
+
+
+# ── 指不到的內部參照（#526）──────────────────────────────────────
+# 屬於同一份文件、卻指不到任何地方的參照，是壞的 schema（不變式 2）：在 schema 檢查時就說出
+# 是哪一個，不等驗證時才從 jsonschema 冒出參照錯誤變成裸 500。沒有被任何欄位用到的也擋。
+#
+# 用 referencing 解析——jsonschema 驗證時就是用它解析參照，查的結果和驗證時一致（跳脫、嵌入的
+# `$id`、錨點與 `$dynamicAnchor` 都同一套）。它預設的取用只會丟 `NoSuchResource`，不連網、不讀檔；
+# 外部參照在這之前已經被 `_refuse_outside_refs` 擋下。只解這一層、不追著參照往下走：只有
+# `$ref` 的互指迴圈指得到，不在這裡（#528）。指標走進陣列或字串時它丟 `ValueError`，走進數字、
+# 布林或 null 時丟 `TypeError`，都不是參照錯誤，一樣算指不到。
+
+
+def _refuse_nowhere_refs(schema: object) -> None:
+    refs = SchemaRefs.of(schema)
+    inside = [ref for ref in refs.refs if ref.document in refs.documents]
+    if not inside:
+        return
+    root = DRAFT202012.create_resource(cast(Schema, schema))
+    registry: SchemaRegistry = Registry()
+    resolver = registry.resolver_with_root(root)
+    nowhere: list[SchemaRef] = []
+    for ref in inside:
+        try:
+            resolver.lookup(f"{ref.document}#{urldefrag(ref.value).fragment}")
+        except (Unresolvable, ValueError, TypeError):
+            nowhere.append(ref)
+    if not nowhere:
+        return
+    named = "、".join(
+        "／".join(str(part) for part in ref.where) + f"「{ref.value}」" for ref in nowhere
+    )
+    reason = (
+        f"{named} 在這份 schema 裡指不到；"
+        "把它指的地方補進這份 schema，或刪掉這個參照"
+    )
+    raise SchemaInvalid(
+        f"schema 本身不能用（{reason}）。"
+        f"下一步：補上 {nowhere[0].value} 指的地方，或刪掉這個參照",
         reason,
     )
 
