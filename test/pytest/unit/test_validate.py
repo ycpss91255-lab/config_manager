@@ -785,3 +785,112 @@ _INTERNAL_REFS = {
 @pytest.mark.parametrize("case", list(_INTERNAL_REFS))
 def test_refs_inside_the_same_schema_document_and_ref_shaped_data_are_accepted(case):
     assert ensure_valid_schema(_INTERNAL_REFS[case]) is None
+
+
+# ── schema 檢查：同一份 schema 裡指不到的 `$ref`／`$dynamicRef` 就擋（#526）────────────────
+# 斷掉的參照就是壞的 schema（不變式 2）：不等到驗證時才爆，也不管有沒有欄位用到它。
+# 位置比「properties／count」這段路徑，不只比「count」：referencing 的錯誤訊息本來就帶出整份
+# schema。下一步比「或刪掉這個參照」，不比「下一步：」：I/O 層包裝時固定接一句「下一步：」。
+
+_COUNT_AT = "properties／count"
+
+# 每格：(schema, 訊息裡要有的值, 位置)。
+_NOWHERE_REFS = {
+    "defs-missing": (_fields({"$ref": "#/$defs/missing"}), "#/$defs/missing", _COUNT_AT),
+    "definitions-missing": (
+        _fields({"$ref": "#/definitions/missing"}), "#/definitions/missing", _COUNT_AT
+    ),
+    "defs-nested-missing": (
+        _fields({"$ref": "#/$defs/n/properties/missing"}, **{"$defs": {"n": _N}}),
+        "#/$defs/n/properties/missing",
+        _COUNT_AT,
+    ),
+    "anchor": (_fields({"$ref": "#foo"}), "#foo", _COUNT_AT),
+    # 鍵照字面就叫 `x~0y`／`x~1y`：解開跳脫後是 `x~y`／`x/y`，指不到。不解跳脫的修法會誤收。
+    "escaped-tilde": (
+        _fields({"$ref": "#/$defs/x~0y"}, **{"$defs": {"x~0y": _N}}), "#/$defs/x~0y", _COUNT_AT
+    ),
+    "escaped-slash": (
+        _fields({"$ref": "#/$defs/x~1y"}, **{"$defs": {"x~1y": _N}}), "#/$defs/x~1y", _COUNT_AT
+    ),
+    # 走進字串或陣列、那一段不是數字：referencing 丟 ValueError，不是參照錯誤。
+    "into-string": (_fields({"$ref": "#/type/x"}), "#/type/x", _COUNT_AT),
+    "into-array": (
+        _fields({"$ref": "#/required/x"}, required=["count"]), "#/required/x", _COUNT_AT
+    ),
+    # 走進數字：referencing 丟 TypeError。`count` 自己要有 `minimum`，不然在那一段就指不到了。
+    "into-number": (
+        _fields({"type": "integer", "minimum": 0, "$ref": "#/properties/count/minimum/x"}),
+        "#/properties/count/minimum/x",
+        _COUNT_AT,
+    ),
+    "dynamic": (_fields({"$dynamicRef": "#missing"}), "#missing", _COUNT_AT),
+    # 等於嵌入 `$id` 的 URI 屬於同一份文件（#525 的界線），片段指不到就歸這裡。
+    "embedded-id-fragment": (
+        _fields(
+            {"$ref": "https://example.com/n.json#/missing"},
+            **{"$defs": {"n": {**_N, "$id": "https://example.com/n.json"}}},
+        ),
+        "https://example.com/n.json#/missing",
+        _COUNT_AT,
+    ),
+    # 沒有被任何欄位用到、驗證時走不到的也擋。
+    "unused-defs": (
+        _fields({"type": "integer"}, **{"$defs": {"broken": {"$ref": "#/$defs/missing"}}}),
+        "#/$defs/missing",
+        "$defs／broken",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_NOWHERE_REFS))
+def test_a_ref_that_points_nowhere_in_the_schema_is_refused_naming_it(case):
+    schema, ref, where = _NOWHERE_REFS[case]
+
+    with pytest.raises(SchemaInvalid) as raised:
+        ensure_valid_schema(schema)
+
+    # I/O 層包裝時只帶 reason，所以值、位置與下一步（補上或刪掉）都要在 reason 裡。
+    reason, message = raised.value.reason, str(raised.value)
+    assert (
+        all(part in reason for part in (ref, where, "或刪掉這個參照")), "下一步：" in message
+    ) == (True, True)
+
+
+# 指得到的照收（#526 新加的格；錨點、`$dynamicAnchor`、等於嵌入 `$id`、欄位名叫 `$ref`、
+# const／default 裡像參照的資料，上面 #525 的 `_INTERNAL_REFS` 已各有一格）。
+_RESOLVING_REFS = {
+    "hash-recursion": {
+        "type": "object",
+        "properties": {"count": {"type": "integer"}, "child": {"$ref": "#"}},
+    },
+    "mutual-defs": _fields(
+        {"$ref": "#/$defs/a"},
+        **{
+            "$defs": {
+                "a": {"type": "object", "properties": {"b": {"$ref": "#/$defs/b"}}},
+                "b": {"type": "object", "properties": {"a": {"$ref": "#/$defs/a"}}},
+            }
+        },
+    ),
+    "escaped-resolves": {
+        "$defs": {"a/b": _N, "c~d": _N},
+        "type": "object",
+        "properties": {"count": {"$ref": "#/$defs/a~1b"}, "other": {"$ref": "#/$defs/c~0d"}},
+    },
+    # 嵌入 `$id` 那份資源裡的指標：根沒有 `/$defs/m`，只在根上找的修法會誤擋。
+    "pointer-inside-embedded-id": _fields(
+        {"$ref": "https://x/n.json#/$defs/m"},
+        **{"$defs": {"n": {"$id": "https://x/n.json", "$defs": {"m": _N}}}},
+    ),
+    # 只有 `$ref` 的互指迴圈指得到、不是指不到（迴圈歸 #528）：這裡不擋，也不追著繞。
+    "ref-only-loop": _fields(
+        {"type": "integer"},
+        **{"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}},
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_RESOLVING_REFS))
+def test_refs_that_point_somewhere_inside_the_schema_are_accepted(case):
+    assert ensure_valid_schema(_RESOLVING_REFS[case]) is None
