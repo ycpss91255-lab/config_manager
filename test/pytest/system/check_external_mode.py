@@ -12,9 +12,11 @@
 - 沒有規格在測試行程裡起 Python 服務（`uvicorn.Server.run`；頁面所在的
   靜態伺服器與 `stalled_body` 的假服務是 `http.server`，不是後端，不算）；
 - 每一則略過的理由都分得出類別（還會略過的只剩類別 2、類別 3 與以 root 執行）；
-- `test_web.py` 的略過只剩類別 2 與以 root 執行（#537）。
+- `test_web.py` 的略過只剩類別 2 與以 root 執行（#537）；
+- 沒有規格以類別 2「在測試行程裡改動服務端」略過：外部做得到的改成從服務行程外面注入故障，
+  外部做不到的改以「等維護者決定（#534）」略過，那一類不算紅（#535）。
 
-類別的字和 `conftest.py` 的 `OWN_SERVICE`、`SERVER_SIDE`、`AS_ROOT`、`UNCLASSIFIED` 相同，
+類別的字和 `conftest.py` 的 `OWN_SERVICE`、`SERVER_SIDE`、`PENDING_534`、`AS_ROOT`、`UNCLASSIFIED` 相同，
 改那裡要一起改這裡。
 """
 
@@ -25,6 +27,7 @@ import pathlib
 _OWN_SERVICE = "類別 1：每則自己的服務"
 _UNCLASSIFIED = "未分類"
 _SERVER_SIDE = "類別 2：在測試行程裡改動服務端"
+_PENDING_534 = "類別 2（等維護者決定，#534）"
 _AS_ROOT = "以 root 執行"
 _WEB_SPEC = "test_web.py::"
 
@@ -61,6 +64,10 @@ def test_no_spec_starts_a_python_service_in_the_test_process():
     assert _report()["in_process"] == []
 
 
+def test_no_spec_is_skipped_for_changing_the_server():
+    assert _skipped_as(_SERVER_SIDE) == []
+
+
 def test_every_skip_reason_has_a_known_category():
     assert _skipped_as(_UNCLASSIFIED) == []
 
@@ -69,5 +76,6 @@ def test_web_specs_are_skipped_only_for_changing_the_server_or_as_root():
     assert [
         f"{row['nodeid']}：{row['reason']}"
         for row in _report()["skipped"]
-        if _WEB_SPEC in row["nodeid"] and row["category"] not in (_SERVER_SIDE, _AS_ROOT)
+        if _WEB_SPEC in row["nodeid"]
+        and row["category"] not in (_SERVER_SIDE, _PENDING_534, _AS_ROOT)
     ] == []

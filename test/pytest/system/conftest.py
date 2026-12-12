@@ -638,8 +638,12 @@ _SHARED_ENV = ("CM_SYSTEM_BASE_URL", "CM_SYSTEM_CONFIG_REPO", "CM_SYSTEM_SOURCES
 
 # 略過理由的類別（#531）。`check_external_mode.py` 用同樣的字判，
 # 改這裡要一起改那裡。
+#
+# `PENDING_534`（#535）：外部做不到、等 #534 由維護者決定處置的那幾則。檢查不把它算紅，
+# 結尾的摘要照樣逐則列出、印數量；仍以 `SERVER_SIDE` 略過的就紅。
 OWN_SERVICE = "類別 1：每則自己的服務"
 SERVER_SIDE = "類別 2：在測試行程裡改動服務端"
+PENDING_534 = "類別 2（等維護者決定，#534）"
 REPO_ON_DISK = "類別 3：測試端直接讀寫設定庫"
 AS_ROOT = "以 root 執行"
 UNCLASSIFIED = "未分類"
@@ -647,6 +651,7 @@ UNCLASSIFIED = "未分類"
 # 照略過訊息的開頭分類；先比對到的先算。訊息改了而這裡沒跟上，
 # 會落到「未分類」、被檢查擋下。
 _SKIP_CATEGORIES = (
+    ("等維護者決定（#534）", PENDING_534),
     ("需每則自己起一個服務與設定庫", OWN_SERVICE),
     ("需在測試行程裡改動服務端", SERVER_SIDE),
     ("需就地 monkeypatch", SERVER_SIDE),
