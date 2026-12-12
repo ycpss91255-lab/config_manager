@@ -6034,10 +6034,16 @@ def test_a_broken_schema_file_blocks_saving_and_names_the_file(api, sources_root
 
 
 def _with_steps(api, sources_root, repo, name, fields):
-    """`fields` 是欄位→（舊值的 yaml 寫法, multipleOf）。納管這份內容、產生 schema 骨架，
-    再就地把每個欄位的 schema 換成 number 加那個倍數。"""
-    content = "".join(f"{key}: {old}\n" for key, (old, _) in fields.items()).encode()
-    entry = _with_schema(api, sources_root, name, content)
+    """`fields` 是欄位→（舊值的寫法, multipleOf）。依 `name` 的副檔名納管成 yaml 或 json、
+    產生 schema 骨架，再就地把每個欄位的 schema 換成 number 加那個倍數。"""
+    if name.endswith(".json"):
+        text = json.dumps({key: json.loads(old) for key, (old, _) in fields.items()}) + "\n"
+        entry = _onboard_as(api, sources_root, name, text.encode(), "json")
+        drafted = _post(api, f"/api/configs/{entry['uid']}/schema", {})
+        entry = {**entry, "schema": drafted["schema"]}
+    else:
+        content = "".join(f"{key}: {old}\n" for key, (old, _) in fields.items()).encode()
+        entry = _with_schema(api, sources_root, name, content)
     schema_file = pathlib.Path(repo) / entry["schema"]
     schema = json.loads(schema_file.read_text(encoding="utf-8"))
     for key, (_, step) in fields.items():
@@ -6122,9 +6128,11 @@ def test_an_integer_beyond_double_is_judged_without_a_server_error(api, sources_
     # 方向 7（讀碼推論，動工先量）：main 上 `10**309 / 0.1` 丟 OverflowError、
     # 回裸 500（本文是純文字，不解析）。舊值是整數的欄位，才不會在套改動時先被
     # keep_double 轉成 float。照十進位 10**309 ÷ (1/10) = 10**310 是整數，是倍數，存得成。
+    # 用 json：yaml 寫出 310 位數的那一行會被換行、留下行尾空白，被第 1 層擋成 422
+    # （#532，和倍數判斷無關；#532 修好後可補 yaml）。被擋時印出回應本文，條件仍只要求 200。
     _clear_drafts(api)
     entry = _with_steps(
-        api, sources_root, repo, "multiple_beyond_double.yaml", {"count": ("3", 0.1)},
+        api, sources_root, repo, "multiple_beyond_double.json", {"count": ("3", 0.1)},
     )
     try:
         try:
