@@ -6134,6 +6134,258 @@ def test_a_broken_schema_still_shows_the_values_and_says_what_is_wrong(api, sour
     assert entry["schema"] in detail["schema_error"] and "下一步" in detail["schema_error"]
 
 
+# ── T9：schema 裡指向外部的 `$ref` 在 schema 檢查時就擋，不連網、不讀檔（#525）──────
+# 驗證時能用的只有那一份 schema 本身（需求檔 §3.3.5、§2.2）。遠端的參照由測試自己起的伺服器
+# 回應、記下每個請求；伺服器的對照那 1 個之外，整則不該再收到任何請求。
+
+_NUM = {"type": "integer", "maximum": 1}
+
+
+@contextlib.contextmanager
+def _ref_server():
+    """回 (位址, 收到的請求路徑)；`/num.json` 與 `/s/num.json` 回 `_NUM`，其他 404。
+
+    在自己的執行緒回應，收到請求先記下再回應——回應送出時那一筆一定已經記了。進來先從
+    測試自己連一次，確定記得到。"""
+    hits = []
+    body = json.dumps(_NUM).encode("utf-8")
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            found = self.path in ("/num.json", "/s/num.json")
+            self.send_response(_OK if found else _NOT_FOUND)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            if found:
+                self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        with urllib.request.urlopen(f"{base}/num.json", timeout=_TIMEOUT) as reply:
+            reply.read()
+        assert hits == ["/num.json"], f"對照的那一次沒有記到：{hits}"
+        yield base, hits
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _count_is(node, top=None):
+    """把骨架裡 `count` 的 schema 換成 `node`；`top` 另加在頂層（`$id`、`$defs`）。"""
+
+    def change(schema):
+        return {**schema, **(top or {}), "properties": {**schema["properties"], "count": node}}
+
+    return change
+
+
+@contextlib.contextmanager
+def _swapped_schema(api, repo, entry, change):
+    """就地把設定庫裡的 schema 檔換成 `change(骨架)`；結束時清草稿、寫回原本的位元組、解除納管。"""
+    schema_file = pathlib.Path(repo) / entry["schema"]
+    original = schema_file.read_bytes()
+    schema_file.write_text(json.dumps(change(json.loads(original))), encoding="utf-8")
+    try:
+        yield schema_file
+    finally:
+        _clear_drafts(api)
+        schema_file.write_bytes(original)
+        _send(api, "DELETE", f"/api/configs/{entry['uid']}")
+
+
+def _answer(call):
+    """呼叫一次端點，回 (狀態碼, 回應或 detail)；不是 JSON 的錯誤本文照原文回。"""
+    try:
+        return _OK, call()
+    except urllib.error.HTTPError as error:
+        text = error.read().decode("utf-8")
+        try:
+            return error.code, json.loads(text).get("detail", text)
+        except ValueError:
+            return error.code, text
+
+
+def _save_count(api, uid, value):
+    return _answer(lambda: _post(api, "/api/drafts", {"uid": uid, "edits": {"count": value}}))
+
+
+def _names_ref(text, ref, where="count"):
+    """訊息指出那個參照：它的值、在 schema 裡的位置、下一步（放進同一份 schema 的 `$defs`）。"""
+    # 比「#/$defs/」不比「$defs」：參照放在 `$defs` 底下時，位置本身就含「$defs」。
+    wanted = (ref, where, "#/$defs/", "下一步：")
+    return isinstance(text, str) and all(part in text for part in wanted)
+
+
+def _refused_naming(outcome, schema_file, ref, where="count"):
+    """(狀態碼, 是不是結構化的 `{message, file}`、file 是那份 schema、message 指出那個參照)。"""
+    status, detail = outcome
+    named = (
+        isinstance(detail, dict)
+        and detail.get("file") == str(schema_file)
+        and _names_ref(detail.get("message"), ref, where)
+    )
+    return status, named
+
+
+def test_a_remote_ref_is_refused_at_the_schema_check_and_never_fetched(api, sources_root, repo):
+    # 修之前：GET 的 schema_error 是 null，存 5 被抓回來的上限 1 擋成 422、存 1 通過（量過）。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, "ref_remote.yaml")
+    uid = entry["uid"]
+    with _ref_server() as (base, hits):
+        ref = f"{base}/num.json"
+        with _swapped_schema(api, repo, entry, _count_is({"$ref": ref})) as schema_file:
+            error = _get(api, f"/api/configs/{uid}")["schema_error"]
+            saves = [_save_count(api, uid, value) for value in (5, 1)]
+            drafted = uid in _draft_uids(api)
+
+    assert (
+        _names_ref(error, ref),
+        [_refused_naming(saved, schema_file, ref) for saved in saves],
+        drafted,
+        len(hits),
+    ) == (True, [(_SERVER_ERROR, True), (_SERVER_ERROR, True)], False, 1)
+
+
+def test_with_a_draft_neither_the_detail_nor_promotion_fetches_a_remote_ref(
+    api, sources_root, repo
+):
+    # 草稿是在骨架 schema 時存的，之後 schema 才換成遠端參照。有草稿時 GET 會跑驗證：這裡只看
+    # 它不抓，狀態碼與本文不在這張（#525「限定」）。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, "ref_remote_draft.yaml")
+    uid = entry["uid"]
+    _post(api, "/api/drafts", {"uid": uid, "edits": {"count": 1}})
+    with _ref_server() as (base, hits):
+        ref = f"{base}/num.json"
+        with _swapped_schema(api, repo, entry, _count_is({"$ref": ref})) as schema_file:
+            _answer(lambda: _get(api, f"/api/configs/{uid}"))
+            on_detail = len(hits) - 1
+            promoted = _answer(lambda: _post(api, "/api/promote", {}))
+            kept = uid in _draft_uids(api)
+            target = pathlib.Path(entry["target"]).read_bytes()
+
+    assert (
+        on_detail, _refused_naming(promoted, schema_file, ref), kept, target, len(hits)
+    ) == (0, (_SERVER_ERROR, True), True, b"count: 3\n", 1)
+
+
+def test_specifying_a_type_does_not_fetch_a_remote_ref(api, sources_root, repo):
+    # 內容要有 `name`：沒有的話指定型別在檢查之前就回 422，走不到驗證。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, "ref_remote_type.yaml", b"count: 3\nname: a\n")
+    with _ref_server() as (base, hits):
+        ref = f"{base}/num.json"
+        change = _count_is({"$ref": ref})
+
+        def with_name(schema):
+            changed = change(schema)
+            return {**changed, "properties": {**changed["properties"], "name": {"type": "string"}}}
+
+        with _swapped_schema(api, repo, entry, with_name) as schema_file:
+            specified = _answer(lambda: _specify(api, entry["uid"], "name", "string"))
+
+    assert (_refused_naming(specified, schema_file, ref), len(hits)) == ((_SERVER_ERROR, True), 1)
+
+
+@pytest.mark.parametrize("action", ["adopt", "adopt_draft"])
+def test_adopting_the_target_does_not_fetch_a_remote_ref(api, sources_root, repo, action):
+    # 目標在介面外改成 1（偏離），再把 schema 換成遠端參照。來源複本、目標都不動，也不載入草稿。
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, f"ref_remote_{action}.yaml")
+    target = pathlib.Path(entry["target"])
+    target.write_bytes(b"count: 1\n")
+    source = pathlib.Path(repo) / entry["source"]
+    before = source.read_bytes()
+    with _ref_server() as (base, hits):
+        ref = f"{base}/num.json"
+        with _swapped_schema(api, repo, entry, _count_is({"$ref": ref})) as schema_file:
+            path = f"/api/configs/{entry['uid']}/resolve"
+            adopted = _answer(lambda: _post(api, path, {"action": action}))
+            after = (source.read_bytes(), target.read_bytes(), entry["uid"] in _draft_uids(api))
+
+    assert (_refused_naming(adopted, schema_file, ref), after, len(hits)) == (
+        (_SERVER_ERROR, True), (before, b"count: 1\n", False), 1
+    )
+
+
+# 其他指向外部的寫法：(換 schema 的方式, 訊息裡要有的值, 位置)。`file` 是本機暫存檔的 file: URI。
+_EXTERNAL = {
+    "file": lambda base, file: (_count_is({"$ref": file}), file, "count"),
+    "relative": lambda base, file: (_count_is({"$ref": "num.json"}), "num.json", "count"),
+    "dynamic": lambda base, file: (
+        _count_is({"$dynamicRef": f"{base}/num.json"}), f"{base}/num.json", "count"
+    ),
+    # 頂層 `$id` 讓相對的 `num.json` 解析成 `<伺服器>/s/num.json`：看解析後的 URI，不看寫法。
+    "id-relative": lambda base, file: (
+        _count_is({"$ref": "num.json"}, {"$id": f"{base}/s/"}), "num.json", "count"
+    ),
+    # 沒有被任何欄位用到、驗證時不會去抓的也擋（方向 1 不分會不會抓）。
+    "unused-defs": lambda base, file: (
+        _count_is({"type": "integer"}, {"$defs": {"remote_num": {"$ref": f"{base}/num.json"}}}),
+        f"{base}/num.json",
+        "remote_num",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_EXTERNAL))
+def test_other_external_refs_are_refused_the_same_way(api, sources_root, repo, tmp_path, case):
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, f"ref_external_{case}.yaml")
+    num = tmp_path / "num.json"
+    num.write_text(json.dumps(_NUM), encoding="utf-8")
+    with _ref_server() as (base, hits):
+        change, ref, where = _EXTERNAL[case](base, num.as_uri())
+        with _swapped_schema(api, repo, entry, change) as schema_file:
+            error = _get(api, f"/api/configs/{entry['uid']}")["schema_error"]
+            saved = _save_count(api, entry["uid"], 5)
+
+    assert (
+        _names_ref(error, ref, where), _refused_naming(saved, schema_file, ref, where), len(hits)
+    ) == (True, (_SERVER_ERROR, True), 1)
+
+
+# 同一份 schema 文件裡就解得到的參照照舊可用（方向 3）：(換 schema 的方式)。伺服器沒有
+# `/n.json`、`/s/n.json` 這兩個路徑，有人去抓就會記到。
+_INTERNAL = {
+    "pointer": lambda base: _count_is({"$ref": "#/$defs/n"}, {"$defs": {"n": _NUM}}),
+    "anchor": lambda base: _count_is({"$ref": "#n"}, {"$defs": {"n": {**_NUM, "$anchor": "n"}}}),
+    "embedded-id": lambda base: _count_is(
+        {"$ref": f"{base}/n.json"}, {"$defs": {"n": {**_NUM, "$id": f"{base}/n.json"}}}
+    ),
+    "relative-id": lambda base: _count_is(
+        {"$ref": "n.json"}, {"$id": f"{base}/s/", "$defs": {"n": {**_NUM, "$id": "n.json"}}}
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_INTERNAL))
+def test_refs_that_resolve_inside_the_same_schema_still_work(api, sources_root, repo, case):
+    _clear_drafts(api)
+    entry = _with_schema(api, sources_root, f"ref_internal_{case}.yaml")
+    with (
+        _ref_server() as (base, hits),
+        _swapped_schema(api, repo, entry, _INTERNAL[case](base)),
+    ):
+        error = _get(api, f"/api/configs/{entry['uid']}")["schema_error"]
+        over, within = (_save_count(api, entry["uid"], value) for value in (5, 1))
+
+    assert (
+        error,
+        (over[0], "大於上限 1" in json.dumps(over[1], ensure_ascii=False)),
+        within[0],
+        len(hits),
+    ) == (None, (_UNPROCESSABLE, True), _OK, 1)
+
+
 # ── T9：有草稿時 schema 讀不出來，單筆內容同沒有草稿時（#529）────────────────────────
 # 值與草稿照回、`schema_error` 說原因與下一步，不回 500。存草稿、進版照舊擋（護欄那一則）。
 
