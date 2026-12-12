@@ -261,9 +261,10 @@ def _refuse_nowhere_refs(schema: object) -> None:
 
 # ── 在同一個值上繞成迴圈的參照（#528）────────────────────────────────
 # 驗證時 `$ref`／`$dynamicRef` 拿同一個值去驗指到的 schema（jsonschema 的 `_validate_reference`：
-# `lookup` 之後 `descend` 同一個 instance）；`allOf`／`anyOf`／`oneOf`／`not`、`if`／`then`／`else`、
-# `dependentSchemas` 也是。一路都停在同一個值上又繞回來，驗證就停不下來，最後是 `RecursionError`
-# 變成裸 500。這是 schema 本身的錯（不變式 2）：在 schema 檢查時就說出迴圈上的參照。
+# `lookup` 之後 `descend` 同一個 instance）；`allOf`／`anyOf`／`oneOf`／`not`、
+# `if`／`then`／`else`、`dependentSchemas` 也是。一路都停在同一個值上又繞回來，驗證就停不下來，
+# 最後是 `RecursionError` 變成裸 500。這是 schema 本身的錯（不變式 2）：在 schema 檢查時就說出
+# 迴圈上的參照。
 #
 # 做法：每個子 schema 是一個點，停在同一個值上的那幾種關鍵字是邊，找有向迴圈（強連通分量）。
 # 往下一層的（`properties`、`items`、`contains` 等）不是邊：至少經過一步往下一層的遞迴，資料
@@ -403,15 +404,20 @@ def _strongly_connected(steps: Mapping[int, list[_Step]]) -> list[list[int]]:
                     low[node] = min(low[node], index[target])
                 continue
             if low[node] == index[node]:
-                group: list[int] = []
-                while not group or group[-1] != node:
-                    group.append(stack.pop())
-                    on_stack.discard(group[-1])
-                groups.append(group)
+                groups.append(_pop_group(stack, on_stack, node))
             if work:
                 parent = work[-1][0]
                 low[parent] = min(low[parent], low[node])
     return groups
+
+
+def _pop_group(stack: list[int], on_stack: set[int], node: int) -> list[int]:
+    """從堆疊上取出以 `node` 為根的那一個分量。"""
+    group: list[int] = []
+    while not group or group[-1] != node:
+        group.append(stack.pop())
+        on_stack.discard(group[-1])
+    return group
 
 
 def check_schema(text: str, fmt: str, schema: Mapping[str, object]) -> list[Problem]:
