@@ -6132,7 +6132,7 @@ def test_an_integer_beyond_double_is_judged_without_a_server_error(api, sources_
             status, said = _OK, ""
         except urllib.error.HTTPError as error:
             status, said = error.code, error.read().decode("utf-8", "replace")
-        assert (status, said) == (_OK, "")
+        assert status == _OK, said
     finally:
         _clear_drafts(api)
 
