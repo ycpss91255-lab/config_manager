@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 
 from fastapi import FastAPI, HTTPException, Request
@@ -21,6 +22,7 @@ from config_manager.api.schema import as_specified
 from config_manager.api.shapes import as_problem, draft_sha, drafts_view
 from config_manager.core.drafts import Owner, Stage, discard, promote, save_draft
 from config_manager.core.errors import (
+    DoubleOutOfRange,
     DraftInvalid,
     DraftNotFound,
     OverrideRequired,
@@ -121,25 +123,43 @@ def register_drafts(app: FastAPI, repo: str, editing: Editing) -> None:
             return _promote_all(repo, root_prefixes(repo), me, editing, expected)
 
 
-def _apply_edits(parsed: Parsed, edits: dict[str, object], uid: str, source: str) -> None:
+def _apply_edits(
+    parsed: Parsed,
+    edits: dict[str, object],
+    schema: Mapping[str, object] | None,
+    uid: str,
+    source: str,
+) -> None:
     """把每一筆改動套到來源複本上。值寫不出「讀回還是同一個值」的樣子（F15／F16：ini 的多行、
-    兩種三引號、或寫完讀回不一樣）→ 422，detail 與第 1 層驗證同形、`problems` 指名那個欄位
-    （`path`），介面據此標在那一列；草稿不存、來源複本不動。"""
-    for path, value in edits.items():
+    兩種三引號、或寫完讀回不一樣；double 欄位的整數超出 double 的範圍，#530）→ 422，detail 與
+    第 1 層驗證同形、`problems` 指名那個欄位（`path`），介面據此標在那一列；草稿不存、來源複本不動。
+    人工指定 double 的欄位先經 `as_specified` 轉成小數，它擋下的也走同一條路。"""
+    try:
+        specified = as_specified(schema, edits)
+    except DoubleOutOfRange as error:
+        raise _unrepresentable(error, error.path or "", uid, source) from error
+    for path, value in specified.items():
         try:
             set_value(parsed, path, value)
         except UnrepresentableValue as error:
-            message, _, suggestion = str(error).partition("下一步：")
-            problem = Problem(None, message.rstrip("。"), suggestion, path=path)
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "message": f"草稿「{uid}」沒有存下：{error}",
-                    "uid": uid,
-                    "file": source,
-                    "problems": [as_problem(problem)],
-                },
-            ) from error
+            raise _unrepresentable(error, path, uid, source) from error
+
+
+def _unrepresentable(
+    error: UnrepresentableValue, path: str, uid: str, source: str
+) -> HTTPException:
+    """寫不出的值 → 422，`problems` 指名那筆改動的路徑（`_apply_edits` 的兩條路共用）。"""
+    message, _, suggestion = str(error).partition("下一步：")
+    problem = Problem(None, message.rstrip("。"), suggestion, path=path)
+    return HTTPException(
+        status_code=422,
+        detail={
+            "message": f"草稿「{uid}」沒有存下：{error}",
+            "uid": uid,
+            "file": source,
+            "problems": [as_problem(problem)],
+        },
+    )
 
 
 def _save_draft(
@@ -160,7 +180,7 @@ def _save_draft(
     checks = replace(checks_for(repo, entry, payload.overrides), owner=owner)
     try:
         parsed = parse(read_source_copy(repo, entry.source), entry.format)
-        _apply_edits(parsed, as_specified(checks.schema, payload.edits), payload.uid, entry.source)
+        _apply_edits(parsed, payload.edits, checks.schema, payload.uid, entry.source)
         text = dump(parsed)
     except UnknownPath as error:
         # 路徑指不到值：送錯的請求 → 422，訊息已含路徑與下一步。

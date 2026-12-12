@@ -38,6 +38,7 @@ from ruamel.yaml.nodes import MappingNode, ScalarNode, SequenceNode
 from ruamel.yaml.representer import RoundTripRepresenter
 
 from config_manager.core.errors import (
+    DoubleOutOfRange,
     NonFiniteNumber,
     ParseError,
     SyntaxParse,
@@ -659,6 +660,15 @@ def set_value(parsed: Parsed, path: str, value: object) -> None:
             "下一步：以 yaml／json／toml／ini 之一納管，或整檔替換"
         )
     segments = _segments(path)
+    try:
+        _set_value(parsed, segments, value, path)
+    except DoubleOutOfRange as error:
+        # double 欄位的整數轉不成小數（#530）：`keep_double` 不知道路徑，這裡補上、訊息才指得出欄位。
+        raise DoubleOutOfRange(path) from error
+
+
+def _set_value(parsed: Parsed, segments: list[str | int], value: object, path: str) -> None:
+    """依格式把值寫進去（`set_value` 的本體）。"""
     match parsed.fmt:
         case "json":
             parsed.document = _json_with(cast(str, parsed.document), segments, value, path)

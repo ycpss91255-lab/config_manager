@@ -27,6 +27,7 @@ from pydantic_core import PydanticSerializationError
 from ruamel.yaml.comments import TaggedScalar
 from tomlkit.items import Bool
 
+from config_manager.core.errors import DoubleOutOfRange
 from config_manager.core.yaml_constructor import yaml12_scalar
 
 
@@ -38,7 +39,7 @@ def keep_double(value: object, old: object) -> object:
     bool 是 int 的子類別，明確排除。
     """
     if isinstance(old, float) and isinstance(value, int) and not isinstance(value, bool):
-        return float(value)
+        return as_double(value)
     # 整個清單替換（#46）：原本是 double 清單的，新元素寫成整數樣子也要帶小數點——與單一欄位
     # 同一條規則，清單裡新增的那一項才不會變成 ROS 讀不了的 int。
     if (
@@ -48,10 +49,22 @@ def keep_double(value: object, old: object) -> object:
         and any(isinstance(item, float) for item in old)
     ):
         return [
-            float(item) if isinstance(item, int) and not isinstance(item, bool) else item
+            as_double(item) if isinstance(item, int) and not isinstance(item, bool) else item
             for item in value
         ]
     return value
+
+
+def as_double(value: int) -> float:
+    """整數轉成 double；超出 double 能表示的範圍（約 ±1.8e308）→ `DoubleOutOfRange`（#530）。
+
+    `float()` 轉不了會丟 `OverflowError`，沒人接就是裸 500。現值是小數的欄位（`keep_double`）與
+    人工指定 double 的欄位（`api/schema.as_specified`）共用這一支；路徑由呼叫端補。
+    """
+    try:
+        return float(value)
+    except OverflowError as error:
+        raise DoubleOutOfRange from error
 
 
 def twins(value: list[object], old: Sequence[object]) -> list[int | None]:
