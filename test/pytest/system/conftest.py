@@ -7,8 +7,8 @@
 2. `docker build --target runtime-test` —— 對**建好的映像**跑，`CM_SYSTEM_BASE_URL`
    指向映像內已經起好的服務。那才是 PDF §3.6.1 軸 2 對 System 的定義：
    「整個建好的映像，端到端」。
-3. `./script/test.sh --part api-external` —— 起服務指令模式：每一個後端都照
-   `CM_SYSTEM_START_COMMAND` 另起一個行程（檔尾那一段），不帶覆蓋率。
+3. `./script/test.sh --part api-external`、`--part web-external` —— 起服務指令模式：每一個
+   後端都照 `CM_SYSTEM_START_COMMAND` 另起一個行程（檔尾那一段），不帶覆蓋率（#531、#537）。
 
 第 1 點現在算得進數字了：覆蓋率的 `source` 是整個 `src/config_manager`（`pyproject.toml`），
 `api/` 也在 `script/coverage_gate.sh` 的四層下限（各 85）之內。所以這一層的 `api/routes`
@@ -615,8 +615,10 @@ def restarted(repo, api):
 #   --repo <設定庫>  --port <埠，只綁 127.0.0.1>
 #   --mode deployment|development
 #   [--runtime-dir <執行期目錄>]  [--access-log <每個請求一行的紀錄檔>]
+#   [--origin <允許的來源>]...
 #
-# 允許的來源（CORS）不帶，用後端的預設：就地起的夾具也都用預設。
+# 允許的來源（CORS）只有 `test_web.py` 帶（頁面所在的來源，#537）；這個檔的夾具
+# 都不帶，用後端的預設，和就地起時一樣。
 # 白名單根也不帶：和就地起時一樣，由測試端先種進設定庫的
 # `allowed-roots.toml` 再起服務。現行 Python 後端的指令是
 # `python test/pytest/system/start_backend.py`。
@@ -679,7 +681,7 @@ def _start_command() -> list[str]:
 
 
 @contextlib.contextmanager
-def _started(repo, *, mode=DEPLOYMENT, runtime_dir=None, access_log=None):
+def _started(repo, *, mode=DEPLOYMENT, runtime_dir=None, access_log=None, origins=()):
     """照指令另起一個後端、等它答話，回它的位址；離開時收掉那個行程。"""
     port = _free_port()
     argv = [*_start_command(), "--repo", str(repo), "--port", str(port), "--mode", mode]
@@ -687,6 +689,8 @@ def _started(repo, *, mode=DEPLOYMENT, runtime_dir=None, access_log=None):
         argv += ["--runtime-dir", str(runtime_dir)]
     if access_log is not None:
         argv += ["--access-log", str(access_log)]
+    for origin in origins:
+        argv += ["--origin", origin]
     process = subprocess.Popen(argv)
     base = f"http://127.0.0.1:{port}"
     try:
@@ -699,6 +703,33 @@ def _started(repo, *, mode=DEPLOYMENT, runtime_dir=None, access_log=None):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+
+
+@pytest.fixture
+def started_backend(request):
+    """`test_web.py` 的 `api` 用（#537）。
+
+    沒設起服務的指令是 `None`（就地起），設了是 `_started`。
+    設了指令而規格收 `monkeypatch`，在這裡以第 2 類略過、
+    不起服務：那些規格在測試行程裡替換產品函式，另起的行程
+    不受影響（比照 `api_fresh`）。略過訊息與判斷都留在這個檔，
+    `skip_category` 照舊認得。
+    """
+    if not _start_command():
+        return None
+    if "monkeypatch" in request.fixturenames:
+        pytest.skip(_PATCHES_THE_SERVER)
+    return _started
+
+
+@pytest.fixture
+def in_process_backend_needed():
+    """規格要在測試行程裡改後端的 LockBox（時鐘、逾時）。
+
+    設了起服務的指令就以第 2 類略過（#537）。
+    """
+    if _start_command():
+        pytest.skip(_ANOTHER_PROCESS)
 
 
 def skip_category(reason: str) -> str:
