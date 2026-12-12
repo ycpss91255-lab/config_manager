@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from config_manager.api.attributes import register_attributes
 from config_manager.api.host_name import register_host_name
-from config_manager.api.checks import checks_for, content_warnings, source_warnings
+from config_manager.api.checks import content_warnings, draft_warnings, source_warnings
 from config_manager.api.drafts import register_drafts
 from config_manager.api.drift import register_drift
 from config_manager.api.history import (
@@ -34,7 +34,7 @@ from config_manager.api.history import (
 from config_manager.api.left_behind import register_left_behind
 from config_manager.api.schema import register_schema, schema_view
 from config_manager.api.browser import ticket_of
-from config_manager.api.shapes import as_problem, owner_view
+from config_manager.api.shapes import owner_view
 from config_manager.api.search import register_search
 from config_manager.api.lock import (
     EDITING_HEADER,
@@ -62,10 +62,8 @@ from config_manager.core.errors import (
 )
 from config_manager.core.inference import Ambiguity, find_ambiguous, infer_types
 from config_manager.core.models import AllowedRoot, FileEntry, Permissions
-from config_manager.core.problem import WARNING
 from config_manager.core.roles import DEPLOYMENT, MAINTAIN_ROOTS, MODES
 from config_manager.core.parse import Parsed, parse, values
-from config_manager.core.validate import check
 from config_manager.core.state import State
 from config_manager.core.utf8 import decode
 from config_manager.core.whitelist import decide
@@ -566,11 +564,10 @@ def _config_detail(
             )
             detail["draft_touched_by"] = [owner_view(who, viewer) for who in draft.touched_by]
             # 這份草稿此刻的警告（第 3 層的規則等，#44）：重開面板要看得到還有哪些要填理由。
-            gate = checks_for(repo, entry)
-            found = check(
-                draft.text, draft.fmt, rules=gate.rules, schema=gate.schema, lintrc=gate.lintrc
-            )
-            detail["draft_warnings"] = [as_problem(p) for p in found if p.severity == WARNING]
+            # schema 或 `.lintrc.toml` 讀不出來時值照回、不回 500（#529）：見 `draft_warnings`。
+            found, unusable = draft_warnings(repo, entry, draft)
+            detail["draft_warnings"] = found
+            detail["warnings"] = [*cast(list[object], detail["warnings"]), *unusable]
     except (OSError, UnicodeDecodeError, SyntaxParse, RecursionError) as error:
         # 來源複本讀不到／解析不了：伺服器端資料的問題，非請求端能修——帶檔名與下一步的 500。
         raise source_unreadable(entry, error) from error
