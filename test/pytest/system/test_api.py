@@ -6129,10 +6129,10 @@ def test_an_integer_beyond_double_is_judged_without_a_server_error(api, sources_
     try:
         try:
             _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"count": 10**309}})
-            status = _OK
+            status, said = _OK, ""
         except urllib.error.HTTPError as error:
-            status = error.code
-        assert status == _OK
+            status, said = error.code, error.read().decode("utf-8", "replace")
+        assert (status, said) == (_OK, "")
     finally:
         _clear_drafts(api)
 
