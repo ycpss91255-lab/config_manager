@@ -6176,7 +6176,7 @@ def test_a_broken_schema_with_a_draft_still_shows_the_values_and_the_draft(
         _clear_drafts(api)
 
 
-def _refusal(api, path, payload):
+def _write_refused(api, path, payload):
     """寫入被擋時的（狀態碼, `file`）；沒被擋回 "accepted"。"""
     try:
         _post(api, path, payload)
@@ -6199,8 +6199,8 @@ def test_saving_and_promoting_with_a_broken_schema_stay_refused_and_keep_the_dra
         schema_file.write_text("{ not json", encoding="utf-8")
 
         refused = [
-            _refusal(api, "/api/drafts", {"uid": entry["uid"], "edits": {"count": 5}}),
-            _refusal(api, "/api/promote", {}),
+            _write_refused(api, "/api/drafts", {"uid": entry["uid"], "edits": {"count": 5}}),
+            _write_refused(api, "/api/promote", {}),
         ]
 
         kept = [draft["uid"] for draft in _get(api, "/api/drafts")["drafts"]]
@@ -6809,7 +6809,7 @@ def test_an_unusable_lintrc_blocks_saving_with_a_structured_error_naming_it(
 
 
 def _lintrc_named(detail):
-    """單筆內容的頂層 `warnings` 有沒有一則指名 `.lintrc.toml`、帶下一步；回應是狀態碼時回 False。"""
+    """頂層 `warnings` 有沒有一則指名 `.lintrc.toml`、帶下一步；回應是狀態碼時回 False。"""
     if isinstance(detail, int):
         return False
     return any(
