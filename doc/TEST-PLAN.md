@@ -1043,15 +1043,38 @@ T19 用 `PATH` 上的假 `docker` 只看得到 hook **呼叫了什麼**，看不
 - **CI**：`api` job 的 `specs` 步驟在就地那一段之後跑 `--part api-external <i>/<n>`（同一個分片，
   前一段紅了照跑）。它設指令、`CM_SYSTEM_CLI_COMMAND` 與 `PYTHONPATH`，跑完再以
   `test/pytest/system/check_external_mode.py`（不以 `test_` 開頭，只在這裡指名執行）檢查略過清單。
-- **還會略過的只剩三類**，略過清單照略過訊息的開頭分類、印在結尾：
+- **還會略過的只剩兩類**，略過清單照略過訊息的開頭分類、印在結尾：
   - 等維護者決定（#534）：外部造不出同一種失敗、要產品注入點或換測試環境的那幾則（下面「外部注入故障」）。
     檢查不把它算紅，結尾的摘要逐則列出、印數量。
-  - 類別 3：測試端直接讀寫服務的設定庫（規則檔、schema 檔、`.lintrc.toml` 等）。
   - 以 root 執行時才略過的權限規格（和外部模式無關）。
 
   有規格因類別 1（要這一則自己的服務）略過、有規格在測試行程裡起服務（`uvicorn.Server.run`）、
-  有規格仍以類別 2（在測試行程裡改動服務端）略過（#535），或有略過訊息分不出類別，檢查就紅。
-  類別 3 的改寫是 #334 S0a 後續的 issue。
+  有規格仍以類別 2（在測試行程裡改動服務端）略過（#535）、有規格以類別 3（測試端直接讀寫設定庫）
+  略過（#536），或有略過訊息分不出類別，檢查就紅。
+- **磁碟上的設定庫與執行期目錄是合約（#536）。** 第 5 步的計畫是兩個後端共用磁碟上的同一份資料、寫出的檔案
+  逐位元組相容（#334 留言 7613785257），所以直接讀寫設定庫的規格不改成只經 HTTP，而是在外部模式也照跑：
+  - **測試怎麼拿到路徑**：
+
+    | 夾具 | 就地 | 起服務指令模式 | `runtime-test` |
+    |---|---|---|---|
+    | `repo`（設定庫） | session 的暫存目錄，服務就地起在它上面 | `CM_SYSTEM_CONFIG_REPO`：共用後端以 `--repo` 帶進的同一個路徑 | `CM_SYSTEM_CONFIG_REPO=/tmp/config-repo`，和服務的 `CM_CONFIG_REPO` 相同 |
+    | `sources_root`（白名單根） | session 的暫存目錄 | `CM_SYSTEM_SOURCES_ROOT`：種進那份設定庫 `allowed-roots.toml` 的根 | `CM_SYSTEM_SOURCES_ROOT=/tmp/sources`，和 `CM_ALLOWED_ROOTS` 相同 |
+    | 執行期目錄 | `host_name_service`、`test_web.py` 的 `api` 各自的暫存目錄 | 同左，以 `--runtime-dir` 帶給另起的服務 | `host_name_service` 就地起（只設位址時另起不了） |
+
+    路徑字面相同，所以規格比對服務回的檔名（例如 schema 檔壞掉時的 `detail.file`）在三處都成立。
+    規格直接寫規則檔、schema 檔、`.lintrc.toml`、`allowed-roots.toml`、清單檔與來源複本，直接讀 git log 與 HEAD；
+    白名單根的上一層那一則寫在 `sources_root` 的上一層。這些規格只經 HTTP、讀寫檔案與跑 `git` 子行程，不碰測試行程
+    裡的產品物件，就地模式本來就是「測試寫磁碟、服務讀磁碟」，所以服務在不在測試行程裡，走的是同一條路。
+  - **執行期目錄的檔**（`start-id`、`host-candidate.json`）也算合約：切換過渡期，Rust 後端要讀 Python 留下的檔，
+    重啟後也要接得上。測試以起服務指令帶進的執行期目錄讀寫它們（`test_api.py` 的 `host_name_service`、`test_web.py`
+    的主機名稱那幾則）。
+  - **讀回狀態的 import 只當讀檔工具**：`test_api.py` 的 `load_config_list`、`load_allowed_roots`，`test_web.py` 的
+    `load_config_list`、`core_parse`，在測試行程裡解析磁碟上的檔，不經服務行程，也不改服務的狀態。依據：11/14 定案
+    （#334 留言 6871949511）第 6 點「合約測試維持 Python」；換成 Rust 後端時它們讀的是 Rust 寫出的檔，那些檔要和
+    Python 寫出的逐位元組相容（#334 留言 7613785257）。
+  - **限定**：讀回狀態的 import 照留，只到計畫的 Z 塊（拿掉 Python，#349）之前成立；到時 `config_manager.core.*`
+    不在了，要另外定，留給 Z 塊。
+  - `runtime-test` 也跑這一批（同一個容器、都是 root、路徑相同），build job 因此多跑這些規格（#430 的建置時間）。
 - **外部注入故障（#535）。** 寫出、還原、記錄的失敗不在測試行程裡替換產品函式，改在共用的檔案系統上從
   服務行程外面造（`test/pytest/system/external_faults.py`，`test_api.py` 與 `test_web.py` 共用）：
   - 目標所在的目錄設成不可寫：寫出要先在那個目錄開暫存檔，開不了就寫不進去。只讓第 k 份寫不進去時，
@@ -1068,7 +1091,7 @@ T19 用 `PATH` 上的假 `docker` 只看得到 hook **呼叫了什麼**，看不
     （含排隊通知）、uid 用盡；另有 #534 原本兩組以外的兩組——回滾後核對工作樹與索引失敗（reset 成功之後、
     `git status` 之前沒有服務會跑的 hook）、還原時設擁有者被拒（要目標屬於別的帳號，得改容器設定）。
 - 只設 `CM_SYSTEM_BASE_URL`、沒設指令時（`runtime-test`）照舊：需要自己服務的規格略過，
-  `api_developing` 等夾具在測試行程裡起服務，略過清單與檢查都不動作。
+  `api_developing` 等夾具在測試行程裡起服務，略過清單與檢查都不動作。直接讀寫設定庫的規格在這裡照跑（#536）。
 
 **先前放在 `test/bats/runtime/`，那是錯的兩次。** 一是 `runtime` 不是層級——設計
 §3.6.1 軸 2 只有 unit／integration／system／acceptance，而這些規格斷言的範圍是
@@ -1399,6 +1422,8 @@ schema、後端在 #40（欄位表套用 schema）之前不會送 `options`—�
   執行期目錄就是規格看得到的同一個目錄：設定頁的規格直接讀服務寫的 `start-id`、寫 `host-candidate.json`。
   `--origin` 是 #531 那一組之後多出來的旗標，Rust 後端也要收：頁面綁在隨機埠，不放行它，頁面的每一發請求都被
   跨來源擋下。
+- **讀回狀態的 import**（`load_config_list`、`core_parse`）只當讀檔工具，執行期目錄的檔算合約：見 T9 的
+  「磁碟上的設定庫與執行期目錄是合約（#536）」。
 - **CI**：`web-e2e` 的 matrix 分成 `part: [web, web-external]` 兩段、各 12 片（`--part web <i>/<n>` 與
   `--part web-external <i>/<n>`，同一個 n）。外部段不帶覆蓋率、不上傳 `ci-part-*`，跑完以
   `check_external_mode.py` 檢查略過清單。覆蓋率（頁面的 V8 與後端的 Python）只收就地段。

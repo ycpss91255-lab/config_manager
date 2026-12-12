@@ -628,7 +628,9 @@ def restarted(repo, api):
 # 沒設 `CM_SYSTEM_BASE_URL` 時，共用的 `api` 也在 `pytest_configure`
 # 照指令起，再把位址、設定庫、白名單根設成 `CM_SYSTEM_BASE_URL`、
 # `CM_SYSTEM_CONFIG_REPO`、`CM_SYSTEM_SOURCES_ROOT`——之後就和對著映像跑
-# （`runtime-test`）走同一條外部分支，既有的略過條件不必改。
+# （`runtime-test`）走同一條外部分支，既有的略過條件不必改。`repo`、
+# `sources_root` 因此在兩種外部模式下都是服務那一份設定庫與白名單根，路徑
+# 字面相同；直接讀寫它們的規格照跑，不略過（#536）。
 #
 # 這個模式另外記下每一則略過的規格與理由、在測試行程裡起服務
 # （`uvicorn.Server.run`）的規格，印在結尾；有 `CM_SYSTEM_SKIP_REPORT`
@@ -643,6 +645,9 @@ _SHARED_ENV = ("CM_SYSTEM_BASE_URL", "CM_SYSTEM_CONFIG_REPO", "CM_SYSTEM_SOURCES
 #
 # `PENDING_534`（#535）：外部做不到、等 #534 由維護者決定處置的那幾則。檢查不把它算紅，
 # 結尾的摘要照樣逐則列出、印數量；仍以 `SERVER_SIDE` 略過的就紅。
+#
+# `REPO_ON_DISK`（#536）：已經沒有規格以這一類略過。前綴留著，之後有人又加回
+# 這類略過，會分到這一類、被檢查以類別 3 擋下，比「未分類」清楚。
 OWN_SERVICE = "類別 1：每則自己的服務"
 SERVER_SIDE = "類別 2：在測試行程裡改動服務端"
 PENDING_534 = "類別 2（等維護者決定，#534）"
