@@ -15,9 +15,9 @@ yaml／toml／json 的等價內容，結果一致。每個問題除了行號與�
 
 import pytest
 
-from config_manager.core.errors import SyntaxParse
+from config_manager.core.errors import SchemaInvalid, SyntaxParse
 from config_manager.core.parse import parse
-from config_manager.core.schema_check import field_hints
+from config_manager.core.schema_check import ensure_valid_schema, field_hints
 from config_manager.core.validate import check
 
 
@@ -695,3 +695,87 @@ def test_yaml_1_2_strings_fit_a_schema_that_wants_strings():
     }
 
     assert check("eq: =\nmg: <<\ns: !!str 0x1F\n", "yaml", schema=schema) == []
+
+
+# ── schema 檢查：指向這份 schema 以外的 `$ref`／`$dynamicRef` 就擋（#525）──────────────
+# 驗證時不連網、不讀檔，能用的只有那一份 schema 本身（需求檔 §3.3.5、§2.2）。界線看解析後的
+# URI：解析後屬於同一份文件（根、或嵌入的 `$id`）的照收，其他的都擋，不分會不會真的去抓。
+
+
+def _fields(count, **top):
+    return {**top, "type": "object", "properties": {"count": count}}
+
+
+_REMOTE = "https://example.invalid/num.json"
+_PLAIN = "http://example.invalid/num.json"
+_FTP = "ftp://example.invalid/num.json"
+
+# 每格：(schema, 訊息裡要有的值, 位置裡要有的一段)。
+_EXTERNAL_REFS = {
+    "http": (_fields({"$ref": _PLAIN}), _PLAIN, "count"),
+    "https": (_fields({"$ref": _REMOTE}), _REMOTE, "count"),
+    "ftp": (_fields({"$ref": _FTP}), _FTP, "count"),
+    "file": (_fields({"$ref": "file:///tmp/num.json"}), "file:///tmp/num.json", "count"),
+    "relative": (_fields({"$ref": "defs.json"}), "defs.json", "count"),
+    "relative-pointer": (_fields({"$ref": "./a.json#/x"}), "./a.json#/x", "count"),
+    "urn": (_fields({"$ref": "urn:example:elsewhere"}), "urn:example:elsewhere", "count"),
+    "dynamic": (_fields({"$dynamicRef": _REMOTE}), _REMOTE, "count"),
+    # 擋只認幾種開頭、只掃淺層的修法：參照藏在 items 底下的 allOf 裡。
+    "nested": (
+        _fields({"type": "array", "items": {"allOf": [{"$ref": _REMOTE}]}}),
+        _REMOTE,
+        "allOf",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_EXTERNAL_REFS))
+def test_a_ref_outside_the_schema_document_is_refused_naming_it(case):
+    schema, ref, where = _EXTERNAL_REFS[case]
+
+    with pytest.raises(SchemaInvalid) as raised:
+        ensure_valid_schema(schema)
+
+    # I/O 層包裝時只帶 reason，所以值、位置與下一步（放進同一份 schema 的 $defs）都要在 reason 裡。
+    reason, message = raised.value.reason, str(raised.value)
+    assert (
+        all(part in reason for part in (ref, where, "$defs")), "下一步：" in message
+    ) == (True, True)
+
+
+_N = {"type": "integer", "maximum": 1}
+
+# 同一份文件裡就解得到的參照照收（方向 3）。
+_INTERNAL_REFS = {
+    "pointer": _fields({"$ref": "#/$defs/n"}, **{"$defs": {"n": _N}}),
+    "anchor": _fields({"$ref": "#n"}, **{"$defs": {"n": {**_N, "$anchor": "n"}}}),
+    "embedded-http-id": _fields(
+        {"$ref": "https://x/n.json"}, **{"$defs": {"n": {**_N, "$id": "https://x/n.json"}}}
+    ),
+    "embedded-urn-id": _fields(
+        {"$ref": "urn:example:n"}, **{"$defs": {"n": {**_N, "$id": "urn:example:n"}}}
+    ),
+    "pointer-under-urn-root": _fields(
+        {"$ref": "#/$defs/n"}, **{"$id": "urn:example:root", "$defs": {"n": _N}}
+    ),
+    "relative-to-embedded-id": _fields(
+        {"$ref": "n.json"}, **{"$id": "https://x/s/", "$defs": {"n": {**_N, "$id": "n.json"}}}
+    ),
+    "dynamic": _fields(
+        {"$dynamicRef": "#n"}, **{"$defs": {"n": {**_N, "$dynamicAnchor": "n"}}}
+    ),
+    # `$schema` 不是參照：寫 meta-schema 的網址照收。
+    "meta-schema-declared": _fields(
+        {"type": "integer"}, **{"$schema": "https://json-schema.org/draft/2020-12/schema"}
+    ),
+    # 不是參照、不該誤擋：欄位名字就叫 `$ref`（內容裡有這個鍵時，產生的骨架就長這樣）、
+    # const／default 裡長得像參照的資料。
+    "field-named-ref": {"type": "object", "properties": {"$ref": {"type": "string"}}},
+    "const-data": _fields({"const": {"$ref": _REMOTE}}),
+    "default-data": _fields({"type": "object", "default": {"$ref": _REMOTE}}),
+}
+
+
+@pytest.mark.parametrize("case", list(_INTERNAL_REFS))
+def test_refs_inside_the_same_schema_document_and_ref_shaped_data_are_accepted(case):
+    assert ensure_valid_schema(_INTERNAL_REFS[case]) is None
