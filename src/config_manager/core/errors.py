@@ -321,6 +321,25 @@ class SameSpelledKeys(UnrepresentableValue):
     """
 
 
+class DoubleOutOfRange(UnrepresentableValue):
+    """整數要寫進 double 欄位，卻超出 double 能表示的範圍（約 ±1.8e308），轉不成小數（#530）。
+
+    double 欄位的整數要先轉成 float 才寫得出小數點（現值是小數的 `keep_double`、
+    人工指定 double 的 `as_specified`）；轉不了的不能默默寫成整數（就是 double
+    要避免的型別錯誤），也不能回裸 500（不變式 2）。是 `UnrepresentableValue` 的
+    一種：存草稿照同一條路回 422、指名那個欄位。`path` 是那筆改動的路徑；
+    `core/value_match` 不知道路徑，由 `set_value` 補上。
+    """
+
+    def __init__(self, path: str | None = None) -> None:
+        self.path = path
+        where = "新值" if path is None else f"「{path}」的新值"
+        super().__init__(
+            f"{where}是超出小數（double）能表示的範圍的整數，寫不成小數。"
+            "下一步：把值改小到小數（double）能表示的範圍（約 ±1.8e308）以內"
+        )
+
+
 class DraftError(Exception):
     """T18 草稿層的錯誤基底（#18）。與 ParseError／ConfigListError 分族：講的是編輯階段裡的
     草稿操作，處置是改草稿內容或指對 uid，不是改檔案或清單檔。"""
