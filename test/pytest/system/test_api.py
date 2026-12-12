@@ -6179,7 +6179,7 @@ def _refused_beyond_double(api, uid, edits, field):
     return (status, named), said
 
 
-_NAMED = (_UNPROCESSABLE, (True, True, True, True, True))
+_BEYOND_DOUBLE_NAMED = (_UNPROCESSABLE, (True, True, True, True, True))
 
 
 @pytest.mark.parametrize(
@@ -6205,7 +6205,7 @@ def test_an_integer_beyond_double_into_a_double_field_is_refused_by_name(
     entry = _onboard_as(api, sources_root, name, content, fmt)
     try:
         got, said = _refused_beyond_double(api, entry["uid"], edits, field)
-        assert got == _NAMED, said
+        assert got == _BEYOND_DOUBLE_NAMED, said
     finally:
         _clear_drafts(api)
 
@@ -6228,7 +6228,7 @@ def test_an_integer_beyond_double_into_a_field_specified_as_double_is_refused_by
     try:
         _specify(api, entry["uid"], "count", "float")
         got, said = _refused_beyond_double(api, entry["uid"], {"count": 10**309}, "count")
-        assert got == _NAMED, said
+        assert got == _BEYOND_DOUBLE_NAMED, said
     finally:
         _clear_drafts(api)
 
