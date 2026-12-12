@@ -326,12 +326,20 @@ jobs:
   web-e2e:
     # test_web.py（瀏覽器端到端）依收集順序輪流分成幾份，一份一個 job，分法與 api 相同。
     # 不分的話它一支就要十分鐘，整個 CI 等的就是它。
+    #
+    # 兩段各自分片（#537）：part 是 web（就地起服務，帶覆蓋率，結果給 gate）或 web-external
+    # （起服務指令模式，每則照指令另起後端，再檢查略過清單；不帶覆蓋率、不上傳 ci-part-*）。
+    # 外部段每則多一次起行程，接在就地段後面同一個 job 會超過 #358 的「約 3 分鐘內」，所以
+    # 另成一片。份數只寫在 shard 這一處：<n> 是 job-total 的一半（兩段同一個 n），就地段的
+    # 份數錯了由 gate 擋，外部段和它同一個 n、同一份輪流規則。紅燈仍落在 web-e2e 的 specs
+    # （merge-gate 認 job 名去掉括號的部分）。
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        part: [web, web-external]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     runs-on: ubuntu-latest
-    # 分片識別進擁有者的鍵（#356）：少了它，六份分片拿到同一個鍵。
+    # 分片識別進擁有者的鍵（#356）：少了它，各份分片拿到同一個鍵。
     env:
       CM_CI_SHARD: ${{ strategy.job-index }}
     steps:
@@ -347,13 +355,15 @@ jobs:
           CM_TEST_IMAGE_CACHE: gha
           CM_TEST_IMAGE_TAG: ${{ env.CM_CI_KEY }}
       - name: specs
-        run: ./script/test.sh --part web "$(( JOB_INDEX + 1 ))/${JOB_TOTAL}"
+        run: ./script/test.sh --part "${PART}" "${SHARD}/$(( JOB_TOTAL / 2 ))"
         env:
           CM_TEST_IMAGE_PREBUILT: "1"
           CM_TEST_IMAGE_TAG: ${{ env.CM_CI_KEY }}
-          JOB_INDEX: ${{ strategy.job-index }}
+          PART: ${{ matrix.part }}
+          SHARD: ${{ matrix.shard }}
           JOB_TOTAL: ${{ strategy.job-total }}
-      - uses: actions/upload-artifact@v7
+      - if: matrix.part == 'web'
+        uses: actions/upload-artifact@v7
         with:
           name: ci-part-web-${{ matrix.shard }}
           path: ci-parts/

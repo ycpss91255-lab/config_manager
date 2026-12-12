@@ -183,8 +183,25 @@ def runtime(tmp_path):
 
 
 @pytest.fixture
-def api(repo, site, runtime):
-    """真的 FastAPI 服務，只放行頁面所在的那個來源。"""
+def api(repo, site, runtime, request):
+    """真的 FastAPI 服務，只放行頁面所在的那個來源。
+
+    設了起服務的指令時照指令另起（#537）：帶進設定庫、
+    頁面所在的來源與執行期目錄（規格直接讀寫那個目錄裡的
+    `start-id`、`host-candidate.json`）。收 `monkeypatch`
+    的規格由 conftest 的 `started_backend` 以第 2 類略過。
+    沒設時就地起。
+
+    只在設了指令時才向 conftest 要 `started_backend`：
+    `test/bats/integration/` 的探針以 `-p test_web` 把這個檔
+    當外掛載入，載不到 system 的 conftest。判斷與略過訊息
+    仍在 conftest，這裡只看指令有沒有設。
+    """
+    if os.environ.get("CM_SYSTEM_START_COMMAND"):
+        started_backend = request.getfixturevalue("started_backend")
+        with started_backend(repo, origins=(site,), runtime_dir=runtime) as base:
+            yield base
+        return
     port = _free_port()
     config = uvicorn.Config(
         create_app(str(repo), (site,), runtime_dir=str(runtime)),
@@ -904,7 +921,9 @@ def test_development_mode_starts_no_idle_watch(open_page, listing):
     assert page.evaluate("idleTimer") is None
 
 
-def test_ten_idle_minutes_on_the_real_backend_end_the_page_session(open_page, listing):
+def test_ten_idle_minutes_on_the_real_backend_end_the_page_session(
+    open_page, listing, in_process_backend_needed
+):
     # 不換回答、真的把後端的時鐘撥過 10 分鐘：頁面下一次問就被退出；重新整理仍說明原因；重新輸入
     # 身分後取得得到編輯階段（後端已釋放）。
     page = _entered(open_page, listing)
@@ -10640,7 +10659,7 @@ def test_promoting_only_your_own_drafts_does_not_ask(open_page, repo):
 
 
 def test_after_a_renew_timeout_the_banner_says_whether_the_drafts_are_still_there(
-    open_page, api, repo
+    open_page, api, repo, in_process_backend_needed
 ):
     # F7：續期逾時轉唯讀時，橫幅依實際狀態說草稿還在不在——還在：「會接回」；被別人清掉：「已不在」。
     _listing_many(repo, {"a": "count: 3\n"})

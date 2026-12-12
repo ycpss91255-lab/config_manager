@@ -1035,7 +1035,8 @@ T19 用 `PATH` 上的假 `docker` 只看得到 hook **呼叫了什麼**，看不
 - **指令要能帶進的設定**（`conftest.py` 在指令後面接上；以後的 Rust 後端要收同樣的旗標）：
   `--repo <設定庫>`、`--port <埠>`（只綁 127.0.0.1）、`--mode deployment|development`，
   需要時再加 `--runtime-dir <執行期目錄>`（`host_name_service`）與 `--access-log <檔>`
-  （`api_logging`；每個請求一行，附加寫入，測試端讀檔）。允許的來源（CORS）不帶，用後端的預設；
+  （`api_logging`；每個請求一行，附加寫入，測試端讀檔）。允許的來源（CORS）在這裡不帶，用後端的預設；
+  `test_web.py` 以 `--origin <來源>`（可給多次）帶頁面所在的來源（T11，#537）。
   白名單根也不帶，和就地起時一樣由測試端先種進設定庫的 `allowed-roots.toml`。
 - **起現行 Python 後端的指令**是 `python test/pytest/system/start_backend.py`。不用
   `config_manager.api.cli serve`：它設不到執行期目錄，紀錄行也只寫 stderr。
@@ -1373,6 +1374,24 @@ CLI 是 HTTP 端點的 client（ADR-00000009），**其測試不重複驗證業�
 schema、後端在 #40（欄位表套用 schema）之前不會送 `options`——現在沒有任何使用者路徑走得到它，
 所以 T11 不測；#40 接上時補「`enum` → 下拉選單，選不到不存在的值」那一列。寫在這裡，免得日後以為
 它被驗過了。
+
+**起服務指令模式（#537）。** 同一份 `test_web.py` 也以 T10 的起服務指令模式跑：設了
+`CM_SYSTEM_START_COMMAND`，`api` 夾具照指令另起後端，不在測試行程裡以 `create_app` 起。頁面所在的靜態
+伺服器 `site` 與 `stalled_body` 的假服務是 `http.server`，不是後端，照舊在測試行程裡。
+
+- **指令帶進的設定**：T10 那一組，再加 `--origin <頁面所在的來源>` 與 `--runtime-dir <這則的執行期目錄>`。
+  執行期目錄就是規格看得到的同一個目錄：設定頁的規格直接讀服務寫的 `start-id`、寫 `host-candidate.json`。
+  `--origin` 是 #531 那一組之後多出來的旗標，Rust 後端也要收：頁面綁在隨機埠，不放行它，頁面的每一發請求都被
+  跨來源擋下。
+- **CI**：`web-e2e` 的 matrix 分成 `part: [web, web-external]` 兩段、各 12 片（`--part web <i>/<n>` 與
+  `--part web-external <i>/<n>`，同一個 n）。外部段不帶覆蓋率、不上傳 `ci-part-*`，跑完以
+  `check_external_mode.py` 檢查略過清單。覆蓋率（頁面的 V8 與後端的 Python）只收就地段。
+- **還會略過的只剩兩類**：
+  - 類別 2：在測試行程裡改動服務端。收 `monkeypatch` 的規格（`_left_behind_page` 那一組，注入
+    `os.chown`、`promote_io`、`drift_io` 的失敗）與改 `LockBox` 時鐘的兩則（`in_process_backend_needed`）。
+    歸改動服務端的後續票。
+  - 以 root 執行時才略過的權限規格（`_ROOT_READS_THROUGH`，和外部模式無關）。
+  `check_external_mode.py` 另有一則，`test_web.py` 有這兩類以外的略過就紅。
 
 ---
 
