@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, cast
+from urllib.parse import urldefrag, urljoin
 
 from jsonschema import Draft202012Validator, validators
 from jsonschema.exceptions import SchemaError, ValidationError
@@ -97,6 +98,119 @@ def ensure_valid_schema(schema: object) -> None:
             "下一步：請開發者依訊息修正 schema 檔，修好之前這份 config 不能修改",
             reason,
         ) from error
+    _refuse_outside_refs(schema)
+
+
+# ── 參照（`$ref`／`$dynamicRef`，#525）──────────────────────────────
+# 驗證時能用的只有傳進來的那一份 schema：核心層不連網、不讀檔
+# （需求檔 §3.3.5、N-4），schema 也要跟著設定庫退版（§2.2）。所以解析後
+# 不屬於同一份文件的參照，在 schema 檢查時就擋，不等到驗證時才去抓
+# （不變式 2）。界線看解析後的 URI、不看寫法：同一份文件指的是根與
+# 嵌入的 `$id`。
+#
+# 只沿著 2020-12 放子 schema 的位置往下走，和 referencing 的 DRAFT202012
+# 同一組關鍵字（jsonschema 用它解析參照）；base URI 跟著 `$id` 換，參照
+# 的解析也照它的寫法。`const`、`default` 這類資料位置，以及 `properties`
+# 底下的欄位名字，都不是參照。
+
+_ONE_SCHEMA = frozenset({
+    "additionalProperties", "contains", "contentSchema", "else", "if", "items", "not",
+    "propertyNames", "then", "unevaluatedItems", "unevaluatedProperties",
+})
+_SCHEMA_LIST = frozenset({"allOf", "anyOf", "oneOf", "prefixItems"})
+_SCHEMA_MAP = frozenset({
+    "$defs", "definitions", "dependentSchemas", "patternProperties", "properties",
+})
+_REF_KEYWORDS = ("$ref", "$dynamicRef")
+
+_Where = tuple[str | int, ...]
+
+
+@dataclass(frozen=True)
+class SchemaRef:
+    """schema 裡的一個參照：位置、原本的寫法、解析後指向的文件（不含片段）。"""
+
+    where: _Where
+    value: str
+    document: str
+
+
+@dataclass(frozen=True)
+class SchemaRefs:
+    """一份 schema 裡的全部參照，以及這份文件自己的資源。
+
+    資源是根與每個嵌入的 `$id`，都是解析後的 URI。
+    """
+
+    documents: frozenset[str]
+    refs: tuple[SchemaRef, ...]
+
+    @classmethod
+    def of(cls, schema: object) -> SchemaRefs:
+        documents: set[str] = set()
+        refs: list[SchemaRef] = []
+        pending: list[tuple[object, str, _Where]] = [(schema, "", ())]
+        while pending:
+            node, base, where = pending.pop()
+            if not isinstance(node, Mapping):
+                continue
+            own = node.get("$id")
+            if isinstance(own, str):
+                base = urljoin(base, own.rstrip("#"))
+            documents.add(base)
+            refs += [
+                SchemaRef((*where, keyword), node[keyword], _document_of(base, node[keyword]))
+                for keyword in _REF_KEYWORDS
+                if isinstance(node.get(keyword), str)
+            ]
+            pending += [(child, base, (*where, *key)) for key, child in _subschemas(node)]
+        return cls(frozenset(documents), tuple(sorted(refs, key=lambda ref: str(ref.where))))
+
+    def outside(self) -> list[SchemaRef]:
+        """解析後不屬於這份文件的參照——要抓別的東西才解得到。"""
+        return [ref for ref in self.refs if ref.document not in self.documents]
+
+
+def _document_of(base: str, ref: str) -> str:
+    if ref.startswith("#"):
+        return base
+    return urldefrag(urljoin(base, ref)).url
+
+
+def _subschemas(node: Mapping[str, object]) -> list[tuple[_Where, object]]:
+    found: list[tuple[_Where, object]] = []
+    for key, value in node.items():
+        if key in _ONE_SCHEMA:
+            found.append(((key,), value))
+        elif key in _SCHEMA_LIST and isinstance(value, list):
+            found += [((key, index), child) for index, child in enumerate(value)]
+        elif key in _SCHEMA_MAP and isinstance(value, Mapping):
+            found += [((key, str(name)), child) for name, child in value.items()]
+    return found
+
+
+def _refuse_outside_refs(schema: object) -> None:
+    outside = SchemaRefs.of(schema).outside()
+    if not outside:
+        return
+    named = "、".join(
+        "／".join(str(part) for part in ref.where)
+        + f"「{ref.value}」"
+        + ("" if ref.document == ref.value else f"（解析後是 {ref.document}）")
+        for ref in outside
+    )
+    reason = (
+        f"{named} 指向這份 schema 以外；"
+        "驗證時不連網、不讀檔，只用這一份 schema。"
+        "要用就把被參照的內容放進同一份 schema 的 $defs，"
+        "改成「#/$defs/<名字>」的參照"
+    )
+    raise SchemaInvalid(
+        f"schema 本身不能用（{reason}）。"
+        f"下一步：把 {outside[0].value} 的內容"
+        "放進同一份 schema 的 $defs，改用 #/$defs/ 開頭的參照",
+        reason,
+    )
 
 
 def check_schema(text: str, fmt: str, schema: Mapping[str, object]) -> list[Problem]:
