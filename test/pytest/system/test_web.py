@@ -4252,6 +4252,31 @@ def test_a_broken_schema_is_announced_in_the_panel_while_the_values_stay_visible
     assert page.input_value(_param_value("count")) == "3"
 
 
+def test_a_broken_schema_with_a_draft_is_announced_while_the_draft_value_stays_visible(
+    open_page, repo
+):
+    # 有草稿時也一樣（#529）：重開面板明說存不了、指名那份檔案，看得到的是草稿的值。
+    _listing_with_schema(repo, "count: 3\n", {"count": {"type": "integer"}})
+    page = _open_panel(open_page())
+    page.fill(_param_value("count"), "4")
+    _save(page)
+    page.wait_for_selector(_draft_dot(_PARAM_UID), state="visible")
+    (repo / ".schemas" / f"{_PARAM_UID}.json").write_text("{ not json", encoding="utf-8")
+    page.reload()
+    page.wait_for_selector("[data-testid='config-tree']", state="visible")
+
+    _opened(page, _PARAM_UID)
+
+    failed = page.is_visible(f"[data-testid='panel-error-{_PARAM_UID}']")
+    banner = "" if failed else page.inner_text(
+        f"[data-testid='panel-{_PARAM_UID}'] [data-testid='panel-schema-error']"
+    )
+    value = None if failed else page.input_value(_param_value("count"))
+    assert (failed, "存不了" in banner, f".schemas/{_PARAM_UID}.json" in banner, value) == (
+        False, True, True, "4",
+    )
+
+
 # ── W3 人工指定型別（#285、ADR-00000021）──────────────────────────────────────
 # 推斷只看得到當下的值；開發者在型別欄把它改對。指定寫進 schema，逐欄位清除。
 

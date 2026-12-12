@@ -3,7 +3,7 @@
 儲存草稿、進版、偏離處置都要同一組檢查：第 2 層的 schema（#39）與第 3 層的規則（#41）。集中
 在這裡讀，三個呼叫端就不會各讀各的、漏掉其中一層。另有這份在頁面上有沒有欄位表（`has_table`，
 #465）：先納入擋不擋、被擋時的下一步怎麼說，依它而定。還有來源內容的警告（`content_warnings`，
-#507）：GET 與納管都附上。
+#507）：GET 與納管都附上。單筆內容裡草稿此刻的警告（`draft_warnings`，#529）也在這裡算。
 """
 
 from __future__ import annotations
@@ -12,12 +12,15 @@ import re
 from collections.abc import Mapping
 
 from config_manager.api.shapes import as_problem
-from config_manager.core.drafts import Checks
+from config_manager.core.drafts import Checks, Draft
 from config_manager.core.errors import ParseError, SyntaxParse
 from config_manager.core.key_spelling import same_spelled_warnings
 from config_manager.core.models import FileEntry
 from config_manager.core.lintrc import rules_for
 from config_manager.core.parse import Parsed, parse, values
+from config_manager.core.problem import WARNING, Problem
+from config_manager.core.validate import check
+from config_manager.io.errors import LintrcUnparsable, SchemaUnreadable
 from config_manager.io.lintrc import read_lintrc
 from config_manager.io.parsers import read_source
 from config_manager.io.rules import read_rules
@@ -46,6 +49,37 @@ def checks_for(
         reasons=reasons or {},
         lintrc=rules_for(read_lintrc(repo), entry.format, entry.source),
     )
+
+
+# `.lintrc.toml` 讀不出來的訊息裡沒有「。下一步：」時的下一步（`io/lintrc` 的訊息都有，保險用）。
+_LINTRC_NEXT = "修正該檔，或先把它移走以回到預設值"
+
+
+def draft_warnings(
+    repo: str, entry: FileEntry, draft: Draft
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """單筆內容裡這份草稿此刻的警告（#44），與檢查設定讀不出來的說明（`as_problem` 的形狀）。
+
+    單筆內容要讓值看得到（才能退版、解除納管），所以這裡不讓兩種讀不出來的設定變成 500（#529）：
+    - schema 讀不出來：第 2 層不跑。第 2 層只出 error、這裡只留 warning，算出來的警告和 schema
+      好的時候一樣；原因由 `schema_view` 放在 `schema_error`，這裡不重說。
+    - `.lintrc.toml` 讀不出來：第 1 層要套的設定沒有，算不出可信的警告，回空；這次檢查沒跑成要說出來
+      （不靜默略過），第二個回傳值放一則指名那份檔的問題，放進單筆內容頂層的 `warnings`。
+    只接這兩種；驗證時丟的其他例外照舊往外丟。存草稿、進版照舊經 `checks_for` 擋下。
+    """
+    try:
+        lintrc = rules_for(read_lintrc(repo), entry.format, entry.source)
+    except LintrcUnparsable as error:
+        message, _, suggestion = str(error).partition("。下一步：")
+        return [], [as_problem(Problem(None, message, suggestion or _LINTRC_NEXT))]
+    try:
+        schema = read_schema(repo, entry)
+    except SchemaUnreadable:
+        schema = None
+    found = check(
+        draft.text, draft.fmt, rules=read_rules(repo, entry.uid), schema=schema, lintrc=lintrc
+    )
+    return [as_problem(p) for p in found if p.severity == WARNING], []
 
 
 def has_table(source_text: str, fmt: str) -> bool:
