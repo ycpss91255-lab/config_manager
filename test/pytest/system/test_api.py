@@ -6400,8 +6400,7 @@ def test_a_binary_file_can_be_previewed_and_onboarded_as_raw(api, sources_root, 
     assert (preview["format"], preview["field_count"], preview["ambiguities"]) == ("raw", 0, [])
     assert _state_of(api, entry["uid"]) == "in_sync"
     assert _get(api, f"/api/configs/{entry['uid']}")["values"] is None
-    if not os.environ.get("CM_SYSTEM_BASE_URL"):
-        assert (pathlib.Path(repo) / entry["source"]).read_bytes() == _FIRMWARE
+    assert (pathlib.Path(repo) / entry["source"]).read_bytes() == _FIRMWARE
     assert _search(api, "binary")["query"] == "binary"  # 搜尋不被這份二進位檔弄壞
 
 
