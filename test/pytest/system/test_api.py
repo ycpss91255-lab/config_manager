@@ -6369,10 +6369,12 @@ _INTERNAL = {
 def test_refs_that_resolve_inside_the_same_schema_still_work(api, sources_root, repo, case):
     _clear_drafts(api)
     entry = _with_schema(api, sources_root, f"ref_internal_{case}.yaml")
-    with _ref_server() as (base, hits):
-        with _swapped_schema(api, repo, entry, _INTERNAL[case](base)):
-            error = _get(api, f"/api/configs/{entry['uid']}")["schema_error"]
-            over, within = (_save_count(api, entry["uid"], value) for value in (5, 1))
+    with (
+        _ref_server() as (base, hits),
+        _swapped_schema(api, repo, entry, _INTERNAL[case](base)),
+    ):
+        error = _get(api, f"/api/configs/{entry['uid']}")["schema_error"]
+        over, within = (_save_count(api, entry["uid"], value) for value in (5, 1))
 
     assert (
         error,
