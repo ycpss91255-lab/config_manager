@@ -103,6 +103,7 @@ def ensure_valid_schema(schema: object) -> None:
         ) from error
     _refuse_outside_refs(schema)
     _refuse_nowhere_refs(schema)
+    _refuse_ref_loops(schema)
 
 
 # ── 參照（`$ref`／`$dynamicRef`，#525）──────────────────────────────
@@ -224,7 +225,7 @@ def _refuse_outside_refs(schema: object) -> None:
 # 用 referencing 解析——jsonschema 驗證時就是用它解析參照，查的結果和驗證時一致（跳脫、嵌入的
 # `$id`、錨點與 `$dynamicAnchor` 都同一套）。它預設的取用只會丟 `NoSuchResource`，不連網、不讀檔；
 # 外部參照在這之前已經被 `_refuse_outside_refs` 擋下。只解這一層、不追著參照往下走：只有
-# `$ref` 的互指迴圈指得到，不在這裡（#528）。指標走進陣列或字串時它丟 `ValueError`，走進數字、
+# `$ref` 的互指迴圈指得到，由下一段擋（#528）。指標走進陣列或字串時它丟 `ValueError`，走進數字、
 # 布林或 null 時丟 `TypeError`，都不是參照錯誤，一樣算指不到。
 
 
@@ -256,6 +257,161 @@ def _refuse_nowhere_refs(schema: object) -> None:
         f"下一步：補上 {nowhere[0].value} 指的地方，或刪掉這個參照",
         reason,
     )
+
+
+# ── 在同一個值上繞成迴圈的參照（#528）────────────────────────────────
+# 驗證時 `$ref`／`$dynamicRef` 拿同一個值去驗指到的 schema（jsonschema 的 `_validate_reference`：
+# `lookup` 之後 `descend` 同一個 instance）；`allOf`／`anyOf`／`oneOf`／`not`、`if`／`then`／`else`、
+# `dependentSchemas` 也是。一路都停在同一個值上又繞回來，驗證就停不下來，最後是 `RecursionError`
+# 變成裸 500。這是 schema 本身的錯（不變式 2）：在 schema 檢查時就說出迴圈上的參照。
+#
+# 做法：每個子 schema 是一個點，停在同一個值上的那幾種關鍵字是邊，找有向迴圈（強連通分量）。
+# 往下一層的（`properties`、`items`、`contains` 等）不是邊：至少經過一步往下一層的遞迴，資料
+# 有多深就走多深，是合法的樹狀結構，照收。不看迴圈上的 schema 有沒有別的關鍵字；`$defs` 裡沒被
+# 用到的也擋。參照照 jsonschema 驗證時的方式解析（同一個 referencing、`in_subresource` 換 base）；
+# 參照指進 `const` 這類資料位置時，驗證會把它當 schema，所以也補成點。迴圈的找法不遞迴，不會自己
+# 撞上 `RecursionError`。
+
+_IN_PLACE_ONE = frozenset({"not", "if", "then", "else"})
+_IN_PLACE_LIST = frozenset({"allOf", "anyOf", "oneOf"})
+_IN_PLACE_MAP = frozenset({"dependentSchemas"})
+
+# 點：(那份子 schema, 位置, 解析參照用的 resolver)。referencing 沒有公開 `Resolver` 型別，標 Any。
+_Located = tuple[Mapping[str, object], _Where, Any]
+# 一條邊：(指到的點, 經參照時是 (位置, 原值)，經其他關鍵字是 None)。
+_Step = tuple[int, tuple[_Where, str] | None]
+
+
+def _refuse_ref_loops(schema: object) -> None:
+    looped = _looped_refs(schema)
+    if not looped:
+        return
+    named = "、".join(_ref_text(where, value) for where, value in looped)
+    reason = (
+        f"{named} 繞成迴圈：驗證時會在同一個值上一直繞回來、停不下來。"
+        "打斷這個迴圈：把其中一個參照改指別處或刪掉，"
+        "或讓迴圈經過 properties、items 這類往下一層的關鍵字"
+    )
+    raise SchemaInvalid(
+        f"schema 本身不能用（{reason}）。"
+        f"下一步：打斷這個迴圈，例如改掉或刪掉 {_ref_text(*looped[0])}",
+        reason,
+    )
+
+
+def _ref_text(where: _Where, value: str) -> str:
+    return "／".join(str(part) for part in where) + f"「{value}」"
+
+
+def _looped_refs(schema: object) -> list[tuple[_Where, str]]:
+    """迴圈上的參照（位置, 原值），依位置排序；沒有迴圈回空。"""
+    steps = _in_place_steps(schema)
+    found: set[tuple[_Where, str]] = set()
+    for group in _strongly_connected(steps):
+        members = set(group)
+        found |= {
+            ref for node in group for target, ref in steps[node] if target in members and ref
+        }
+    return sorted(found, key=lambda ref: str(ref[0]))
+
+
+def _in_place_steps(schema: object) -> dict[int, list[_Step]]:
+    if not isinstance(schema, Mapping):
+        return {}
+    registry: SchemaRegistry = Registry()
+    resolver = registry.resolver_with_root(DRAFT202012.create_resource(cast(Schema, schema)))
+    nodes: dict[int, _Located] = {}
+    pending = _walk(schema, (), resolver, nodes)
+    steps: dict[int, list[_Step]] = {}
+    while pending:
+        key = pending.pop()
+        node, where, here = nodes[key]
+        found: list[_Step] = [(id(child), None) for child in _in_place_children(node)]
+        for keyword in _REF_KEYWORDS:
+            value = node.get(keyword)
+            if not isinstance(value, str):
+                continue
+            try:
+                resolved = here.lookup(value)
+            except (Unresolvable, ValueError, TypeError):
+                continue  # 指不到的已由 #526 擋；這裡只是不加邊
+            if not isinstance(resolved.contents, Mapping):
+                continue
+            pending += _walk(resolved.contents, (value,), resolved.resolver, nodes)
+            found.append((id(resolved.contents), ((*where, keyword), value)))
+        steps[key] = found
+    return steps
+
+
+def _walk(
+    start: object, where: _Where, resolver: Any, nodes: dict[int, _Located]
+) -> list[int]:
+    """把 `start` 與它底下還沒記過的子 schema 記成點，回新記的點。"""
+    added: list[int] = []
+    pending: list[tuple[object, _Where, Any]] = [(start, where, resolver)]
+    while pending:
+        node, at, here = pending.pop()
+        if not isinstance(node, Mapping) or id(node) in nodes:
+            continue
+        nodes[id(node)] = (node, at, here)
+        added.append(id(node))
+        pending += [
+            (child, (*at, *key), here.in_subresource(DRAFT202012.create_resource(child)))
+            for key, child in _subschemas(node)
+            if isinstance(child, Mapping)
+        ]
+    return added
+
+
+def _in_place_children(node: Mapping[str, object]) -> list[Mapping[str, object]]:
+    """停在同一個值上的子 schema（不含參照）。"""
+    found: list[object] = []
+    for key, value in node.items():
+        if key in _IN_PLACE_ONE:
+            found.append(value)
+        elif key in _IN_PLACE_LIST and isinstance(value, list):
+            found += value
+        elif key in _IN_PLACE_MAP and isinstance(value, Mapping):
+            found += value.values()
+    return [child for child in found if isinstance(child, Mapping)]
+
+
+def _strongly_connected(steps: Mapping[int, list[_Step]]) -> list[list[int]]:
+    """Tarjan 的強連通分量，不遞迴（schema 再深也不會撞上遞迴上限）。"""
+    index: dict[int, int] = {}
+    low: dict[int, int] = {}
+    stack: list[int] = []
+    on_stack: set[int] = set()
+    groups: list[list[int]] = []
+    for start in steps:
+        if start in index:
+            continue
+        work = [(start, 0)]
+        while work:
+            node, position = work.pop()
+            if position == 0:
+                index[node] = low[node] = len(index)
+                stack.append(node)
+                on_stack.add(node)
+            targets = steps[node]
+            if position < len(targets):
+                work.append((node, position + 1))
+                target = targets[position][0]
+                if target not in index:
+                    work.append((target, 0))
+                elif target in on_stack:
+                    low[node] = min(low[node], index[target])
+                continue
+            if low[node] == index[node]:
+                group: list[int] = []
+                while not group or group[-1] != node:
+                    group.append(stack.pop())
+                    on_stack.discard(group[-1])
+                groups.append(group)
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[node])
+    return groups
 
 
 def check_schema(text: str, fmt: str, schema: Mapping[str, object]) -> list[Problem]:
