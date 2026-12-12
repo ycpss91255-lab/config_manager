@@ -16,8 +16,8 @@
 - 沒有規格以類別 2「在測試行程裡改動服務端」略過：外部做得到的改成從服務行程外面注入故障，
   外部做不到的改以「等維護者決定（#534）」略過，那一類不算紅（#535）。
 
-類別的字和 `conftest.py` 的 `OWN_SERVICE`、`SERVER_SIDE`、`PENDING_534`、`AS_ROOT`、`UNCLASSIFIED` 相同，
-改那裡要一起改這裡。
+類別的字和 `conftest.py` 的 `OWN_SERVICE`、`SERVER_SIDE`、`PENDING_534`、`AS_ROOT`、
+`UNCLASSIFIED` 相同，改那裡要一起改這裡。
 """
 
 import json

@@ -410,6 +410,8 @@ def api_fresh(fresh_repo, request):
     另起的行程不受影響，以第 2 類略過。
     """
     if _start_command():
+        if "awaiting_534" in request.fixturenames:
+            pytest.skip(PENDING_PATCH)
         if "monkeypatch" in request.fixturenames:
             pytest.skip(_PATCHES_THE_SERVER)
         with _started(fresh_repo) as base:
@@ -672,7 +674,12 @@ _PATCHES_THE_SERVER = (
     "需在測試行程裡改動服務端：這一則以 monkeypatch 替換產品函式，另起的行程不受影響"
 )
 _ANOTHER_PROCESS = (
-    "需在測試行程裡改動服務端：要改這個服務的 LockBox，照指令另起的行程拿不到"
+    "等維護者決定（#534）：要改這個服務的 LockBox（時鐘、暫停、排隊通知），"
+    "照指令另起的行程拿不到"
+)
+# 收 `monkeypatch`、外部做不到的規格（#535 的逐則表）：參數列最前面放 `awaiting_534`。
+PENDING_PATCH = (
+    "等維護者決定（#534）：這一則要在測試行程裡替換產品函式，外部注入造不出同一種失敗"
 )
 
 _SHARED: dict[str, Any] = {}
@@ -722,9 +729,23 @@ def started_backend(request):
     """
     if not _start_command():
         return None
+    if "awaiting_534" in request.fixturenames:
+        pytest.skip(PENDING_PATCH)
     if "monkeypatch" in request.fixturenames:
         pytest.skip(_PATCHES_THE_SERVER)
     return _started
+
+
+@pytest.fixture
+def awaiting_534():
+    """外部做不到、等 #534 決定處置的規格（#535）。
+
+    設了起服務的指令就以「等維護者決定（#534）」略過。`api_fresh`、`started_backend`
+    也認這個夾具名；放在參數列最前面，在它們之前略過。沒設指令時什麼都不做，
+    規格照舊就地跑。
+    """
+    if _start_command():
+        pytest.skip(PENDING_PATCH)
 
 
 @pytest.fixture
