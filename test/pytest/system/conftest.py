@@ -410,6 +410,8 @@ def api_fresh(fresh_repo, request):
     另起的行程不受影響，以第 2 類略過。
     """
     if _start_command():
+        if "awaiting_534" in request.fixturenames:
+            pytest.skip(PENDING_PATCH)
         if "monkeypatch" in request.fixturenames:
             pytest.skip(_PATCHES_THE_SERVER)
         with _started(fresh_repo) as base:
@@ -638,8 +640,12 @@ _SHARED_ENV = ("CM_SYSTEM_BASE_URL", "CM_SYSTEM_CONFIG_REPO", "CM_SYSTEM_SOURCES
 
 # 略過理由的類別（#531）。`check_external_mode.py` 用同樣的字判，
 # 改這裡要一起改那裡。
+#
+# `PENDING_534`（#535）：外部做不到、等 #534 由維護者決定處置的那幾則。檢查不把它算紅，
+# 結尾的摘要照樣逐則列出、印數量；仍以 `SERVER_SIDE` 略過的就紅。
 OWN_SERVICE = "類別 1：每則自己的服務"
 SERVER_SIDE = "類別 2：在測試行程裡改動服務端"
+PENDING_534 = "類別 2（等維護者決定，#534）"
 REPO_ON_DISK = "類別 3：測試端直接讀寫設定庫"
 AS_ROOT = "以 root 執行"
 UNCLASSIFIED = "未分類"
@@ -647,6 +653,7 @@ UNCLASSIFIED = "未分類"
 # 照略過訊息的開頭分類；先比對到的先算。訊息改了而這裡沒跟上，
 # 會落到「未分類」、被檢查擋下。
 _SKIP_CATEGORIES = (
+    ("等維護者決定（#534）", PENDING_534),
     ("需每則自己起一個服務與設定庫", OWN_SERVICE),
     ("需在測試行程裡改動服務端", SERVER_SIDE),
     ("需就地 monkeypatch", SERVER_SIDE),
@@ -667,7 +674,12 @@ _PATCHES_THE_SERVER = (
     "需在測試行程裡改動服務端：這一則以 monkeypatch 替換產品函式，另起的行程不受影響"
 )
 _ANOTHER_PROCESS = (
-    "需在測試行程裡改動服務端：要改這個服務的 LockBox，照指令另起的行程拿不到"
+    "等維護者決定（#534）：要改這個服務的 LockBox（時鐘、暫停、排隊通知），"
+    "照指令另起的行程拿不到"
+)
+# 收 `monkeypatch`、外部做不到的規格（#535 的逐則表）：參數列最前面放 `awaiting_534`。
+PENDING_PATCH = (
+    "等維護者決定（#534）：這一則要在測試行程裡替換產品函式，外部注入造不出同一種失敗"
 )
 
 _SHARED: dict[str, Any] = {}
@@ -717,9 +729,23 @@ def started_backend(request):
     """
     if not _start_command():
         return None
+    if "awaiting_534" in request.fixturenames:
+        pytest.skip(PENDING_PATCH)
     if "monkeypatch" in request.fixturenames:
         pytest.skip(_PATCHES_THE_SERVER)
     return _started
+
+
+@pytest.fixture
+def awaiting_534():
+    """外部做不到、等 #534 決定處置的規格（#535）。
+
+    設了起服務的指令就以「等維護者決定（#534）」略過。`api_fresh`、`started_backend`
+    也認這個夾具名；放在參數列最前面，在它們之前略過。沒設指令時什麼都不做，
+    規格照舊就地跑。
+    """
+    if _start_command():
+        pytest.skip(PENDING_PATCH)
 
 
 @pytest.fixture

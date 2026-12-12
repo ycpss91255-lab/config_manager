@@ -33,11 +33,11 @@ import urllib.request
 import pytest
 
 import config_manager
+import external_faults as faults
 from config_manager.api import drafts as drafts_api
 from config_manager.core.allowed_roots import load as load_allowed_roots
 from config_manager.core.config_list import load as load_config_list
 from config_manager.core.errors import UidHorizonReached
-from config_manager.io import drift as drift_io
 from config_manager.io import promote as promote_io
 from config_manager.io.errors import TargetNotWritable
 
@@ -1903,7 +1903,7 @@ def test_onboard_after_the_uid_horizon_is_a_500_with_a_message(api, sources_root
     # #257/#231：uid 的 8 碼 base36 空間用盡（2059 之後）→ new_uid 丟 UidHorizonReached。它直接
     # 繼承 Exception、不屬 _onboard_config 上面任何族，先前漏接成裸 500。應映成帶可行動訊息的 500。
     if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地 monkeypatch new_uid，外部映像控不了 server 端模組")
+        pytest.skip("等維護者決定（#534）：uid 用盡要替換 new_uid，外部造不出")
 
     def _horizon(_now):
         raise UidHorizonReached("uid 空間用盡（horizon 2059）。下一步：見 ADR-00000012／#231")
@@ -2106,36 +2106,32 @@ def test_promote_without_drafts_is_a_conflict(api):
     assert exc.value.code == _CONFLICT
 
 
+
 def test_promote_kth_write_failure_restores_targets_and_withdraws_records(
-    api, sources_root, repo, monkeypatch
+    api, sources_root, repo
 ):
     # T9：寫出 N 份、第 k 份失敗 → 前 k−1 份目標還原為進版前內容、已產生的紀錄一併撤銷，
     # 最終狀態與進版前逐位元組相同；回帶訊息的 500、草稿保留供重試。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地 monkeypatch 寫出並讀 HEAD，外部映像控不了 server 端模組")
+    # 第 k 份（k=2）的目標放在自己的子目錄，從服務行程外面設成不可寫（#535）。
+    faults.skip_as_root()
     _clear_drafts(api)
     first = _onboard(api, sources_root, "rollback_a.yaml")
-    second = _onboard(api, sources_root, "rollback_b.yaml", b"speed: 1\n")
+    second_dir = faults.own_dir(sources_root, "rollback_b")
+    second = _onboard(api, sources_root, f"{second_dir}/rollback_b.yaml", b"speed: 1\n")
     _post(api, "/api/drafts", {"uid": first["uid"], "edits": {"max_vel": 1.2}})
     _post(api, "/api/drafts", {"uid": second["uid"], "edits": {"speed": 2}})
     before = _head(repo)
-    real_write = promote_io.write
-    calls = []
     failing_call = 2  # 第 k 份（k=2）：第 1 份已寫出、已記錄，回滾才有東西可還原
 
-    def _second_write_fails(target, content, permissions, roots):
-        calls.append(target)
-        if len(calls) == failing_call:
-            raise TargetNotWritable(f"注入：{target} 寫不進去。下一步：無")
-        real_write(target, content, permissions, roots)
-
-    monkeypatch.setattr(promote_io, "write", _second_write_fails)
-
-    with pytest.raises(urllib.error.HTTPError) as exc:
+    with (
+        faults.read_only(faults.real_dir(second["target"])),
+        pytest.raises(urllib.error.HTTPError) as exc,
+    ):
         _post(api, "/api/promote", {})
 
     assert exc.value.code == _SERVER_ERROR
-    assert "注入" in _detail(exc.value)
+    # 產品對「第 2 份的目錄寫不進去」的說法，指名那個目錄（#535：換掉比對注入自帶的字）
+    assert f"目標目錄無法寫入：{faults.real_dir(second['target'])}" in _detail(exc.value)
     assert pathlib.Path(first["target"]).read_bytes() == b"max_vel: 0.8\n"  # 第 1 份已寫出→還原
     assert pathlib.Path(second["target"]).read_bytes() == b"speed: 1\n"
     assert _head(repo) == before  # 第 1 份的紀錄撤銷
@@ -2180,23 +2176,25 @@ def _repo_state(repo):
 
 
 def test_promote_rollback_restores_mode_and_owner_and_leaves_no_temporary_file(
-    api, sources_root, repo, monkeypatch
+    api, sources_root, repo
 ):
     # T9（F29）：回到進版前不只是位元組——mode、owner／group 也要回來；目錄不留暫存檔；repo 乾淨、
     # 筆數不變。進版前先把第 1 份目標設成 0640（和暫存檔的 0600 不同），差異才看得出來。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地 monkeypatch 寫出並讀 HEAD，外部映像控不了 server 端模組")
+    faults.skip_as_root()
     _clear_drafts(api)
     first = _onboard(api, sources_root, "rollback_mode_a.yaml")
-    second = _onboard(api, sources_root, "rollback_mode_b.yaml", b"speed: 1\n")
+    second_dir = faults.own_dir(sources_root, "rollback_mode_b")
+    second = _onboard(api, sources_root, f"{second_dir}/rollback_mode_b.yaml", b"speed: 1\n")
     os.chmod(first["target"], _MODE_BEFORE_PROMOTE)
     before_stat = os.stat(first["target"])
     _post(api, "/api/drafts", {"uid": first["uid"], "edits": {"max_vel": 1.2}})
     _post(api, "/api/drafts", {"uid": second["uid"], "edits": {"speed": 2}})
     before_repo = _repo_state(repo)
-    _inject_second_write_failure(monkeypatch)
 
-    with pytest.raises(urllib.error.HTTPError) as exc:
+    with (
+        faults.read_only(faults.real_dir(second["target"])),
+        pytest.raises(urllib.error.HTTPError) as exc,
+    ):
         _post(api, "/api/promote", {})
 
     assert exc.value.code == _SERVER_ERROR
@@ -2209,22 +2207,27 @@ def test_promote_rollback_restores_mode_and_owner_and_leaves_no_temporary_file(
 
 
 def test_promote_rollback_does_not_touch_the_config_whose_write_failed(
-    api, sources_root, repo, monkeypatch
+    api, sources_root, repo
 ):
     # T9（F29）：寫出失敗的那一份目標從沒被動過（write 原子、失敗＝沒動），回滾不該再去重寫它——
     # 位元組、mode、inode、修改時間都和進版前相同。否則 root 擁有的目標會被換成服務帳號的檔。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地 monkeypatch 寫出並讀 HEAD，外部映像控不了 server 端模組")
+    # 目錄設成不可寫不動目標檔本身：位元組、inode、修改時間、mode 都不受影響（#535）。
+    faults.skip_as_root()
     _clear_drafts(api)
     first = _onboard(api, sources_root, "rollback_untouched_a.yaml")
-    second = _onboard(api, sources_root, "rollback_untouched_b.yaml", b"speed: 1\n")
+    second_dir = faults.own_dir(sources_root, "rollback_untouched_b")
+    second = _onboard(
+        api, sources_root, f"{second_dir}/rollback_untouched_b.yaml", b"speed: 1\n"
+    )
     os.chmod(second["target"], _MODE_BEFORE_PROMOTE)
     before = os.stat(second["target"])
     _post(api, "/api/drafts", {"uid": first["uid"], "edits": {"max_vel": 1.2}})
     _post(api, "/api/drafts", {"uid": second["uid"], "edits": {"speed": 2}})
-    _inject_second_write_failure(monkeypatch)
 
-    with pytest.raises(urllib.error.HTTPError) as exc:
+    with (
+        faults.read_only(faults.real_dir(second["target"])),
+        pytest.raises(urllib.error.HTTPError) as exc,
+    ):
         _post(api, "/api/promote", {})
 
     assert exc.value.code == _SERVER_ERROR
@@ -2236,37 +2239,34 @@ def test_promote_rollback_does_not_touch_the_config_whose_write_failed(
 
 
 def test_a_rollback_that_cannot_restore_a_target_names_it_and_leaves_it_as_new_content(
-    api, sources_root, repo, monkeypatch
+    api, sources_root, repo
 ):
     # T9（U24 第 2 輪）：第 2 份寫出失敗、回滾還原第 1 份時原子替換也失敗 → 500 的訊息同時列出
     # 殘留的目標路徑、原本的失敗與下一步；被列出的目標此刻**真的是新內容**（不是基準）；
     # 沒列的那份維持基準；HEAD 回到進版前；草稿保留。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地 monkeypatch 寫出並讀 HEAD，外部映像控不了 server 端模組")
+    # 兩份放在同一個子目錄，第 2 筆 commit 時從服務行程外面把它設成不可寫（#535）：第 2 份寫不進去、
+    # 還原第 1 份時也寫不回去。依賴後端執行 git hooks。
+    faults.skip_as_root()
     _clear_drafts(api)
-    first = _onboard(api, sources_root, "rollback_stuck_a.yaml")
-    second = _onboard(api, sources_root, "rollback_stuck_b.yaml", b"speed: 1\n")
+    shared = faults.own_dir(sources_root, "rollback_stuck")
+    first = _onboard(api, sources_root, f"{shared}/rollback_stuck_a.yaml")
+    second = _onboard(api, sources_root, f"{shared}/rollback_stuck_b.yaml", b"speed: 1\n")
     _post(api, "/api/drafts", {"uid": first["uid"], "edits": {"max_vel": 1.2}})
     _post(api, "/api/drafts", {"uid": second["uid"], "edits": {"speed": 2}})
     before = _head(repo)
-    _inject_second_write_failure(monkeypatch)
-    real_replace = promote_io.replace_atomically
 
-    def _restoring_first_target_fails(target, content, **kwargs):
-        if target == first["target"]:
-            raise TargetNotWritable(f"注入：{target} 還原時寫不進去。下一步：無")
-        real_replace(target, content, **kwargs)
-
-    monkeypatch.setattr(promote_io, "replace_atomically", _restoring_first_target_fails)
-
-    with pytest.raises(urllib.error.HTTPError) as exc:
+    with (
+        faults.read_only_at_second_commit(repo, pathlib.Path(sources_root) / shared),
+        pytest.raises(urllib.error.HTTPError) as exc,
+    ):
         _post(api, "/api/promote", {})
 
     assert exc.value.code == _SERVER_ERROR
     # 回滾錯誤的 detail 是物件（#345）：可讀的那一整段在 message（規格變更，不是放寬）。
     detail = _message_of(_detail(exc.value))
-    assert first["target"] in detail and "還原時寫不進去" in detail
-    assert "原本的失敗" in detail and "寫不進去" in detail
+    # 產品對「還原第 1 份時寫回失敗」與「第 2 份寫出失敗」的說法（#535：換掉比對注入自帶的字）
+    assert f"{first['target']}——寫回操作前的內容時失敗" in detail
+    assert "原本的失敗：目標目錄無法寫入" in detail
     assert "下一步" in detail
     assert pathlib.Path(first["target"]).read_bytes() == b"max_vel: 1.2\n"  # 列出的殘留是真的
     assert pathlib.Path(second["target"]).read_bytes() == b"speed: 1\n"
@@ -2281,7 +2281,7 @@ def test_a_rollback_whose_chown_fails_names_the_target_as_left_behind(
     # 不靜默留成服務帳號的檔。原子替換：設不回去就不換上去，目標維持新內容。
     # 服務不以 root 跑，CI 測不到真的設回 root；以注入 PermissionError 觀察「設不回去時怎麼說」。
     if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地 monkeypatch 寫出並讀 HEAD，外部映像控不了 server 端模組")
+        pytest.skip(_CHOWN_PENDING)
     _clear_drafts(api)
     first = _onboard(api, sources_root, "rollback_chown_a.yaml")
     second = _onboard(api, sources_root, "rollback_chown_b.yaml", b"speed: 1\n")
@@ -2611,27 +2611,18 @@ def test_a_real_edit_is_still_saved_and_promoted(api, sources_root):
 
 
 def test_a_real_edit_whose_commit_fails_for_another_reason_is_not_called_unchanged(
-    api, sources_root, monkeypatch
+    api, sources_root, repo
 ):
     # 護欄：真的改了的草稿、進版時 commit 因別的原因失敗（結束碼 1，和
     # 沒東西可記時一樣）→ 照現行回 500、草稿還在，不說成和來源相同。
-    # 換的是 `io/git._git` 底下跑指令的那一層，指令照真的：錯修法寫在
-    # `_git`、`_do_commit`、`record` 或 `write_failures` 都擋得到。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地 monkeypatch 跑 git 的那一層，外部映像控不了 server 端模組")
+    # commit 由設定庫的 commit-msg hook 以結束碼 1 拒絕，git 指令照真的跑（#535）：錯修法寫在
+    # `_git`、`_do_commit`、`record` 或 `write_failures` 都擋得到。依賴後端執行 git hooks。
     _clear_drafts(api)
     entry = _onboard(api, sources_root, "unchanged_guard_commit.yaml")
     _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"max_vel": 0.9}})
-    real_run = subprocess.run
-
-    def _commit_fails(command, *args, **kwargs):
-        if "commit" in command:
-            raise subprocess.CalledProcessError(1, command)
-        return real_run(command, *args, **kwargs)
 
     try:
-        with monkeypatch.context() as patch:
-            patch.setattr(subprocess, "run", _commit_fails)
+        with faults.commit_refused(repo):
             code, text = _answered(lambda: _post(api, "/api/promote", {}))
         kept = _draft_uids(api)
     finally:
@@ -2647,7 +2638,11 @@ def test_a_real_edit_whose_commit_fails_for_another_reason_is_not_called_unchang
 # 期望字句來自 11/9 定稿的恢復指引（cm-verify fix-plan-F36-F38-20261109 第三、十節），
 # 不是從程式抄來的。
 
-_SKIP_EXTERNAL = "需就地 monkeypatch 並讀 HEAD，外部映像控不了 server 端模組"
+# 還原時設擁有者被拒（#535 的逐則表）：要目標屬於別的帳號，外部造不出同一種失敗。
+_CHOWN_PENDING = (
+    "等維護者決定（#534）：還原時設擁有者被拒要目標屬於別的帳號，"
+    "外部造不出同一種失敗"
+)
 
 
 def _realistic_chown_refusals(monkeypatch):
@@ -2685,11 +2680,31 @@ def _promote_left_behind(api, sources_root, repo, monkeypatch, name):
     return first, second, before, (exc.value.code, _message_of(_detail(exc.value)))
 
 
+def _promote_left_behind_from_outside(api, sources_root, repo, name):
+    """同 `_promote_left_behind`，失敗從服務行程外面造（#535）：兩份放同一個子目錄，
+    第 2 筆 commit 時設成不可寫——第 2 份寫不進去、還原第 1 份時也寫不回去。
+    依賴後端執行 git hooks。"""
+    faults.skip_as_root()
+    _clear_drafts(api)
+    shared = faults.own_dir(sources_root, name)
+    first = _onboard(api, sources_root, f"{shared}/{name}_a.yaml")
+    second = _onboard(api, sources_root, f"{shared}/{name}_b.yaml", b"speed: 1\n")
+    _post(api, "/api/drafts", {"uid": first["uid"], "edits": {"max_vel": 1.2}})
+    _post(api, "/api/drafts", {"uid": second["uid"], "edits": {"speed": 2}})
+    before = _head(repo)
+    with (
+        faults.read_only_at_second_commit(repo, pathlib.Path(sources_root) / shared),
+        pytest.raises(urllib.error.HTTPError) as exc,
+    ):
+        _post(api, "/api/promote", {})
+    return first, second, before, (exc.value.code, _message_of(_detail(exc.value)))
+
+
 def test_a_left_behind_message_has_one_next_step_no_doubled_full_stop_and_no_temporary_file(
     api, sources_root, repo, monkeypatch
 ):
     if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip(_SKIP_EXTERNAL)
+        pytest.skip(_CHOWN_PENDING)
     *_, (code, message) = _promote_left_behind(api, sources_root, repo, monkeypatch, "f37_format")
 
     assert (code, message.count("下一步："), "。。" in message, ".config_manager-" in message) == (
@@ -2703,7 +2718,7 @@ def test_a_left_behind_message_names_the_target_the_failed_step_and_the_original
     # 只說「可能留下部分變更」——沒有讀回核對，不斷言目標就是這次要寫入的內容；
     # 原本的失敗自帶的建議照留，但標明是給維護者參考。
     if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip(_SKIP_EXTERNAL)
+        pytest.skip(_CHOWN_PENDING)
     first, second, _, (_, message) = _promote_left_behind(
         api, sources_root, repo, monkeypatch, "f37_names"
     )
@@ -2720,13 +2735,11 @@ def test_a_left_behind_message_names_the_target_the_failed_step_and_the_original
 
 
 def test_a_left_behind_message_asks_to_save_the_current_state_before_the_original_failure(
-    api, sources_root, repo, monkeypatch
+    api, sources_root, repo
 ):
     # 先保存現況（維護者備份目標檔與擁有者、權限到指定位置，保存錯誤與差異），
     # 再把原本的失敗交維護者判斷；不引導新人為了通過而直接改擁有者。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip(_SKIP_EXTERNAL)
-    *_, (_, message) = _promote_left_behind(api, sources_root, repo, monkeypatch, "f37_order")
+    *_, (_, message) = _promote_left_behind_from_outside(api, sources_root, repo, "f37_order")
     save = message.find("先保存現況")
     hand_over = message.find("原本的失敗交給維護者判斷")
 
@@ -2739,15 +2752,13 @@ def test_a_left_behind_message_asks_to_save_the_current_state_before_the_origina
 
 
 def test_when_the_repo_is_fully_restored_the_message_offers_overwrite_or_adopt_then_a_recheck(
-    api, sources_root, repo, monkeypatch
+    api, sources_root, repo
 ):
     # 設定庫已完整退回（附帶檔案全還原、reset 成功、HEAD 等於進版前、工作樹與索引乾淨）這一支，
     # 才提供以來源覆蓋／納入來源、才把來源稱為進版前的內容；最後是重新核對再決定，
     # 不寫「可以再按進版」；還沒有的「未還原」標示（#345）不在這段訊息裡。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip(_SKIP_EXTERNAL)
-    _, _, before, (_, message) = _promote_left_behind(
-        api, sources_root, repo, monkeypatch, "f37_restored"
+    _, _, before, (_, message) = _promote_left_behind_from_outside(
+        api, sources_root, repo, "f37_restored"
     )
 
     assert (
@@ -2790,30 +2801,20 @@ def _restoring_shared_repo(repo):
                         returncode=1)
 
 
-def _write_and_reset_fail(monkeypatch):
-    """目標寫出失敗、回滾時 reset 也失敗：設定庫沒能退回（單一份的操作只有這樣才會回滾未竟）。"""
-
-    def _write_refused(target, content, permissions, roots):
-        raise TargetNotWritable(f"注入：{target} 寫不進去。下一步：無")
-
-    def _reset_refused(repo, sha):
-        raise subprocess.CalledProcessError(128, ["git", "reset", "--hard", sha], stderr="注入")
-
-    monkeypatch.setattr(promote_io, "write", _write_refused)
-    monkeypatch.setattr(promote_io, "reset_hard", _reset_refused)
-
-
 def test_a_left_behind_adopt_names_adopting_and_says_the_drafts_did_not_change(
-    api, sources_root, repo, monkeypatch
+    api, sources_root, repo
 ):
     # 將目標現況納入來源走同一套寫出與回滾：第一行寫這個操作，不寫「進版」；草稿說明是這個操作的；
     # 設定庫沒能退回 → 不提供覆蓋／納入，先由維護者確認設定庫。
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip(_SKIP_EXTERNAL)
-    entry = _drifted(api, sources_root, "f37_adopt.yaml")
+    # 目標寫不進去、reset 失敗都從服務行程外面造（#535）；依賴後端執行 git hooks。
+    faults.skip_as_root()
+    name = f"{faults.own_dir(sources_root, 'f37_adopt')}/f37_adopt.yaml"
+    entry = _drifted(api, sources_root, name)
     with _restoring_shared_repo(repo):
-        _write_and_reset_fail(monkeypatch)
-        with pytest.raises(urllib.error.HTTPError) as exc:
+        with (
+            faults.write_and_reset_refused(repo, entry["target"]),
+            pytest.raises(urllib.error.HTTPError) as exc,
+        ):
             _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt"})
         message = _message_of(_detail(exc.value))
 
@@ -2828,18 +2829,21 @@ def test_a_left_behind_adopt_names_adopting_and_says_the_drafts_did_not_change(
 
 
 def test_a_left_behind_revert_names_reverting_and_says_there_were_no_drafts(
-    api, sources_root, repo, monkeypatch
+    api, sources_root, repo
 ):
-    if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip(_SKIP_EXTERNAL)
+    # 目標寫不進去、reset 失敗都從服務行程外面造（#535）；依賴後端執行 git hooks。
+    faults.skip_as_root()
     _clear_drafts(api)
-    entry = _onboard(api, sources_root, "f37_revert.yaml", b"count: 1\n")
+    name = f"{faults.own_dir(sources_root, 'f37_revert')}/f37_revert.yaml"
+    entry = _onboard(api, sources_root, name, b"count: 1\n")
     _promote_value(api, entry["uid"], "count", 2)
     _promote_value(api, entry["uid"], "count", 3)
     first_cfg = _history(api, entry["uid"])[-1]["sha"]
     with _restoring_shared_repo(repo):
-        _write_and_reset_fail(monkeypatch)
-        with pytest.raises(urllib.error.HTTPError) as exc:
+        with (
+            faults.write_and_reset_refused(repo, entry["target"]),
+            pytest.raises(urllib.error.HTTPError) as exc,
+        ):
             _post(api, f"/api/configs/{entry['uid']}/revert", {"version": first_cfg})
         message = _message_of(_detail(exc.value))
 
@@ -2956,14 +2960,32 @@ def _marks(api):
     return _get(api, "/api/left-behind")
 
 
-def _marked(api, fresh_sources, fresh_repo, monkeypatch, name):
-    """兩份草稿進版：第 2 份寫出時設擁有者被拒、回滾還原第 1 份時也被拒（U24 第 2 輪的實際失敗）
-    → 第 1 份帶「未還原」。注入只在這一段有效。回 (第 1 份, 第 2 份, 回滾錯誤的 detail)。"""
+def _two_drafts(api, fresh_sources, name):
     _clear_drafts(api)
     first = _onboard(api, fresh_sources, f"{name}_a.yaml")
     second = _onboard(api, fresh_sources, f"{name}_b.yaml", b"speed: 1\n")
     _post(api, "/api/drafts", {"uid": first["uid"], "edits": {"max_vel": 1.2}})
     _post(api, "/api/drafts", {"uid": second["uid"], "edits": {"speed": 2}})
+    return first, second
+
+
+def _marked(api, fresh_sources, fresh_repo, name):
+    """兩份草稿進版：第 2 筆 commit 時從服務行程外面把來源目錄（兩份的目標都在這裡）設成不可寫——
+    第 2 份寫不進去、回滾還原第 1 份時也寫不回去 → 第 1 份帶「未還原」（#535）。只在這一段有效。
+    依賴後端執行 git hooks。回 (第 1 份, 第 2 份, 回滾錯誤的 detail)。"""
+    faults.skip_as_root()
+    first, second = _two_drafts(api, fresh_sources, name)
+    failing = faults.read_only_at_second_commit(fresh_repo, fresh_sources)
+    with _unchanged_repo(fresh_repo), failing, pytest.raises(urllib.error.HTTPError) as exc:
+        _post(api, "/api/promote", {})
+    return first, second, _detail(exc.value)
+
+
+def _marked_by_patch(api, fresh_sources, fresh_repo, monkeypatch, name):
+    """同 `_marked`，失敗照 U24 第 2 輪的實際情況在測試行程裡注入：第 2 份寫出時設擁有者被拒、
+    回滾還原第 1 份時也被拒。外部造不出（要目標屬於別的帳號），
+    用它的規格等 #534（#535 的逐則表）。"""
+    first, second = _two_drafts(api, fresh_sources, name)
     with _unchanged_repo(fresh_repo), monkeypatch.context() as patch:
         _realistic_chown_refusals(patch)
         with pytest.raises(urllib.error.HTTPError) as exc:
@@ -2996,16 +3018,17 @@ def _refusing_writes(patch, module):
     return calls
 
 
-def _promote_one_with_reset_failing(api, fresh_sources, fresh_repo, monkeypatch, name):
+def _promote_one_with_reset_failing(api, fresh_sources, fresh_repo, name):
     """一份草稿進版、目標寫出失敗、回滾時 reset 也失敗 → 設定庫沒能完整退回。預期殘留：這一則自己的
-    設定庫多一筆沒完成的紀錄（`_expected_residue` 核對）。回那一份。"""
+    設定庫多一筆沒完成的紀錄（`_expected_residue` 核對）。兩個失敗都從服務行程外面造（#535），
+    依賴後端執行 git hooks。回那一份。"""
+    faults.skip_as_root()
     _clear_drafts(api)
     entry = _onboard(api, fresh_sources, f"{name}.yaml", b"count: 1\n")
     _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"count": 2}})
-    with _expected_residue(fresh_repo, 1), monkeypatch.context() as patch:
-        _write_and_reset_fail(patch)
-        with pytest.raises(urllib.error.HTTPError):
-            _post(api, "/api/promote", {})
+    failing = faults.write_and_reset_refused(fresh_repo, entry["target"])
+    with _expected_residue(fresh_repo, 1), failing, pytest.raises(urllib.error.HTTPError):
+        _post(api, "/api/promote", {})
     return entry
 
 
@@ -3018,9 +3041,11 @@ def _back_in_sync(entry, mode=None):
 
 
 def test_a_target_whose_restore_failed_is_marked_and_its_state_still_comes_from_the_content(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    awaiting_534, own_api, fresh_sources, fresh_repo, monkeypatch
 ):
-    first, second, _ = _marked(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_mark")
+    first, second, _ = _marked_by_patch(
+        own_api, fresh_sources, fresh_repo, monkeypatch, "f36_mark"
+    )
     row, untouched = _row(own_api, first["uid"]), _row(own_api, second["uid"])
     event = row["left_behind"]["events"][0]
 
@@ -3037,9 +3062,11 @@ def test_a_target_whose_restore_failed_is_marked_and_its_state_still_comes_from_
 
 
 def test_a_rollback_error_answers_an_object_with_the_outcome_and_each_item(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    awaiting_534, own_api, fresh_sources, fresh_repo, monkeypatch
 ):
-    first, _, detail = _marked(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_object")
+    first, _, detail = _marked_by_patch(
+        own_api, fresh_sources, fresh_repo, monkeypatch, "f36_object"
+    )
 
     assert (
         detail["kind"],
@@ -3057,7 +3084,7 @@ def test_a_rollback_error_answers_an_object_with_the_outcome_and_each_item(
 
 
 def test_targets_all_restored_with_an_unverifiable_repo_mark_no_target_but_an_unconfirmed_repo(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    awaiting_534, own_api, fresh_sources, fresh_repo, monkeypatch
 ):
     # 還原步驟都沒有失敗：不把還原成功的目標標成「未還原」；只有設定庫那一筆，而且是無法確認。
     _clear_drafts(own_api)
@@ -3084,10 +3111,10 @@ def test_targets_all_restored_with_an_unverifiable_repo_mark_no_target_but_an_un
 
 
 def test_a_failed_reset_marks_the_repo_as_not_restored(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
     entry = _promote_one_with_reset_failing(
-        own_api, fresh_sources, fresh_repo, monkeypatch, "f36_reset"
+        own_api, fresh_sources, fresh_repo, "f36_reset"
     )
     marks = _marks(own_api)
 
@@ -3101,7 +3128,7 @@ def test_a_failed_reset_marks_the_repo_as_not_restored(
 
 
 def test_a_target_failure_with_an_unverifiable_repo_keeps_both_results_apart(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    awaiting_534, own_api, fresh_sources, fresh_repo, monkeypatch
 ):
     # 兩種同時有：整體 outcome 是 not_restored，但目標那一項與設定庫那一項（無法確認）各自保留。
     _clear_drafts(own_api)
@@ -3126,10 +3153,10 @@ def test_a_target_failure_with_an_unverifiable_repo_keeps_both_results_apart(
 
 
 def test_a_later_unconfirmed_rollback_does_not_overwrite_an_earlier_known_repo_failure(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    awaiting_534, own_api, fresh_sources, fresh_repo, monkeypatch
 ):
     _promote_one_with_reset_failing(
-        own_api, fresh_sources, fresh_repo, monkeypatch, "f36_known_first"
+        own_api, fresh_sources, fresh_repo, "f36_known_first"
     )
     known = _marks(own_api)["repo"]["events"][0]
     _clear_drafts(own_api)
@@ -3151,7 +3178,7 @@ def test_a_later_unconfirmed_rollback_does_not_overwrite_an_earlier_known_repo_f
 
 
 def test_a_later_known_repo_failure_makes_the_whole_repo_mark_not_restored(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    awaiting_534, own_api, fresh_sources, fresh_repo, monkeypatch
 ):
     _clear_drafts(own_api)
     early = _onboard(own_api, fresh_sources, "f36_unconfirmed_first.yaml", b"count: 1\n")
@@ -3165,7 +3192,7 @@ def test_a_later_known_repo_failure_makes_the_whole_repo_mark_not_restored(
     # 第二段的 reset 失敗由 _promote_one_with_reset_failing 的預期殘留核對佐證（多 1 筆只有 reset
     # 真的失敗才會留下）。
     _promote_one_with_reset_failing(
-        own_api, fresh_sources, fresh_repo, monkeypatch, "f36_known_later"
+        own_api, fresh_sources, fresh_repo, "f36_known_later"
     )
     repo_mark = _marks(own_api)["repo"]
 
@@ -3178,11 +3205,13 @@ def test_a_later_known_repo_failure_makes_the_whole_repo_mark_not_restored(
 
 
 def test_the_first_and_the_latest_event_each_keep_their_own_time_and_reason(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    awaiting_534, own_api, fresh_sources, fresh_repo, monkeypatch
 ):
     # 同一份兩次都沒還原：第一次（還原時設擁有者被拒）與最近一次（還原時寫回被拒、空間不足）
     # 各自成對，不把最近一次的原因接在第一次的時刻後面。
-    first, _, _ = _marked(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_events")
+    first, _, _ = _marked_by_patch(
+        own_api, fresh_sources, fresh_repo, monkeypatch, "f36_events"
+    )
     third = _onboard(own_api, fresh_sources, "f36_events_c.yaml", b"speed: 1\n")
     _clear_drafts(own_api)
     _post(own_api, "/api/drafts", {"uid": first["uid"], "edits": {"max_vel": 1.5}})
@@ -3219,10 +3248,10 @@ def test_the_first_and_the_latest_event_each_keep_their_own_time_and_reason(
 
 
 def test_a_mark_stays_through_rereading_the_content_coming_back_and_other_writes(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
     # 不收：重讀清單、內容在介面外改回一致、別份的進版成功、只動設定庫的操作（屬性）。
-    first, _, _ = _marked(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_stays")
+    first, _, _ = _marked(own_api, fresh_sources, fresh_repo, "f36_stays")
     before = _row(own_api, first["uid"])["left_behind"]
     _get(own_api, "/api/configs")
     _back_in_sync(first)
@@ -3236,31 +3265,34 @@ def test_a_mark_stays_through_rereading_the_content_coming_back_and_other_writes
 
 
 def test_a_batch_that_writes_the_marked_target_and_then_rolls_back_keeps_the_mark(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
     # 批次中途寫出這一份、後面另一份失敗又整批回滾：還原回去的正是未還原時的樣子，不收。
-    first, _, _ = _marked(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_batch")
+    first, _, _ = _marked(own_api, fresh_sources, fresh_repo, "f36_batch")
     before = _row(own_api, first["uid"])["left_behind"]
-    third = _onboard(own_api, fresh_sources, "f36_batch_c.yaml", b"speed: 1\n")
+    third_dir = faults.own_dir(fresh_sources, "f36_batch_c")
+    third = _onboard(own_api, fresh_sources, f"{third_dir}/f36_batch_c.yaml", b"speed: 1\n")
     _clear_drafts(own_api)
     _post(own_api, "/api/drafts", {"uid": first["uid"], "edits": {"max_vel": 1.5}})
     _post(own_api, "/api/drafts", {"uid": third["uid"], "edits": {"speed": 3}})
-    with _unchanged_repo(fresh_repo), monkeypatch.context() as patch:
-        written = _inject_second_write_failure(patch)
+    first_ctime = pathlib.Path(first["target"]).stat().st_ctime_ns
+    with _unchanged_repo(fresh_repo), faults.read_only(faults.real_dir(third["target"])):
         _, body = _refused_with(lambda: _post(own_api, "/api/promote", {}))
 
     assert (
-        # 這一份寫出了、第 2 份寫出時失敗（注入觸發）
-        written == [first["target"], third["target"]],
+        # 這一份寫出了（只有寫出過的才會被還原，還原換上新檔，ctime 一定變），第 2 份寫出時失敗
+        # （產品對那個目錄寫不進去的說法）——#535：換掉比對注入的呼叫紀錄
+        pathlib.Path(first["target"]).stat().st_ctime_ns > first_ctime,
+        f"目標目錄無法寫入：{faults.real_dir(third['target'])}" in body["detail"],
         _row(own_api, first["uid"])["left_behind"] == before,
         "left_behind_cleared" in body,
-    ) == (True, True, False)
+    ) == (True, True, True, False)
 
 
 def test_overwriting_the_marked_target_clears_the_mark(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
-    first, _, _ = _marked(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_overwrite")
+    first, _, _ = _marked(own_api, fresh_sources, fresh_repo, "f36_overwrite")
     _clear_drafts(own_api)
 
     result = _post(own_api, f"/api/configs/{first['uid']}/resolve", {"action": "overwrite"})
@@ -3271,10 +3303,10 @@ def test_overwriting_the_marked_target_clears_the_mark(
 
 
 def test_a_batch_promote_reports_only_the_marks_it_actually_cleared(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
     # 批次的格式：這次確實收起的 uid 依進版順序列出；沒有標示的那一份不列。
-    first, second, _ = _marked(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_cleared_batch")
+    first, second, _ = _marked(own_api, fresh_sources, fresh_repo, "f36_cleared_batch")
     _clear_drafts(own_api)
     _post(own_api, "/api/drafts", {"uid": first["uid"], "edits": {"max_vel": 1.5}})
     _post(own_api, "/api/drafts", {"uid": second["uid"], "edits": {"speed": 3}})
@@ -3296,9 +3328,9 @@ def test_a_write_that_clears_no_mark_reports_an_empty_list(own_api, fresh_source
 
 
 def test_unmanaging_the_marked_config_stops_tracking_it(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
-    first, _, _ = _marked(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_unmanage")
+    first, _, _ = _marked(own_api, fresh_sources, fresh_repo, "f36_unmanage")
     _clear_drafts(own_api)
 
     removed = _send(own_api, "DELETE", f"/api/configs/{first['uid']}")
@@ -3312,10 +3344,10 @@ def test_unmanaging_the_marked_config_stops_tracking_it(
 
 
 def test_no_successful_write_or_unmanage_clears_the_repo_mark(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
     _promote_one_with_reset_failing(
-        own_api, fresh_sources, fresh_repo, monkeypatch, "f36_repo_stays"
+        own_api, fresh_sources, fresh_repo, "f36_repo_stays"
     )
     before = _marks(own_api)["repo"]
     drifted = _drifted(own_api, fresh_sources, "f36_repo_stays_drift.yaml")
@@ -3327,7 +3359,7 @@ def test_no_successful_write_or_unmanage_clears_the_repo_mark(
 
 
 def test_a_left_behind_adopt_or_revert_adds_a_repo_event_with_its_own_operation(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
     # 納入來源、退版一次一份：回滾失敗只會在設定庫，事件的操作名稱是各自的那一個。
     adopted = _drifted(own_api, fresh_sources, "f36_op_adopt.yaml")
@@ -3335,13 +3367,17 @@ def test_a_left_behind_adopt_or_revert_adds_a_repo_event_with_its_own_operation(
     _promote_value(own_api, reverted["uid"], "count", 2)
     _promote_value(own_api, reverted["uid"], "count", 3)
     first_cfg = _history(own_api, reverted["uid"])[-1]["sha"]
-    with _expected_residue(fresh_repo, 2), monkeypatch.context() as patch:
-        _write_and_reset_fail(patch)
-        for path, body in (
-            (f"/api/configs/{adopted['uid']}/resolve", {"action": "adopt"}),
-            (f"/api/configs/{reverted['uid']}/revert", {"version": first_cfg}),
+    faults.skip_as_root()
+    with _expected_residue(fresh_repo, 2):
+        for entry, path, body in (
+            (adopted, f"/api/configs/{adopted['uid']}/resolve", {"action": "adopt"}),
+            (reverted, f"/api/configs/{reverted['uid']}/revert", {"version": first_cfg}),
         ):
-            with pytest.raises(urllib.error.HTTPError):
+            # 每次請求各自造：上一次留下的 index.lock 要先拿掉，這一次的 stage 才跑得動（#535）
+            with (
+                faults.write_and_reset_refused(fresh_repo, entry["target"]),
+                pytest.raises(urllib.error.HTTPError),
+            ):
                 _post(own_api, path, body)
     # 讀標示放在殘留核對之後、區塊外：區塊內只有預期會失敗而被接住的請求，殘留核對（多出 2 筆
     # 紀錄、工作樹與索引沒有未提交的變更）一定先執行；讀標示失敗不會讓它被跳過（11/10 紅燈那一輪
@@ -3356,16 +3392,19 @@ def test_a_left_behind_adopt_or_revert_adds_a_repo_event_with_its_own_operation(
 
 
 def test_other_server_errors_keep_a_plain_string_detail(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
     # 回歸（預期一開始就綠）：寫出前就失敗、回滾完整——不是回滾錯誤，detail 照舊是字串。
     _clear_drafts(own_api)
     entry = _onboard(own_api, fresh_sources, "f36_plain.yaml", b"count: 1\n")
     _post(own_api, "/api/drafts", {"uid": entry["uid"], "edits": {"count": 2}})
-    with _unchanged_repo(fresh_repo), monkeypatch.context() as patch:
-        patch.setattr(promote_io, "write", _refuse_every_write)
-        with pytest.raises(urllib.error.HTTPError) as exc:
-            _post(own_api, "/api/promote", {})
+    faults.skip_as_root()
+    with (
+        _unchanged_repo(fresh_repo),
+        faults.read_only(faults.real_dir(entry["target"])),
+        pytest.raises(urllib.error.HTTPError) as exc,
+    ):
+        _post(own_api, "/api/promote", {})
 
     assert (exc.value.code, isinstance(_detail(exc.value), str)) == (_SERVER_ERROR, True)
 
@@ -3373,9 +3412,9 @@ def test_other_server_errors_keep_a_plain_string_detail(
 # ── 以來源重新寫出（`resolve` 的 `rewrite`）──
 
 
-def _marked_in_sync(api, fresh_sources, fresh_repo, monkeypatch, name):
+def _marked_in_sync(api, fresh_sources, fresh_repo, name):
     """帶「未還原」、內容在介面外改回與來源一致、mode 也和清單的不同。回 (那一份, 清單的 mode)。"""
-    first, _, _ = _marked(api, fresh_sources, fresh_repo, monkeypatch, name)
+    first, _, _ = _marked(api, fresh_sources, fresh_repo, name)
     _clear_drafts(api)
     wanted = int(_get(api, f"/api/configs/{first['uid']}")["permissions"]["mode"], 8)
     _back_in_sync(first, _OTHER_MODE if wanted == _PRIVATE_MODE else _PRIVATE_MODE)
@@ -3393,9 +3432,9 @@ def _refusal_code(call):
 
 
 def test_rewriting_a_marked_in_sync_target_applies_the_list_mode_and_clears_the_mark(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
-    first, wanted = _marked_in_sync(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_rewrite")
+    first, wanted = _marked_in_sync(own_api, fresh_sources, fresh_repo, "f36_rewrite")
 
     result = _rewrite(own_api, first["uid"])
 
@@ -3408,11 +3447,9 @@ def test_rewriting_a_marked_in_sync_target_applies_the_list_mode_and_clears_the_
 
 
 def test_a_rewrite_leaves_its_own_record_even_though_the_content_did_not_change(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
-    first, _ = _marked_in_sync(
-        own_api, fresh_sources, fresh_repo, monkeypatch, "f36_rewrite_record"
-    )
+    first, _ = _marked_in_sync(own_api, fresh_sources, fresh_repo, "f36_rewrite_record")
     before = len(_history(own_api, first["uid"]))
 
     _rewrite(own_api, first["uid"])
@@ -3457,9 +3494,9 @@ def _move_target_in_the_list(fresh_repo, old, new):
 
 
 def test_a_rewrite_is_refused_when_the_mark_names_another_target_path(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
-    first, _ = _marked_in_sync(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_rewrite_path")
+    first, _ = _marked_in_sync(own_api, fresh_sources, fresh_repo, "f36_rewrite_path")
     before = _row(own_api, first["uid"])["left_behind"]
     moved = pathlib.Path(fresh_sources) / "f36_rewrite_path_moved.yaml"
     moved.write_bytes(b"max_vel: 0.8\n")
@@ -3471,11 +3508,11 @@ def test_a_rewrite_is_refused_when_the_mark_names_another_target_path(
 
 
 def test_a_rewrite_is_refused_while_there_is_a_repo_mark(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
-    first, _ = _marked_in_sync(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_rewrite_repo")
+    first, _ = _marked_in_sync(own_api, fresh_sources, fresh_repo, "f36_rewrite_repo")
     _promote_one_with_reset_failing(
-        own_api, fresh_sources, fresh_repo, monkeypatch, "f36_rewrite_repo_c"
+        own_api, fresh_sources, fresh_repo, "f36_rewrite_repo_c"
     )
     before = _row(own_api, first["uid"])["left_behind"]
 
@@ -3485,9 +3522,9 @@ def test_a_rewrite_is_refused_while_there_is_a_repo_mark(
 
 
 def test_a_rewrite_is_refused_when_the_marked_target_no_longer_matches_the_source(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
-    first, _, _ = _marked(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_rewrite_drift")
+    first, _, _ = _marked(own_api, fresh_sources, fresh_repo, "f36_rewrite_drift")
     _clear_drafts(own_api)
     before = pathlib.Path(first["target"]).read_bytes()
 
@@ -3497,79 +3534,67 @@ def test_a_rewrite_is_refused_when_the_marked_target_no_longer_matches_the_sourc
 
 
 def test_a_rewrite_that_cannot_write_keeps_the_mark(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
-    first, _ = _marked_in_sync(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_rewrite_write")
+    first, _ = _marked_in_sync(own_api, fresh_sources, fresh_repo, "f36_rewrite_write")
     before = _row(own_api, first["uid"])["left_behind"]
-    with _unchanged_repo(fresh_repo), monkeypatch.context() as patch:
-        refused = _refusing_writes(patch, drift_io)
+    with _unchanged_repo(fresh_repo), faults.read_only(faults.real_dir(first["target"])):
         code, body = _refused_with(lambda: _rewrite(own_api, first["uid"]))
 
     assert (
         code, _row(own_api, first["uid"])["left_behind"] == before, "left_behind_cleared" in body,
-        refused,  # 寫出真的被注入失敗（不是在條件那一關就被擋）
-    ) == (_SERVER_ERROR, True, False, [first["target"]])
+        # 寫出真的失敗、不是在條件那一關就被擋：產品對那個目錄寫不進去的說法（#535：換掉呼叫紀錄）
+        f"目標目錄無法寫入：{faults.real_dir(first['target'])}" in body["detail"],
+    ) == (_SERVER_ERROR, True, False, True)
 
 
 def test_a_rewrite_whose_record_fails_keeps_the_mark_and_leaves_no_record(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
-    first, _ = _marked_in_sync(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_rewrite_rec")
+    first, _ = _marked_in_sync(own_api, fresh_sources, fresh_repo, "f36_rewrite_rec")
     before = (_row(own_api, first["uid"])["left_behind"], len(_history(own_api, first["uid"])))
 
-    recorded = []
-
-    def _record_refused(*args, **kwargs):
-        del kwargs
-        recorded.append(args[1])
-        raise subprocess.CalledProcessError(128, ["git", "commit"], stderr="注入")
-
-    with _unchanged_repo(fresh_repo), monkeypatch.context() as patch:
-        patch.setattr(drift_io, "record_empty", _record_refused)
+    with _unchanged_repo(fresh_repo), faults.commit_refused(fresh_repo) as refused:
         code, body = _refused_with(lambda: _rewrite(own_api, first["uid"]))
     after = (_row(own_api, first["uid"])["left_behind"], len(_history(own_api, first["uid"])))
+    # 寫出之後、記錄時真的失敗：git 試著提交這一份的紀錄一次、被 commit-msg 拒絕
+    # （#535：換掉呼叫紀錄）
+    recorded = [subject.startswith(f"cfg({first['uid']}):") for subject in refused]
 
     assert (code, after == before, "left_behind_cleared" in body, recorded) == (
-        _SERVER_ERROR, True, False, [first["uid"]],  # 寫出之後、記錄時真的被注入失敗
+        _SERVER_ERROR, True, False, [True],
     )
 
 
 def test_a_rewrite_whose_record_and_putting_the_bytes_back_both_fail_keeps_the_mark(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
-    first, _ = _marked_in_sync(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_rewrite_back")
+    first, _ = _marked_in_sync(own_api, fresh_sources, fresh_repo, "f36_rewrite_back")
     before = _row(own_api, first["uid"])["left_behind"]
 
-    injected = []
-
-    def _record_refused(*args, **kwargs):
-        del args, kwargs
-        injected.append("record")
-        raise subprocess.CalledProcessError(128, ["git", "commit"], stderr="注入")
-
-    def _put_back_refused(target, content, **kwargs):
-        del content, kwargs
-        injected.append("put back")
-        raise OSError(28, "No space left on device", target)
-
-    with _unchanged_repo(fresh_repo), monkeypatch.context() as patch:
-        patch.setattr(drift_io, "record_empty", _record_refused)
-        patch.setattr(drift_io, "replace_atomically", _put_back_refused)
+    # commit-msg 先把目標所在的目錄設成不可寫、再拒絕這筆紀錄：記錄失敗，
+    # 接著放回位元組也失敗（#535）
+    failing = faults.commit_refused(fresh_repo, fresh_sources)
+    with _unchanged_repo(fresh_repo), failing as refused:
         code, body = _refused_with(lambda: _rewrite(own_api, first["uid"]))
+    put_back = f"目標目錄無法寫入：{os.path.dirname(first['target'])}"
 
     assert (
         code, _row(own_api, first["uid"])["left_behind"] == before, "left_behind_cleared" in body,
-        injected,  # 記錄失敗、接著放回位元組也失敗——兩個注入依序觸發
-    ) == (_SERVER_ERROR, True, False, ["record", "put back"])
+        # 記錄失敗、接著放回位元組也失敗：git 試著提交一次這一份的紀錄被拒，回應的是放回那一步的失敗
+        # （#535：換掉兩個注入的呼叫紀錄）
+        [subject.startswith(f"cfg({first['uid']}):") for subject in refused],
+        put_back in body["detail"],
+    ) == (_SERVER_ERROR, True, False, [True], True)
 
 
 def test_a_rewrite_with_an_identity_but_no_editing_token_is_refused_as_editing_missing(
-    own_api, fresh_sources, fresh_repo, monkeypatch
+    own_api, fresh_sources, fresh_repo
 ):
     # 編輯權的保護照舊，`rewrite` 不另開後門：已有身分、沒帶編輯識別碼 → 410 editing_missing，
     # 同既有契約（有身分、沒帶識別碼那一則）。原本誤寫成 403（11/10 維護者同意改，不改產品去迎合）。
     # 只驗這一道門檻；它不證明沒有寫入——標示保留由寫出、記錄失敗那幾則驗。
-    first, _ = _marked_in_sync(own_api, fresh_sources, fresh_repo, monkeypatch, "f36_rewrite_token")
+    first, _ = _marked_in_sync(own_api, fresh_sources, fresh_repo, "f36_rewrite_token")
 
     refused = _refusal(lambda: _rewrite(own_api, first["uid"], token=None))
 
@@ -4756,7 +4781,7 @@ def test_a_renew_timeout_recycles_the_session_but_keeps_the_drafts_for_the_next_
     # （cleared_drafts 是 0），同一個身分重新取得則 kept_drafts 為空。回應不含票值。時鐘與逾時就地
     # 注入（T13）。
     if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地注入時鐘與逾時，外部映像控不了 server 端模組")
+        pytest.skip(_IN_PLACE_ONLY)
     entry = _onboard(api, sources_root, "lock_drafts_kept.yaml", b"count: 1\n")
     _clear_drafts(api)
     box = lock_box_of(api)
@@ -4797,7 +4822,7 @@ def test_an_abandoned_session_is_released_once_its_renewals_stop(api, lock_box_o
     # U38 的回歸：持有分頁異常中斷（沒走到釋放）→ 心跳停了，預設的續期逾時就回收，下一個人能取得；
     # 不必設定任何逾時、也不必重啟服務。時鐘就地注入。
     if os.environ.get("CM_SYSTEM_BASE_URL"):
-        pytest.skip("需就地注入時鐘，外部映像控不了 server 端模組")
+        pytest.skip(_IN_PLACE_ONLY)
     box = lock_box_of(api)
     _set_session(api)
     _lock(api)  # 取得後就再也不續期、也不釋放
@@ -5667,7 +5692,7 @@ def test_the_holders_renew_queued_behind_its_own_long_write_is_not_counted_again
 # 部署模式：一個瀏覽器的人 10 分鐘沒操作就退出（身分清掉）、它持有的編輯階段釋放、草稿清除並回報。
 # 逾時前 1 分鐘起介面提示，可延長。開發模式不逾時。判定在後端、時鐘就地注入（T13）。
 
-_IN_PLACE_ONLY = "需就地注入時鐘，外部映像控不了 server 端模組"
+_IN_PLACE_ONLY = "等維護者決定（#534）：要注入服務的時鐘，外部造不出"
 _TEN_MINUTES = 600
 _HALF_MINUTE = 30
 
