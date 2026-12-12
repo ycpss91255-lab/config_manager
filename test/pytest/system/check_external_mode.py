@@ -15,9 +15,11 @@
 - `test_web.py` 的略過只剩類別 2 與以 root 執行（#537）；
 - 沒有規格以類別 2「在測試行程裡改動服務端」略過：外部做得到的改成從服務行程外面注入故障，
   外部做不到的改以「等維護者決定（#534）」略過，那一類不算紅（#535）。
+- 沒有規格以類別 3「測試端直接讀寫設定庫」略過：外部模式下 `repo`、`sources_root` 就是服務
+  那一份設定庫與白名單根，規格直接讀寫它們（#536）。
 
 類別的字和 `conftest.py` 的 `OWN_SERVICE`、`SERVER_SIDE`、`PENDING_534`、`AS_ROOT`、
-`UNCLASSIFIED` 相同，改那裡要一起改這裡。
+`REPO_ON_DISK`、`UNCLASSIFIED` 相同，改那裡要一起改這裡。
 """
 
 import json
@@ -28,6 +30,7 @@ _OWN_SERVICE = "類別 1：每則自己的服務"
 _UNCLASSIFIED = "未分類"
 _SERVER_SIDE = "類別 2：在測試行程裡改動服務端"
 _PENDING_534 = "類別 2（等維護者決定，#534）"
+_REPO_ON_DISK = "類別 3：測試端直接讀寫設定庫"
 _AS_ROOT = "以 root 執行"
 _WEB_SPEC = "test_web.py::"
 
@@ -66,6 +69,10 @@ def test_no_spec_starts_a_python_service_in_the_test_process():
 
 def test_no_spec_is_skipped_for_changing_the_server():
     assert _skipped_as(_SERVER_SIDE) == []
+
+
+def test_no_spec_is_skipped_for_reading_or_writing_the_repo_on_disk():
+    assert _skipped_as(_REPO_ON_DISK) == []
 
 
 def test_every_skip_reason_has_a_known_category():
