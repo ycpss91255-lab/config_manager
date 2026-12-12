@@ -3989,8 +3989,9 @@ def test_a_number_with_a_range_gets_min_max_and_flags_a_value_outside_it(open_pa
     assert page.get_attribute(_row("max_vel"), "data-valid") == "true"
 
 
-# #527：頁面對 multipleOf 照十進位精確判，和後端一致（不留 1e-9 的容許誤差）。值照 `Number()` 讀進來的數判，
-# 不照輸入框原文：`0.07000000000000001` 讀進來就是 0.07，後端也照 0.07 收下。
+# #527：頁面對 multipleOf 照十進位精確判，和後端一致（不留 1e-9 的容許誤差）。
+# 值照 `Number()` 讀進來的數判、不照輸入框原文：`0.07000000000000001` 讀進來就是 0.07，
+# 後端也照 0.07 收下。
 _DECIMAL_MULTIPLE_SAVE = f"[data-testid='panel-{_PARAM_UID}'] [data-testid='panel-save']"
 
 
