@@ -663,7 +663,8 @@ def set_value(parsed: Parsed, path: str, value: object) -> None:
     try:
         _set_value(parsed, segments, value, path)
     except DoubleOutOfRange as error:
-        # double 欄位的整數轉不成小數（#530）：`keep_double` 不知道路徑，這裡補上、訊息才指得出欄位。
+        # double 欄位的整數轉不成小數（#530）：`keep_double` 不知道路徑，
+        # 這裡補上、訊息才指得出欄位。
         raise DoubleOutOfRange(path) from error
 
 
