@@ -761,6 +761,12 @@ _INTERNAL_REFS = {
     "relative-to-embedded-id": _fields(
         {"$ref": "n.json"}, **{"$id": "https://x/s/", "$defs": {"n": {**_N, "$id": "n.json"}}}
     ),
+    # 巢狀的 `$id` 換掉它底下的 base：`allOf` 裡的 `n.json` 照 `https://x/a/` 解析，等於
+    # `$defs.n` 嵌入的 `$id`。照根的 base 解析會變成 `https://x/n.json`，被當成外部。
+    "relative-under-nested-id": _fields(
+        {"$id": "https://x/a/", "allOf": [{"$ref": "n.json"}]},
+        **{"$id": "https://x/root.json", "$defs": {"n": {**_N, "$id": "https://x/a/n.json"}}},
+    ),
     "dynamic": _fields(
         {"$dynamicRef": "#n"}, **{"$defs": {"n": {**_N, "$dynamicAnchor": "n"}}}
     ),
