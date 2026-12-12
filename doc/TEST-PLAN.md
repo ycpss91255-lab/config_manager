@@ -1044,13 +1044,29 @@ T19 用 `PATH` 上的假 `docker` 只看得到 hook **呼叫了什麼**，看不
   前一段紅了照跑）。它設指令、`CM_SYSTEM_CLI_COMMAND` 與 `PYTHONPATH`，跑完再以
   `test/pytest/system/check_external_mode.py`（不以 `test_` 開頭，只在這裡指名執行）檢查略過清單。
 - **還會略過的只剩三類**，略過清單照略過訊息的開頭分類、印在結尾：
-  - 類別 2：規格在測試行程裡改動服務端（替換函式、改時鐘、改 `LockBox`）。含收 `monkeypatch`
-    的 `own_api` 規格、`api_alone` 的規格、`lock_box_of` 拿不到另起服務的 LockBox 的那幾則。
+  - 等維護者決定（#534）：外部造不出同一種失敗、要產品注入點或換測試環境的那幾則（下面「外部注入故障」）。
+    檢查不把它算紅，結尾的摘要逐則列出、印數量。
   - 類別 3：測試端直接讀寫服務的設定庫（規則檔、schema 檔、`.lintrc.toml` 等）。
   - 以 root 執行時才略過的權限規格（和外部模式無關）。
 
   有規格因類別 1（要這一則自己的服務）略過、有規格在測試行程裡起服務（`uvicorn.Server.run`）、
-  或有略過訊息分不出類別，檢查就紅。類別 2、3 的改寫是 #334 S0a 後續的 issue。
+  有規格仍以類別 2（在測試行程裡改動服務端）略過（#535），或有略過訊息分不出類別，檢查就紅。
+  類別 3 的改寫是 #334 S0a 後續的 issue。
+- **外部注入故障（#535）。** 寫出、還原、記錄的失敗不在測試行程裡替換產品函式，改在共用的檔案系統上從
+  服務行程外面造（`test/pytest/system/external_faults.py`，`test_api.py` 與 `test_web.py` 共用）：
+  - 目標所在的目錄設成不可寫：寫出要先在那個目錄開暫存檔，開不了就寫不進去。只讓第 k 份寫不進去時，
+    那一份的目標放在自己的子目錄。
+  - 設定庫的 git hook，只在那一次請求前後裝上（本機設 `core.hooksPath`，離開時一定還原）：pre-commit 在
+    第 2 筆 commit 時把目錄設成不可寫，造出「第 1 份寫出成功、還原時才失敗」；post-commit 建 `index.lock`
+    讓回滾的 `git reset --hard` 失敗；commit-msg 以結束碼 1 拒絕這筆紀錄。
+  - **這是對後端的前提**：後端要以 git 指令提交，或至少會執行設定庫的 hooks。改用不跑 hooks 的 git 函式庫
+    （例如 libgit2）時，用 hook 的規格對它會紅——那是後端不跑 hook，不是產品行為錯。
+  - 以 root 執行時目錄權限擋不住，用目錄權限的規格以「root 不受目錄權限限制」略過（`runtime-test`）。
+  - 換掉的斷言只有比對注入自帶的字或注入的呼叫紀錄的那幾則，改成產品對同一種失敗的說法或外部看得到的證據
+    （#535 的 PR 逐則並列）。
+  - **外部做不到、等 #534 的**（以「等維護者決定（#534）」略過）：假時鐘與逾時、暫停寫入與釋放
+    （含排隊通知）、uid 用盡；另有 #534 原本兩組以外的兩組——回滾後核對工作樹與索引失敗（reset 成功之後、
+    `git status` 之前沒有服務會跑的 hook）、還原時設擁有者被拒（要目標屬於別的帳號，得改容器設定）。
 - 只設 `CM_SYSTEM_BASE_URL`、沒設指令時（`runtime-test`）照舊：需要自己服務的規格略過，
   `api_developing` 等夾具在測試行程裡起服務，略過清單與檢查都不動作。
 
@@ -1387,11 +1403,13 @@ schema、後端在 #40（欄位表套用 schema）之前不會送 `options`—�
   `--part web-external <i>/<n>`，同一個 n）。外部段不帶覆蓋率、不上傳 `ci-part-*`，跑完以
   `check_external_mode.py` 檢查略過清單。覆蓋率（頁面的 V8 與後端的 Python）只收就地段。
 - **還會略過的只剩兩類**：
-  - 類別 2：在測試行程裡改動服務端。收 `monkeypatch` 的規格（`_left_behind_page` 那一組，注入
-    `os.chown`、`promote_io`、`drift_io` 的失敗）與改 `LockBox` 時鐘的兩則（`in_process_backend_needed`）。
-    歸改動服務端的後續票。
+  - 等維護者決定（#534）：改 `LockBox` 時鐘的兩則（`in_process_backend_needed`），與「未還原」畫面裡外部造不出
+    同一種失敗的三則（還原時設擁有者被拒、回滾後核對工作樹與索引失敗；參數列最前面的 `awaiting_534`）。
   - 以 root 執行時才略過的權限規格（`_ROOT_READS_THROUGH`，和外部模式無關）。
   `check_external_mode.py` 另有一則，`test_web.py` 有這兩類以外的略過就紅。
+- **「未還原」畫面的失敗從服務行程外面造**（#535，T9 的「外部注入故障」）：`_left_behind_page` 在第 2 筆
+  commit 時把 `targets/` 設成不可寫，b 寫不進去、還原 a 也寫不回去；記錄失敗由 commit-msg hook 造。同樣依賴
+  後端執行設定庫的 git hooks。
 
 ---
 
