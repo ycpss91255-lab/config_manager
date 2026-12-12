@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from config_manager.api.lock import Editing, require_permission
 from config_manager.api.session import Identity
 from config_manager.core.errors import (
+    DoubleOutOfRange,
     ManualTypeError,
     SyntaxParse,
     TypeAlreadySpecified,
@@ -31,6 +32,7 @@ from config_manager.core.manual_types import manual_types
 from config_manager.core.models import FileEntry
 from config_manager.core.roles import SPECIFY_TYPES
 from config_manager.core.schema_check import field_hints
+from config_manager.core.value_match import as_double
 from config_manager.io.errors import (
     ChangeError,
     SchemaExists,
@@ -121,15 +123,19 @@ def as_specified(
 
     JSON 分不出 `6` 與 `6.0`。來源值本來就是浮點時 `core/parse` 會保住小數點；但推斷成整數、
     人工指定成 double 的欄位（`timeout: 5`），來源值是整數，不轉的話寫出去還是 `6`——那正是
-    指定 double 要避免的事（ADR-00000021）。bool 是 int 的子類別，明確排除。
+    指定 double 要避免的事（ADR-00000021）。bool 是 int 的子類別，明確排除。超出 double 能表示的
+    範圍的整數轉不了 → `DoubleOutOfRange`，帶那筆改動的路徑（#530）。
     """
     doubles = {path for path, name in manual_types(schema).items() if name == "float"}
-    return {
-        path: float(value)
-        if path in doubles and isinstance(value, int) and not isinstance(value, bool)
-        else value
-        for path, value in edits.items()
-    }
+    specified: dict[str, object] = {}
+    for path, value in edits.items():
+        specified[path] = value
+        if path in doubles and isinstance(value, int) and not isinstance(value, bool):
+            try:
+                specified[path] = as_double(value)
+            except DoubleOutOfRange as error:
+                raise DoubleOutOfRange(path) from error
+    return specified
 
 
 def _specify(

@@ -6145,6 +6145,132 @@ def test_an_integer_beyond_double_is_judged_without_a_server_error(api, sources_
         _clear_drafts(api)
 
 
+# ── T9：超出 double 範圍的整數存進 double 欄位，具名拒絕（#530）──────────────────
+
+_BEYOND_DOUBLE_SAID = "超出小數（double）能表示的範圍"
+_SHRINK_TO_DOUBLE = "下一步：把值改小到小數（double）能表示的範圍（約 ±1.8e308）以內"
+
+
+def _raw_saved(api, uid, edits):
+    """存草稿，回 (狀態碼, 本文原文)；先取狀態碼、不先解析——main 上是純文字的裸 500。"""
+    try:
+        _post(api, "/api/drafts", {"uid": uid, "edits": edits})
+    except urllib.error.HTTPError as error:
+        return error.code, error.read().decode("utf-8", "replace")
+    return _OK, ""
+
+
+def _refused_beyond_double(api, uid, edits, field):
+    """存草稿被具名拒絕：422、`problems` 指那個欄位、訊息帶引號的欄位名、說超出範圍與下一步，
+    之後 `GET /api/drafts` 沒有這一份。回 (是否都對, 本文原文)，斷言時印出本文。"""
+    status, said = _raw_saved(api, uid, edits)
+    if status != _UNPROCESSABLE:
+        return (status, None), said
+    detail = json.loads(said)["detail"]
+    message = str(detail.get("message", "")) if isinstance(detail, dict) else str(detail)
+    kept = [draft["uid"] for draft in _get(api, "/api/drafts")["drafts"]]
+    named = (
+        _problem_paths(detail) == [field],
+        f"「{field}」" in message,
+        _BEYOND_DOUBLE_SAID in message,
+        _SHRINK_TO_DOUBLE in message,
+        uid not in kept,
+    )
+    return (status, named), said
+
+
+_BEYOND_DOUBLE_NAMED = (_UNPROCESSABLE, (True, True, True, True, True))
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("beyond_double.yaml", b"v: 0.5\n", "yaml", {"v": 10**309}, "v"),
+        ("beyond_double.json", b'{"v": 0.5}\n', "json", {"v": 10**309}, "v"),
+        ("beyond_double_list.yaml", b"vs: [0.5]\n", "yaml", {"vs": [10**309]}, "vs"),
+        ("beyond_double.toml", b"v = 0.5\n", "toml", {"v": 10**309}, "v"),
+        ("beyond_double_negative.yaml", b"v: 0.5\n", "yaml", {"v": -(10**309)}, "v"),
+        ("beyond_double_list.json", b'{"vs": [0.5]}\n', "json", {"vs": [10**309]}, "vs"),
+    ],
+    ids=["yaml", "json", "yaml-list", "toml", "yaml-negative", "json-list"],
+)
+def test_an_integer_beyond_double_into_a_double_field_is_refused_by_name(
+    api, sources_root, case
+):
+    # #530：現值是小數的欄位，整數要先轉成 float 才寫得出小數點（keep_double）；超出 double
+    # 能表示的範圍（約 ±1.8e308）轉不了。main 上 OverflowError → 裸 500（yaml、json、yaml 清單
+    # 量過，其餘讀碼推論）。修好後在寫出之前就擋，撞不到 #532 的換行。
+    name, content, fmt, edits, field = case
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, name, content, fmt)
+    try:
+        got, said = _refused_beyond_double(api, entry["uid"], edits, field)
+        assert got == _BEYOND_DOUBLE_NAMED, said
+    finally:
+        _clear_drafts(api)
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "fmt"),
+    [
+        ("beyond_double_specified.yaml", b"count: 3\n", "yaml"),
+        ("beyond_double_specified.json", b'{"count": 3}\n', "json"),
+    ],
+    ids=["yaml", "json"],
+)
+def test_an_integer_beyond_double_into_a_field_specified_as_double_is_refused_by_name(
+    api, sources_root, name, content, fmt
+):
+    # #530：人工指定成 double 的欄位，整數由 as_specified 轉成 float；超出範圍同樣具名拒絕。
+    # main 上 yaml 裸 500（量過）；json 讀碼推論相同（as_specified 在套改動之前）。
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, name, content, fmt)
+    try:
+        _specify(api, entry["uid"], "count", "float")
+        got, said = _refused_beyond_double(api, entry["uid"], {"count": 10**309}, "count")
+        assert got == _BEYOND_DOUBLE_NAMED, said
+    finally:
+        _clear_drafts(api)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("double_in_range.yaml", b"v: 0.5\n", False, "v"),
+        ("double_in_range_specified.yaml", b"count: 3\n", True, "count"),
+    ],
+    ids=["double-field", "specified-double"],
+)
+def test_an_integer_in_double_range_is_still_written_as_a_double(
+    api, sources_root, case
+):
+    # 護欄（#530）：範圍內的整數照舊轉成小數。Python 裡 2 == 2.0，要比型別。
+    name, content, specify, field = case
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, name, content, "yaml")
+    try:
+        if specify:
+            _specify(api, entry["uid"], field, "float")
+        status, said = _raw_saved(api, entry["uid"], {field: 2})
+        assert status == _OK, said
+        written = _get(api, f"/api/configs/{entry['uid']}")["draft_values"][field]
+        assert (type(written), written) == (float, 2.0)
+    finally:
+        _clear_drafts(api)
+
+
+def test_an_integer_field_does_not_get_the_beyond_double_refusal(api, sources_root):
+    # 護欄（#530）：整數欄位不轉 float，不該套這張的錯誤（擋「整數欄位也套」的錯修法）。
+    # 狀態碼不斷言：main 上是 422「行尾空白」（#532，yaml 長值換行），#532 修好後可加斷言。
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, "beyond_double_int.yaml", b"count: 3\n", "yaml")
+    try:
+        _, detail = _saved_or_refused(api, entry["uid"], {"count": 10**309})
+        assert _BEYOND_DOUBLE_SAID not in _said(detail), detail
+    finally:
+        _clear_drafts(api)
+
+
 # ── T9：退版時 schema 跟著回到那一版（#39 的定案，ADR-00000021）────────────────
 
 
