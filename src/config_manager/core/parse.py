@@ -7,7 +7,7 @@
 解析器由 `format` 欄位決定，**不由副檔名推斷**——`.yml`、`.param` 等變體不可靠（#8）。
 yaml→ruamel.yaml、toml→tomlkit 用成熟的 lossless round-trip 函式庫（ADR-00000029），
 document 即其 round-trip 物件；ruamel 重新寫出時有些寫法不照原文，所以 yaml 沒被改過時
-dump 回原文（#400，見 `_dump_yaml`）。**json 與 ini 沒有保位元組的編輯器**（json 標準庫正規化；
+dump 回原文（#400），改過時只把改到的部分套回原文（#548，見 `_dump_yaml`）。**json 與 ini 沒有保位元組的編輯器**（json 標準庫正規化；
 configobj 補尾換行、去引號、壓 CRLF、吃尾隨空白，#217），故兩者**存原文**達到逐位元組往返，
 只拿標準庫／configobj 驗語法與取值（`values()`）。改動一個值走 `set_value`（#17）：yaml／toml
 直接改 round-trip 物件；json 與 ini 都原地文字替換——只換被改的那個值的原文（#17 的 D2、F9）。
@@ -55,6 +55,8 @@ from config_manager.core.json_edit import (
     refuse_non_finite,
 )
 from config_manager.core.key_spelling import refuse_same_spelled
+from config_manager.core.text_merge import FALLBACK_TOO_LONG as FALLBACK_TOO_LONG
+from config_manager.core.text_merge import Unmerged, merge_lines
 from config_manager.core.toml_edit import toml_item
 from config_manager.core.value_match import keep_double, keyed_like, matched_key, same, twins
 from config_manager.core.yaml_copy import detached
@@ -88,12 +90,16 @@ class Parsed:
     `notes: null` 會變成 `notes:`（F9）。dump 時拿原文對出哪些空值原本寫成 `null`，照原寫法寫回
     （見 `_yaml_nulls`）；文件沒被改過時，dump 直接回這份原文（見 `_dump_yaml`，#400）。非 yaml 為
     空字串。
+
+    `yaml_fallback` 由 dump 寫：改過的 yaml 沒能只把改到的部分套回原文、整份照 ruamel 寫出時，
+    記下原因（`FALLBACK_*` 之一，#548）；有套回或沒改過是空字串。呼叫端拿它記 warning。
     """
 
     fmt: str
     document: object
     yaml_indent: tuple[int, int] | None = None
     yaml_text: str = ""
+    yaml_fallback: str = ""
 
 
 def parse(text: str, fmt: str) -> Parsed:
@@ -205,7 +211,10 @@ def dump(parsed: Parsed) -> str:
         case "raw":
             return _as_text(parsed.document)
         case "yaml":
-            return _dump_yaml(parsed.document, parsed.yaml_indent, parsed.yaml_text)
+            text, parsed.yaml_fallback = _dump_yaml(
+                parsed.document, parsed.yaml_indent, parsed.yaml_text
+            )
+            return text
         case "toml":
             return _dump_toml(parsed.document)
         case "json" | "ini":
@@ -249,21 +258,42 @@ def _parse_yaml(text: str) -> object:
         raise _syntax_error("yaml", reason, line) from exc
 
 
-def _dump_yaml(document: object, indent: tuple[int, int] | None = None, text: str = "") -> str:
-    """寫出 yaml；文件沒被改過時回 parse 時的原文（T6：未改動任何值時逐位元組相同）。
+# 改過的 yaml 沒能只把改到的部分套回原文時的原因（`Parsed.yaml_fallback`，#548）；
+# 合併不了的兩種在 `core/text_merge`（`FALLBACK_CONFLICT`、`FALLBACK_TOO_LONG`）。
+FALLBACK_UNREADABLE = "套回原文後讀不成 yaml"
+FALLBACK_MISMATCH = "套回原文後重讀，和改過的文件寫出的不同"
+
+
+def _dump_yaml(
+    document: object, indent: tuple[int, int] | None = None, text: str = ""
+) -> tuple[str, str]:
+    """寫出 yaml，回（文字, 回退原因）；沒改到的部分照原文（T6，#400、#548）。
 
     ruamel 從文件重新寫出時，有些寫法不照原文（#400 量到：浮點的底線 `1_000.5` 寫成
     `01000.5`；開頭的 `---` 不見、流式對照表 `{ x: 1 }` 裡的空白與 `<< :` 被改、註解換位置）。
-    所以照常寫出之後，再把原文重新讀一份、用同一套設定寫出：兩份一字不差，就是文件沒被改過
-    （或改了也等於沒改），回原文。不一樣就是有改，照 ruamel 寫出的——改了值之後這些寫法怎麼
-    寫回，不在 #400 的範圍；只有沒動過的時間戳照原文寫（#401，見 `_yaml_timestamps`；鍵見
-    `_yaml_key_spellings`，#488，空值鍵同理，#508）。
+    所以照常寫出之後，再把原文重新讀一份、用同一套設定寫出（底）：兩份一字不差，就是文件沒被
+    改過（或改了也等於沒改），回原文。不一樣就是有改：把「底 → 改後寫出」的差別套回原文
+    （`core/text_merge`，#548），沒改到的部分因此照原文；被改的值本身照 ruamel 寫（時間戳、
+    鍵、空值另見 `_yaml_timestamps`、`_yaml_key_spellings`、`_yaml_nulls`）。
+
+    套回的結果要重讀、用同一套設定寫出，和改後寫出一字不差才用：逐字合併在緊鄰的改動上可能
+    拼出別的值。合併不了、讀不成或核對不符，整份照 ruamel 寫，並回原因給呼叫端記下。
     """
     fresh = _parse_yaml(text)
     written = _write_yaml(document, indent, text, fresh)
-    if written == _write_yaml(fresh, indent, text, fresh):
-        return text
-    return written
+    base = _write_yaml(fresh, indent, text, fresh)
+    if written == base:
+        return text, ""
+    try:
+        merged = merge_lines(base, text, written)
+        again = _parse_yaml(merged)
+    except Unmerged as error:
+        return written, str(error)
+    except SyntaxParse:
+        return written, FALLBACK_UNREADABLE
+    if _write_yaml(again, indent, merged, again) != written:
+        return written, FALLBACK_MISMATCH
+    return merged, ""
 
 
 def _write_yaml(

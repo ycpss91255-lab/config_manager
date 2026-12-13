@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import replace
 
@@ -42,6 +43,8 @@ from config_manager.io.parsers import read_source as read_source_copy
 from config_manager.io.parsers import same_as_source
 from config_manager.io.preflight import read_config_list
 from config_manager.io.promote import apply as apply_promotions
+
+_LOG = logging.getLogger(__name__)
 
 
 class ExpectedDraft(BaseModel):
@@ -188,6 +191,7 @@ def _save_draft(
     except (OSError, SyntaxParse) as error:
         # 來源複本讀不到或解析不了：伺服器端資料的問題，非請求端能修——帶訊息的 500。
         raise source_unreadable(entry, error) from error
+    _warn_yaml_fallback(entry, parsed)
     if same_as_source(repo, entry.source, text):
         return _unchanged(stage_box, entry, owner)
     try:
@@ -222,6 +226,20 @@ def _save_draft(
     )
     warnings = [as_problem(problem) for problem in found if problem.severity == WARNING]
     return {**drafts_view(stage_box["stage"], owner), "warnings": warnings, "unchanged": False}
+
+
+def _warn_yaml_fallback(entry: FileEntry, parsed: Parsed) -> None:
+    """改過的 yaml 沒能只把改到的部分套回原文、整份照 ruamel 寫出時記一筆 warning（#548）。
+
+    存草稿照常：值是對的，只是沒改到的行可能被改寫；記下哪一份、為什麼，不安靜地退回。
+    """
+    if parsed.yaml_fallback:
+        _LOG.warning(
+            "yaml 寫出沒能照原文套回（uid %s，%s）：%s",
+            entry.uid,
+            entry.source,
+            parsed.yaml_fallback,
+        )
 
 
 def _unchanged(
