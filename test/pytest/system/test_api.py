@@ -6459,6 +6459,26 @@ def test_lines_promoted_as_they_were_read_back_the_same_values(api, sources_root
         _clear_drafts(api)
 
 
+# ── T9：toml 一行寫法的陣列在最前面加元素（#549）──────────────────────────────
+# main 上新元素和原本第一格之間沒有空白（`xs = [0,1, 2]`），其他行照原文。
+
+_FRONT_TOML = "# 標題\nname = \"a\"   # 行內註解\nxs = [1, 2]\n\n[t]\nk = 'v'\n"
+
+
+def test_an_element_added_at_the_front_of_a_toml_array_keeps_the_separator_after_promotion(
+    api, sources_root
+):
+    # 第 3 行的新元素後面照原陣列的分隔寫，其他 5 行和原文逐字相同，讀回和送的相同。
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, "front_added.toml", _FRONT_TOML.encode(), "toml")
+    try:
+        status, text, values, detail = _promoted_and_read(api, entry, {"xs": [0, 1, 2]})
+        expected = (_OK, _FRONT_TOML.replace("xs = [1, 2]", "xs = [0, 1, 2]"), [0, 1, 2])
+        assert (status, text, (values or {}).get("xs")) == expected, detail
+    finally:
+        _clear_drafts(api)
+
+
 # ── T9：退版時 schema 跟著回到那一版（#39 的定案，ADR-00000021）────────────────
 
 
