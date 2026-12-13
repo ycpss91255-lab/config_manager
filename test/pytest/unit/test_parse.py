@@ -382,6 +382,47 @@ def test_replacing_an_integer_list_leaves_integers_alone():
     assert dump(parsed) == "ids: [2, 1, 3]\n"
 
 
+# ── #532：yaml 寫出的一行超過 80 欄也不換行 ─────────────────────────────
+# main 上 ruamel 照預設行寬拆行，冒號後的空白留在行尾，存草稿時被第 1 層擋下。
+
+_DIGITS_74 = "1234567890" * 7 + "1234"
+_SPACED_60 = " ".join(["ab"] * 60)
+_UNTOUCHED_LONG = {
+    "int74": f"count: {_DIGITS_74}\nother: 1\n",
+    "str78": f"s: {'x' * 78}\nother: 1\n",
+    "str120": f"note: {'x' * 120}\nother: 1\n",
+    "str1000": f"note: {'x' * 1000}\nother: 1\n",
+    "spaced": f"note: {_SPACED_60}\nother: 1\n",
+}
+
+
+@pytest.mark.parametrize("text", list(_UNTOUCHED_LONG.values()), ids=list(_UNTOUCHED_LONG))
+def test_a_long_value_that_was_not_changed_is_written_as_it_was(text):
+    # 只改 `other`：長值那一行和原文逐字相同，只有 `other` 那一行變。
+    parsed = parse(text, "yaml")
+
+    set_value(parsed, "other", 2)
+
+    assert dump(parsed) == text.replace("other: 1\n", "other: 2\n")
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "value", "written"),
+    [
+        ("count: 1\n", "count", int(_DIGITS_74), f"count: {_DIGITS_74}\n"),
+        ("s: a\n", "s", "x" * 78, f"s: {'x' * 78}\n"),
+    ],
+    ids=["int74", "str78"],
+)
+def test_a_long_value_that_was_changed_is_written_on_one_line(text, path, value, written):
+    # 改的整數、沒有空白的字串寫成一行，不換行。
+    parsed = parse(text, "yaml")
+
+    set_value(parsed, path, value)
+
+    assert dump(parsed) == written
+
+
 # ── F9：改了別的值，沒改的部分照原寫法寫回（人工驗收 U21、U36，T6 末三列）──────────────
 # 用的是驗收時真的進版過的檔（cm-verify/accept.sh 準備的內容，逐字照抄；雜湊與驗收環境的原檔相同）。
 # 期望值＝原檔只換掉被改的那幾行，被改的行取自驗收時目標檔實際寫出的樣子；送進 set_value 的路徑與值
