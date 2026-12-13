@@ -1762,6 +1762,117 @@ def test_a_toml_array_changed_in_other_ways_reads_back_the_new_value(text, sent)
     assert _read_back(text, "toml", sent) == sent
 
 
+# 一行寫法的陣列在最前面加元素（#549）：tomlkit 把 `, ` 拆成前一格的逗號與後一格的縮排，插在最
+# 前面的新格抄原本第一格的縮排（沒有），寫成 `[0,1, 2]`。新加的每一格後面照原陣列（改之前、
+# 刪格之前）第一格與第二格之間的分隔寫；其他位置的增刪、就地改值、分行的陣列照原本的寫法。
+
+
+def _xs_sent_back(text, sent):
+    """`xs` 整份換成 `sent`（介面送回的樣子）之後寫出的文字。"""
+    parsed = parse(text, "toml")
+    set_value(parsed, "xs", sent)
+    return dump(parsed)
+
+
+def _xs_cases(rows):
+    """(id, 原文, 送的值, …) → parametrize 的參數；讀回那則只取原文與送的值。"""
+    return [pytest.param(*row[1:], id=row[0]) for row in rows]
+
+
+# (id, 原文, 送的值, 寫出)
+_FRONT_ADDED = [
+    ("one-added", "xs = [1, 2]\n", [0, 1, 2], "xs = [0, 1, 2]\n"),
+    (
+        "zero-to-39",
+        "xs = [1, 2]\n",
+        list(range(40)),
+        "xs = [" + ", ".join(str(n) for n in range(40)) + "]\n",
+    ),
+    # 刪掉 2 之後複本只剩一格：擋「從刪格後的複本讀分隔、讀不到就出錯」
+    ("added-and-removed", "xs = [1, 2]\n", [0, 1], "xs = [0, 1]\n"),
+    # 擋「一律補一個空白」與「從刪格後的複本讀分隔、讀不到就補預設空白」
+    ("two-spaces", "xs = [1,  2]\n", [0, 1, 2], "xs = [0,  1,  2]\n"),
+    ("two-spaces-removed", "xs = [1,  2]\n", [0, 1], "xs = [0,  1]\n"),
+    # 擋「只補新元素彼此之間」
+    ("two-added", "xs = [1, 2]\n", [8, 9, 1, 2], "xs = [8, 9, 1, 2]\n"),
+    # 擋「只補最後一個新元素和原本第一格之間」
+    ("two-added-no-space", "xs = [1,2]\n", [8, 9, 1, 2], "xs = [8,9,1,2]\n"),
+    # 擋「只處理整數元素」
+    ("strings", 'xs = ["a", "b"]\n', ["z", "a", "b"], 'xs = ["z", "a", "b"]\n'),
+    ("added-and-changed", "xs = [1, 2]\n", [0, 9, 1], "xs = [0, 9, 1]\n"),
+    ("end-comment", "xs = [1, 2]  # 註解\n", [0, 1, 2], "xs = [0, 1, 2]  # 註解\n"),
+]
+
+
+@pytest.mark.parametrize(("text", "sent", "expected"), _xs_cases(_FRONT_ADDED))
+def test_elements_added_at_the_front_of_a_one_line_toml_array_follow_its_separator(
+    text, sent, expected
+):
+    assert _xs_sent_back(text, sent) == expected
+
+
+# (id, 原文, 送的值, 新元素之後的整段)
+_FRONT_ADDED_NESTED = [
+    (
+        "inline-tables",
+        "xs = [{ a = 1 }, { a = 2 }]\n",
+        [{"a": 0}, {"a": 1}, {"a": 2}],
+        ", { a = 1 }, { a = 2 }]\n",
+    ),
+    ("arrays", "xs = [[1], [2]]\n", [[0], [1], [2]], ", [1], [2]]\n"),
+]
+
+
+@pytest.mark.parametrize(("text", "sent", "rest"), _xs_cases(_FRONT_ADDED_NESTED))
+def test_an_object_or_array_added_at_the_front_of_a_toml_array_follows_its_separator(
+    text, sent, rest
+):
+    # 新元素本身怎麼寫不規定：只比對開頭與新元素之後的整段（原本的兩格照原文）。
+    written = _xs_sent_back(text, sent)
+
+    assert (written.startswith("xs = ["), written.endswith(rest)) == (True, True)
+
+
+# (id, 原文, 送的值, 寫出)：寫出照原本的寫法
+_NOT_AT_THE_FRONT = [
+    # 擋「把整行的 `,` 都換成 `, `」
+    ("no-space", "xs = [1,2]\n", [0, 1, 2], "xs = [0,1,2]\n"),
+    ("changed-in-place", "xs = [1, 2]\n", [1, 5], "xs = [1, 5]\n"),
+    ("first-changed", "xs = [1, 2]\n", [9, 2], "xs = [9, 2]\n"),
+    ("appended", "xs = [1, 2]\n", [1, 2, 3], "xs = [1, 2, 3]\n"),
+    ("inserted-in-the-middle", "xs = [1, 2]\n", [1, 0, 2], "xs = [1, 0, 2]\n"),
+    # 擋「把陣列整個照 tomlkit 預設重建」：第一格前的空白、分行都照原文
+    ("spaced-brackets", "xs = [ 1, 2 ]\n", [0, 1, 2], "xs = [ 0, 1, 2 ]\n"),
+    ("multiline", "xs = [\n  1,\n  2,\n]\n", [0, 1, 2], "xs = [\n  0,\n  1,\n  2,\n]\n"),
+]
+
+
+@pytest.mark.parametrize(("text", "sent", "expected"), _xs_cases(_NOT_AT_THE_FRONT))
+def test_a_toml_array_keeps_its_separators_when_nothing_is_added_at_the_front_of_one_line(
+    text, sent, expected
+):
+    assert _xs_sent_back(text, sent) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "sent"),
+    _xs_cases(
+        [
+            row[:3]
+            for row in [
+                *_FRONT_ADDED,
+                *_FRONT_ADDED_NESTED,
+                *_NOT_AT_THE_FRONT,
+                # 原陣列只有一格：沒有分隔可照，寫法不規定；擋「讀第二格的分隔、沒有就出錯」
+                ("single-element", "xs = [1]\n", [0, 1]),
+            ]
+        ]
+    ),
+)
+def test_a_toml_array_with_elements_added_at_the_front_reads_back_what_was_sent(text, sent):
+    assert values(parse(_xs_sent_back(text, sent), "toml"))["xs"] == sent
+
+
 def test_a_date_in_a_toml_array_of_tables_reads_back_unchanged():
     # 護欄：`[[l]]` 不是行內的陣列，條目沿用舊項、只換改過的值（#518）；物件裡沒改的日期
     # 仍讀回日期（#475）。
