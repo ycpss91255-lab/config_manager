@@ -7,7 +7,8 @@
 緊貼表頭上方的註解跟著下面的條目。其餘（純量、換了種類的值）建新項，把舊項的 trivia（縮排、
 行內註解、結尾）搬過去——tomlkit 賦值會丟掉它們——並把新值裡沒改的日期類換回照原文寫的項
 （#475）。改過的字串照舊項的引號寫（`_quoted`，#483）：單引號與
-三個引號的多行寫法照原文，新值寫不進原本的引號才照 tomlkit 的預設寫成雙引號。
+三個引號的多行寫法照原文，新值寫不進原本的引號才照 tomlkit 的預設寫成雙引號。一行寫法的陣列
+在最前面加元素時，新加的格後面照原陣列第一格與第二格之間的分隔寫（`_front_spaced`，#549）。
 
 從 `core/parse.py` 搬出來（#480），因為那支已經貼近 pylint 的 1000 行上限。
 """
@@ -233,7 +234,34 @@ def _relisted(value: list[Any], old: Array) -> Array:
     for position, item in enumerate(value):
         if matched[position] is None:
             array.insert(position, item)
+    _front_spaced(array, old, matched)
     return array
+
+
+def _front_spaced(array: Array, old: Array, matched: list[int | None]) -> None:
+    """一行寫法的陣列在最前面加了元素（#549）：新加的每一格後面照原陣列的分隔寫。
+
+    tomlkit 把 `[1, 2]` 的 `, ` 拆成前一格的逗號與後一格的縮排；插在最前面的新格抄原本第一格的
+    縮排（沒有），原本第一格前面也還是沒有，寫成 `[0,1, 2]`。最前面的新格＝第一個配到舊格的元素
+    之前的那幾格；新格彼此之間、最後一個新格和那個舊格之間，都換成原陣列（`old`，改之前、刪格
+    之前）第一格與第二格之間的分隔：前一格的逗號（`,`、` ,`）＋後一格的縮排。第一格自己的縮排
+    （`[` 後面的空白）照 tomlkit 的寫法。
+
+    不處理（照 tomlkit 的寫法）：最前面沒有新格、沒有配到任何舊格；原陣列不到兩格，沒有分隔可照
+    （#549 不規定）；分行的陣列（`old` 的寫法有換行），換行與縮排本來就照位置抄得對。一行寫法裡
+    第一格後面一定有逗號：tomlkit 的 `_parse_array` 把逗號併進它前面的空白，分組時歸到前一格的
+    comma（逗號寫在下一格前面的寫法只出現在分行的陣列）。
+    """
+    front = next((position for position, twin in enumerate(matched) if twin is not None), 0)
+    original = _groups(old)
+    if not front or len(original) < 2 or "\n" in old.as_string():
+        return
+    comma, indent = original[0].comma, original[1].indent
+    groups = _groups(array)
+    for slot in range(front):
+        # 換成新的物件：tomlkit 插入時兩格可能共用同一個縮排物件
+        groups[slot].comma = Whitespace(comma.s)
+        groups[slot + 1].indent = Whitespace(indent.s) if indent is not None else None
 
 
 def _retabled(value: dict[str, Any], old: InlineTable) -> InlineTable:
