@@ -614,6 +614,33 @@ def test_a_long_crlf_file_falls_back_and_says_why():
     assert _fallback_of(parsed) == _fallback_reason("FALLBACK_TOO_LONG")
 
 
+# 很多一樣的行（1100 個 `- a`）：difflib 的 autojunk 預設會把出現超過 1% 的行當「熱門」，
+# 不拿它當對齊的起點。這份檔裡原文和 ruamel 寫出的共同行只有那些熱門行
+# （頭尾的 `---`、`{ x: 1, y: 2 }` 都被 ruamel 改寫），對不齊就整份成一段、超過逐字合併上限、回退。
+# `core/text_merge` 刻意關掉 autojunk：這兩則守住那個選擇。
+_MANY_SAME_LINES = "---\n" + "- a\n" * 1100 + "- { x: 1, y: 2 }\n"
+
+
+def _with_first_item_changed():
+    parsed = parse(_MANY_SAME_LINES, "yaml")
+    set_value(parsed, "[0]", "b")
+    return parsed
+
+
+def test_a_long_file_of_identical_lines_changes_only_the_changed_line():
+    expected = _MANY_SAME_LINES.replace("---\n- a\n", "---\n- b\n", 1)
+
+    assert dump(_with_first_item_changed()) == expected
+
+
+def test_a_long_file_of_identical_lines_does_not_fall_back():
+    parsed = _with_first_item_changed()
+
+    dump(parsed)
+
+    assert _fallback_of(parsed) == ""
+
+
 # ── F9：改了別的值，沒改的部分照原寫法寫回（人工驗收 U21、U36，T6 末三列）──────────────
 # 用的是驗收時真的進版過的檔（cm-verify/accept.sh 準備的內容，逐字照抄；雜湊與驗收環境的原檔相同）。
 # 期望值＝原檔只換掉被改的那幾行，被改的行取自驗收時目標檔實際寫出的樣子；送進 set_value 的路徑與值
