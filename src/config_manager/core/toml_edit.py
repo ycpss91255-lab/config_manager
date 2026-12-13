@@ -254,7 +254,7 @@ def _front_spaced(array: Array, old: Array, matched: list[int | None]) -> None:
     """
     front = next((position for position, twin in enumerate(matched) if twin is not None), 0)
     original = _groups(old)
-    if not front or len(original) < 2 or "\n" in old.as_string():
+    if not front or not original[1:] or "\n" in old.as_string():
         return
     comma, indent = original[0].comma, original[1].indent
     groups = _groups(array)
