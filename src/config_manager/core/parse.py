@@ -21,6 +21,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -270,6 +271,9 @@ def _write_yaml(
 ) -> str:
     """`fresh` 是原文重新讀出的文件：拿來核對時間戳有沒有被改過（`_yaml_timestamps`）。"""
     engine = _yaml(indent)
+    # 不自動拆行（#532）：照預設行寬拆行時，冒號後的空白留在行尾、被第 1 層擋下。
+    # 不設上限，不是「調大一點」：長值照原樣寫成一行，沒改的那一行和原文相同。
+    engine.width = sys.maxsize
     # 只換這一個引擎的 Representer（core/locate 等處各自建的 YAML() 不受影響）。
     engine.Representer = _SpellingKeepingRepresenter
     engine.representer.nulls = _yaml_nulls(text, document)
