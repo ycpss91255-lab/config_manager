@@ -6323,17 +6323,16 @@ def test_a_long_value_that_was_not_changed_stays_as_it_was(api, sources_root, na
 
 
 @pytest.mark.parametrize(
-    ("name", "content", "field", "value"),
+    "case",
     [
         ("long_changed_int74.yaml", b"count: 1\n", "count", int(_DIGITS_74)),
         ("long_changed_str78.yaml", b"s: a\n", "s", "x" * 78),
     ],
     ids=["int74", "str78"],
 )
-def test_a_long_value_that_was_changed_is_written_on_one_line(
-    api, sources_root, name, content, field, value
-):
+def test_a_long_value_that_was_changed_is_written_on_one_line(api, sources_root, case):
     # 改的整數、沒有空白的字串寫成一行、沒有行尾空白，讀回和送的相同。
+    name, content, field, value = case
     _clear_drafts(api)
     entry = _onboard_as(api, sources_root, name, content, "yaml")
     try:
@@ -6383,7 +6382,7 @@ def test_a_long_block_list_item_is_written_on_one_line(api, sources_root):
 
 
 @pytest.mark.parametrize(
-    ("name", "content", "fmt", "edits", "read"),
+    "case",
     [
         ("long_s.json", b'{"s": "a"}\n', "json", {"s": "x" * 200}, {"s": "x" * 200}),
         (
@@ -6402,10 +6401,9 @@ def test_a_long_block_list_item_is_written_on_one_line(api, sources_root):
     ],
     ids=["json-string", "json-int", "toml-string", "toml-array", "ini"],
 )
-def test_a_long_value_in_json_toml_or_ini_is_written_on_one_line(
-    api, sources_root, name, content, fmt, edits, read
-):
+def test_a_long_value_in_json_toml_or_ini_is_written_on_one_line(api, sources_root, case):
     # 護欄（main 上量過是綠）：原文每個值各一行，換行了行數就變。
+    name, content, fmt, edits, read = case
     _clear_drafts(api)
     entry = _onboard_as(api, sources_root, name, content, fmt)
     try:
