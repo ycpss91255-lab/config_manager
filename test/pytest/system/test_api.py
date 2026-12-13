@@ -6124,16 +6124,21 @@ def test_a_large_quotient_is_judged_in_exact_decimal_too(api, sources_root, repo
         _clear_drafts(api)
 
 
-def test_an_integer_beyond_double_is_judged_without_a_server_error(api, sources_root, repo):
+@pytest.mark.parametrize(
+    "name",
+    ["multiple_beyond_double.json", "multiple_beyond_double.yaml"],
+    ids=["json", "yaml"],
+)
+def test_an_integer_beyond_double_is_judged_without_a_server_error(
+    api, sources_root, repo, name
+):
     # 方向 7（讀碼推論，動工先量）：main 上 `10**309 / 0.1` 丟 OverflowError、
     # 回裸 500（本文是純文字，不解析）。舊值是整數的欄位，才不會在套改動時先被
     # keep_double 轉成 float。照十進位 10**309 ÷ (1/10) = 10**310 是整數，是倍數，存得成。
-    # 用 json：yaml 寫出 310 位數的那一行會被換行、留下行尾空白，被第 1 層擋成 422
-    # （#532，和倍數判斷無關；#532 修好後可補 yaml）。被擋時印出回應本文，條件仍只要求 200。
+    # #527 先只用 json：yaml 寫出 310 位數的那一行被換行、留下行尾空白，被第 1 層擋成 422。
+    # yaml 版是 #532 修好那個換行後補的。被擋時印出回應本文，條件仍只要求 200。
     _clear_drafts(api)
-    entry = _with_steps(
-        api, sources_root, repo, "multiple_beyond_double.json", {"count": ("3", 0.1)},
-    )
+    entry = _with_steps(api, sources_root, repo, name, {"count": ("3", 0.1)})
     try:
         try:
             _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {"count": 10**309}})
@@ -6261,12 +6266,151 @@ def test_an_integer_in_double_range_is_still_written_as_a_double(
 
 def test_an_integer_field_does_not_get_the_beyond_double_refusal(api, sources_root):
     # 護欄（#530）：整數欄位不轉 float，不該套這張的錯誤（擋「整數欄位也套」的錯修法）。
-    # 狀態碼不斷言：main 上是 422「行尾空白」（#532，yaml 長值換行），#532 修好後可加斷言。
+    # 狀態碼是 #532 修好 yaml 長值換行後補斷言的（之前是 422「行尾空白」）。
     _clear_drafts(api)
     entry = _onboard_as(api, sources_root, "beyond_double_int.yaml", b"count: 3\n", "yaml")
     try:
-        _, detail = _saved_or_refused(api, entry["uid"], {"count": 10**309})
-        assert _BEYOND_DOUBLE_SAID not in _said(detail), detail
+        status, detail = _saved_or_refused(api, entry["uid"], {"count": 10**309})
+        assert (status, _BEYOND_DOUBLE_SAID in _said(detail)) == (_OK, False), detail
+    finally:
+        _clear_drafts(api)
+
+
+# ── T9：yaml 寫出的長值不換行（#532）─────────────────────────────────────
+# main 上 ruamel 照預設行寬拆行，冒號後的空白留在行尾，存草稿被第 1 層擋成 422「行尾空白」。
+
+_DIGITS_74 = "1234567890" * 7 + "1234"
+_SPACED_60 = " ".join(["ab"] * 60)
+
+
+def _promoted_and_read(api, entry, edits):
+    """存草稿，存成就進版；回 (狀態碼, 目標檔文字, 讀回的值, detail)。
+
+    存不成時不進版，文字與值是 None。"""
+    status, detail = _saved_or_refused(api, entry["uid"], edits)
+    if status != _OK:
+        return status, None, None, detail
+    _post(api, "/api/promote", {})
+    text = pathlib.Path(entry["target"]).read_text(encoding="utf-8")
+    return status, text, _get(api, f"/api/configs/{entry['uid']}")["values"], detail
+
+
+def _has_trailing_space(text):
+    return any(line != line.rstrip(" \t") for line in (text or "").split("\n"))
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("long_int74.yaml", f"count: {_DIGITS_74}\nother: 1\n"),
+        ("long_str78.yaml", f"s: {'x' * 78}\nother: 1\n"),
+        ("long_str120.yaml", f"note: {'x' * 120}\nother: 1\n"),
+        ("long_str1000.yaml", f"note: {'x' * 1000}\nother: 1\n"),
+        ("long_spaced.yaml", f"note: {_SPACED_60}\nother: 1\n"),
+    ],
+    ids=["int74", "str78", "str120", "str1000", "spaced"],
+)
+def test_a_long_value_that_was_not_changed_stays_as_it_was(api, sources_root, name, content):
+    # 只改 `other`：長值那一行和原文逐字相同，只有 `other` 那一行變。
+    # str1000 擋「只把寫出行寬調大一點」；spaced 推論 main 上折成兩行、紅在逐字比對。
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, name, content.encode(), "yaml")
+    try:
+        status, text, _, detail = _promoted_and_read(api, entry, {"other": 2})
+        assert (status, text) == (_OK, content.replace("other: 1\n", "other: 2\n")), detail
+    finally:
+        _clear_drafts(api)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("long_changed_int74.yaml", b"count: 1\n", "count", int(_DIGITS_74)),
+        ("long_changed_str78.yaml", b"s: a\n", "s", "x" * 78),
+    ],
+    ids=["int74", "str78"],
+)
+def test_a_long_value_that_was_changed_is_written_on_one_line(api, sources_root, case):
+    # 改的整數、沒有空白的字串寫成一行、沒有行尾空白，讀回和送的相同。
+    name, content, field, value = case
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, name, content, "yaml")
+    try:
+        status, text, values, detail = _promoted_and_read(api, entry, {field: value})
+        assert (status, text, values) == (_OK, f"{field}: {value}\n", {field: value}), detail
+    finally:
+        _clear_drafts(api)
+
+
+def test_a_long_flow_list_is_written_on_one_line(api, sources_root):
+    # 原本寫成一行的清單換成 0～39 仍是一行（TEST-PLAN T6）；不寫死排版，只看行數。
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, "long_flow.yaml", b"xs: [1, 2]\n", "yaml")
+    try:
+        sent = list(range(40))
+        status, text, values, detail = _promoted_and_read(api, entry, {"xs": sent})
+        got = (status, len((text or "").splitlines()), _has_trailing_space(text), values)
+        assert got == (_OK, 1, False, {"xs": sent}), detail
+    finally:
+        _clear_drafts(api)
+
+
+def test_a_long_spaced_string_that_was_changed_saves_and_reads_back(api, sources_root):
+    # 護欄（main 上量過是綠）：改的值是有空白的長字串時折不折行是例行選擇，不斷言行數。
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, "long_changed_spaced.yaml", b"s: a\n", "yaml")
+    try:
+        sent = " ".join(["ab"] * 40)
+        status, text, values, detail = _promoted_and_read(api, entry, {"s": sent})
+        got = (status, _has_trailing_space(text), values)
+        assert got == (_OK, False, {"s": sent}), detail
+    finally:
+        _clear_drafts(api)
+
+
+def test_a_long_block_list_item_is_written_on_one_line(api, sources_root):
+    # 護欄（main 上量過是綠，寫出 124 欄單行）。
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, "long_block_item.yaml", b"ys:\n  - a\n", "yaml")
+    try:
+        sent = ["x" * 120]
+        status, text, values, detail = _promoted_and_read(api, entry, {"ys": sent})
+        expected = (_OK, f"ys:\n  - {sent[0]}\n", {"ys": sent})
+        assert (status, text, values) == expected, detail
+    finally:
+        _clear_drafts(api)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("long_s.json", b'{"s": "a"}\n', "json", {"s": "x" * 200}, {"s": "x" * 200}),
+        (
+            "long_n.json", b'{"n": 1}\n', "json",
+            {"n": int("1234567890" * 20)}, {"n": int("1234567890" * 20)},
+        ),
+        ("long_s.toml", b's = "a"\n', "toml", {"s": "x" * 200}, {"s": "x" * 200}),
+        (
+            "long_xs.toml", b"xs = [1, 2]\n", "toml",
+            {"xs": list(range(40))}, {"xs": list(range(40))},
+        ),
+        (
+            "long_s.ini", b"[main]\ns = a\n", "ini",
+            {"main.s": "x" * 200}, {"main": {"s": "x" * 200}},
+        ),
+    ],
+    ids=["json-string", "json-int", "toml-string", "toml-array", "ini"],
+)
+def test_a_long_value_in_json_toml_or_ini_is_written_on_one_line(api, sources_root, case):
+    # 護欄（main 上量過是綠）：原文每個值各一行，換行了行數就變。
+    name, content, fmt, edits, read = case
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, name, content, fmt)
+    try:
+        status, text, values, detail = _promoted_and_read(api, entry, edits)
+        lines = len((text or "").splitlines())
+        got = (status, lines, _has_trailing_space(text), values)
+        assert got == (_OK, len(content.splitlines()), False, read), detail
     finally:
         _clear_drafts(api)
 
