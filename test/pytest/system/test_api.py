@@ -6415,6 +6415,50 @@ def test_a_long_value_in_json_toml_or_ini_is_written_on_one_line(api, sources_ro
         _clear_drafts(api)
 
 
+# ── T9：yaml 改了值以後，沒改的行照原文寫出（#548）─────────────────────────
+# main 上整份交給 ruamel 重寫，沒改的行也被改寫
+# （run 49083245891 就地起服務那一段量到）。
+
+_KEPT_Y6 = "c: &C { x: 1, y: 2 }\nm:\n  << : *C\n  r: 10\nn: 1\n"
+_KEPT_Y7 = "maps:\n- # 明確寫出\n  x: 1\n- # 第二個\n  x: 2\nn: 1\n"
+_KEPT_SPELLINGS = {
+    "Y1": "a: 0b101\nb: 1_000.5\nc: 2001-12-14\nn: 1\n",
+    "Y3": "---\nname: a\nn: 1\n",
+    "Y4": "p: { x: 1, y: 2 }\nn: 1\n",
+    "Y5": "q: [ 1, 2 ]\nn: 1\n",
+    "Y6": _KEPT_Y6,
+    "Y7": _KEPT_Y7,
+}
+
+
+@pytest.mark.parametrize("code", list(_KEPT_SPELLINGS))
+def test_lines_that_were_not_changed_are_promoted_as_they_were(api, sources_root, code):
+    # 只改 `n`：目標檔只差 `n` 那一行。
+    content = _KEPT_SPELLINGS[code]
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, f"kept_{code}.yaml", content.encode(), "yaml")
+    try:
+        status, text, _, detail = _promoted_and_read(api, entry, {"n": 2})
+        assert (status, text) == (_OK, content.replace("n: 1\n", "n: 2\n")), detail
+    finally:
+        _clear_drafts(api)
+
+
+@pytest.mark.parametrize("code", list(_KEPT_SPELLINGS))
+def test_lines_promoted_as_they_were_read_back_the_same_values(api, sources_root, code):
+    # 只比值（JSON 裡日期和字串分不出來）。
+    # 期望取存草稿前 GET 的值、把 `n` 換成 2，不手寫。
+    content = _KEPT_SPELLINGS[code]
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, f"kept_values_{code}.yaml", content.encode(), "yaml")
+    try:
+        expected = {**_get(api, f"/api/configs/{entry['uid']}")["values"], "n": 2}
+        status, _, values, detail = _promoted_and_read(api, entry, {"n": 2})
+        assert (status, values) == (_OK, expected), detail
+    finally:
+        _clear_drafts(api)
+
+
 # ── T9：退版時 schema 跟著回到那一版（#39 的定案，ADR-00000021）────────────────
 
 

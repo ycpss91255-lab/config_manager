@@ -423,6 +423,197 @@ def test_a_long_value_that_was_changed_is_written_on_one_line(text, path, value,
     assert dump(parsed) == written
 
 
+# ── #548：yaml 改了值以後，沒改的行照原文寫出 ─────────────────────────────
+# main 上只要有值被改，整份交給 ruamel 重新寫出，沒改的行也被改寫
+# （#548 的表，run 49083245891 量到）。
+# 期望文字一律是原文只換被改的那幾行。被改的值照 ruamel 現在的寫法
+# （十進位、原本的縮排），不代表要求。
+
+_KEPT_Y6 = "c: &C { x: 1, y: 2 }\nm:\n  << : *C\n  r: 10\n"
+_KEPT_Y7 = "maps:\n- # 明確寫出\n  x: 1\n- # 第二個\n  x: 2\n"
+_KEPT_SPELLINGS = {
+    "Y1": "a: 0b101\nb: 1_000.5\nc: 2001-12-14\nn: 1\n",
+    "Y3": "---\nname: a\nn: 1\n",
+    "Y4": "p: { x: 1, y: 2 }\nn: 1\n",
+    "Y5": "q: [ 1, 2 ]\nn: 1\n",
+    "Y6": _KEPT_Y6 + "n: 1\n",
+    "Y7": _KEPT_Y7 + "n: 1\n",
+}
+# 組合：`---` 在第 1 行、被改的 `n` 在中間。
+# Y1 的 `c` 改名成 `d`，不和 Y6 的 `c` 重複。
+_KEPT_COMBINED = (
+    "---\n"
+    "a: 0b101\n"
+    "b: 1_000.5\n"
+    "d: 2001-12-14\n"
+    "name: a\n"
+    "p: { x: 1, y: 2 }\n"
+    "q: [ 1, 2 ]\n"
+    "n: 1\n" + _KEPT_Y6 + _KEPT_Y7
+)
+# 空白寫法和 ruamel 不同、也和上面六則不同：
+# 擋「看到哪一種寫法就換成那一種固定寫法」。
+_SPACED_DIFFERENTLY = {
+    "flow-map": "p: {  x: 1,  y: 2 }\nn: 1\n",
+    "flow-list": "q: [1 , 2]\nn: 1\n",
+    "merge-key": "c: &C {x: 1, y: 2}\nm:\n  <<  : *C\n  r: 10\nn: 1\n",
+}
+# 本來就是 ruamel 寫法：
+# 擋「寫出後一律換成 `{ x:`、一律補 `---`」這類不看原文的改法。
+_RUAMEL_SPELLINGS = {
+    "flow-map": "p: {x: 1, y: 2}\nn: 1\n",
+    "flow-list": "q: [1, 2]\nn: 1\n",
+    "no-document-start": "name: a\nn: 1\n",
+    "plain-float": "b: 1000.5\nn: 1\n",
+    "merge-key": "c: &C {x: 1, y: 2}\nm:\n  <<: *C\n  r: 10\nn: 1\n",
+}
+# 對照：整行註解與空行、行尾註解（main 上量過照原文）。
+_KEPT_COMMENTS = {
+    "Y8": "a: 1\n\n# 說明\n\nn: 1\n",
+    "Y9": "a: 1  # 行內\nn: 1\n",
+}
+_N_CHANGED = {**_KEPT_SPELLINGS, **_SPACED_DIFFERENTLY, "combined": _KEPT_COMBINED}
+_N_GUARDED = {
+    **{f"ruamel-{name}": text for name, text in _RUAMEL_SPELLINGS.items()},
+    **_KEPT_COMMENTS,
+}
+
+
+def _with_n_changed(text):
+    parsed = parse(text, "yaml")
+    set_value(parsed, "n", 2)
+    return parsed
+
+
+@pytest.mark.parametrize("text", list(_N_CHANGED.values()), ids=list(_N_CHANGED))
+def test_lines_that_were_not_changed_are_written_as_they_were(text):
+    assert dump(_with_n_changed(text)) == text.replace("n: 1\n", "n: 2\n")
+
+
+@pytest.mark.parametrize("text", list(_N_GUARDED.values()), ids=list(_N_GUARDED))
+def test_lines_already_spelled_like_ruamel_are_written_as_they_were(text):
+    # 護欄（main 上推論是綠；Y8、Y9 量過是綠）。
+    assert dump(_with_n_changed(text)) == text.replace("n: 1\n", "n: 2\n")
+
+
+def test_two_changed_values_change_only_their_own_lines():
+    text = _KEPT_COMBINED + "last: 1\n"
+    parsed = parse(text, "yaml")
+
+    set_value(parsed, "n", 2)
+    set_value(parsed, "last", 3)
+
+    assert dump(parsed) == text.replace("n: 1\n", "n: 2\n").replace("last: 1\n", "last: 3\n")
+
+
+def test_changing_a_label_in_the_merge_spec_example_changes_only_that_line():
+    # `[4]` 是 `# Explicit keys` 那個對照表；
+    # 它的 label 是全文第一個 `  label: center/big`。
+    parsed = parse(_MERGE_SPEC_EXAMPLE_YAML, "yaml")
+
+    set_value(parsed, "[4].label", "changed")
+
+    expected = _MERGE_SPEC_EXAMPLE_YAML.replace("  label: center/big\n", "  label: changed\n", 1)
+    assert dump(parsed) == expected
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("p: { x: 1, y: 2 }\nn: 1\n", "p.x", 3, "p: { x: 3, y: 2 }\nn: 1\n"),
+        ("q: [ 1, 2 ]\nn: 1\n", "q[0]", 5, "q: [ 5, 2 ]\nn: 1\n"),
+    ],
+    ids=["flow-map", "flow-list"],
+)
+def test_a_value_changed_inside_a_flow_collection_keeps_the_rest_of_its_line(case):
+    text, path, value, written = case
+    parsed = parse(text, "yaml")
+
+    set_value(parsed, path, value)
+
+    assert dump(parsed) == written
+
+
+_N_READ_BACK = {**_KEPT_SPELLINGS, "combined": _KEPT_COMBINED}
+
+
+@pytest.mark.parametrize("text", list(_N_READ_BACK.values()), ids=list(_N_READ_BACK))
+def test_lines_written_as_they_were_read_back_the_same_values_and_types(text):
+    expected = {**values(parse(text, "yaml")), "n": 2}
+
+    read_back = values(parse(dump(_with_n_changed(text)), "yaml"))
+
+    assert _typed(read_back) == _typed(expected)
+
+
+# 回退原因（`Parsed.yaml_fallback`）用 getattr 取：欄位或原因常數不存在時拿到哨兵，
+# 紅在斷言而不是 AttributeError。兩個哨兵不同，也不會和真實原因相同。
+_NO_FALLBACK_FIELD = "（Parsed 沒有 yaml_fallback 欄位）"
+_NO_FALLBACK_REASON = "（core/parse 沒有這個原因常數）"
+
+
+def _fallback_of(parsed):
+    return getattr(parsed, "yaml_fallback", _NO_FALLBACK_FIELD)
+
+
+def _fallback_reason(name):
+    return getattr(core_parse, name, _NO_FALLBACK_REASON)
+
+
+@pytest.mark.parametrize("text", list(_KEPT_SPELLINGS.values()), ids=list(_KEPT_SPELLINGS))
+def test_lines_written_as_they_were_did_not_fall_back(text):
+    parsed = _with_n_changed(text)
+
+    dump(parsed)
+
+    assert _fallback_of(parsed) == ""
+
+
+# 改的值緊貼著 ruamel 改寫過的寫法：`1_000.5`（ruamel 寫 `01000.5`）
+# 改成 `10000.5`。推論逐字合併會拼出
+# `1_000.5`（值 1000.5），寫出前的核對要擋下、整份照 ruamel 寫。
+_NEXT_TO_A_RESPELLING = "a: 0b101\nb: 1_000.5\nc: 2001-12-14\nn: 1\n"
+
+
+def _with_b_changed():
+    parsed = parse(_NEXT_TO_A_RESPELLING, "yaml")
+    set_value(parsed, "b", 10000.5)
+    return parsed
+
+
+def test_a_value_changed_next_to_a_respelling_reads_back_as_sent():
+    read_back = values(parse(dump(_with_b_changed()), "yaml"))
+
+    assert _typed(read_back["b"]) == (float, 10000.5)
+
+
+def test_a_merge_that_reads_back_differently_falls_back_and_says_why():
+    parsed = _with_b_changed()
+
+    dump(parsed)
+
+    assert _fallback_of(parsed) == _fallback_reason("FALLBACK_MISMATCH")
+
+
+def test_a_crlf_file_keeps_its_line_endings_when_a_value_changes():
+    text = "p: { x: 1, y: 2 }\r\nn: 1\r\n"
+
+    assert dump(_with_n_changed(text)) == text.replace("n: 1\r\n", "n: 2\r\n")
+
+
+# CRLF 的檔每一行都和 ruamel 的寫出（LF）不同，整份成一段要逐字合併；
+# 超過上限就照 ruamel 寫，並說明原因。
+_CRLF_LONG = "".join(f"k{index}: 1\r\n" for index in range(600)) + "n: 1\r\n"
+
+
+def test_a_long_crlf_file_falls_back_and_says_why():
+    parsed = _with_n_changed(_CRLF_LONG)
+
+    dump(parsed)
+
+    assert _fallback_of(parsed) == _fallback_reason("FALLBACK_TOO_LONG")
+
+
 # ── F9：改了別的值，沒改的部分照原寫法寫回（人工驗收 U21、U36，T6 末三列）──────────────
 # 用的是驗收時真的進版過的檔（cm-verify/accept.sh 準備的內容，逐字照抄；雜湊與驗收環境的原檔相同）。
 # 期望值＝原檔只換掉被改的那幾行，被改的行取自驗收時目標檔實際寫出的樣子；送進 set_value 的路徑與值
