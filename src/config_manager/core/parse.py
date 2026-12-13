@@ -7,7 +7,8 @@
 解析器由 `format` 欄位決定，**不由副檔名推斷**——`.yml`、`.param` 等變體不可靠（#8）。
 yaml→ruamel.yaml、toml→tomlkit 用成熟的 lossless round-trip 函式庫（ADR-00000029），
 document 即其 round-trip 物件；ruamel 重新寫出時有些寫法不照原文，所以 yaml 沒被改過時
-dump 回原文（#400），改過時只把改到的部分套回原文（#548，見 `_dump_yaml`）。**json 與 ini 沒有保位元組的編輯器**（json 標準庫正規化；
+dump 回原文（#400），改過時只把改到的部分套回原文（#548，見 `_dump_yaml`）。
+**json 與 ini 沒有保位元組的編輯器**（json 標準庫正規化；
 configobj 補尾換行、去引號、壓 CRLF、吃尾隨空白，#217），故兩者**存原文**達到逐位元組往返，
 只拿標準庫／configobj 驗語法與取值（`values()`）。改動一個值走 `set_value`（#17）：yaml／toml
 直接改 round-trip 物件；json 與 ini 都原地文字替換——只換被改的那個值的原文（#17 的 D2、F9）。
@@ -55,8 +56,7 @@ from config_manager.core.json_edit import (
     refuse_non_finite,
 )
 from config_manager.core.key_spelling import refuse_same_spelled
-from config_manager.core.text_merge import FALLBACK_TOO_LONG as FALLBACK_TOO_LONG
-from config_manager.core.text_merge import Unmerged, merge_lines
+from config_manager.core import text_merge
 from config_manager.core.toml_edit import toml_item
 from config_manager.core.value_match import keep_double, keyed_like, matched_key, same, twins
 from config_manager.core.yaml_copy import detached
@@ -258,8 +258,10 @@ def _parse_yaml(text: str) -> object:
         raise _syntax_error("yaml", reason, line) from exc
 
 
-# 改過的 yaml 沒能只把改到的部分套回原文時的原因（`Parsed.yaml_fallback`，#548）；
-# 合併不了的兩種在 `core/text_merge`（`FALLBACK_CONFLICT`、`FALLBACK_TOO_LONG`）。
+# 改過的 yaml 沒能只把改到的部分套回原文時的原因（`Parsed.yaml_fallback`，#548）。
+# 合併不了的兩種定義在 `core/text_merge`，這裡接過來：四種原因都從 `core/parse` 取得到。
+FALLBACK_CONFLICT = text_merge.FALLBACK_CONFLICT
+FALLBACK_TOO_LONG = text_merge.FALLBACK_TOO_LONG
 FALLBACK_UNREADABLE = "套回原文後讀不成 yaml"
 FALLBACK_MISMATCH = "套回原文後重讀，和改過的文件寫出的不同"
 
@@ -285,9 +287,9 @@ def _dump_yaml(
     if written == base:
         return text, ""
     try:
-        merged = merge_lines(base, text, written)
+        merged = text_merge.merge_lines(base, text, written)
         again = _parse_yaml(merged)
-    except Unmerged as error:
+    except text_merge.Unmerged as error:
         return written, str(error)
     except SyntaxParse:
         return written, FALLBACK_UNREADABLE
