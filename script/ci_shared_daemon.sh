@@ -69,19 +69,19 @@ main() {
     codes+=("${code}")
   done
 
-  local failed=0 waited=0
+  local failed="" waited=0
   for i in "${!pids[@]}"; do
     n=$((i + 1))
     printf 'ci_shared_daemon: ── 第 %d 支 %s（擁有者 %s）結束碼 %d ──\n' "${n}" "${!n}" "${keys[${i}]}" "${codes[${i}]}"
     cat "${work}/${n}.log"
-    ((codes[i] == 0)) || failed=1
+    ((codes[i] == 0)) || failed+="第 ${n} 支 ${!n}（結束碼 ${codes[${i}]}）"
     if grep -q "${WAITED}" "${work}/${n}.log"; then
       waited=1
     fi
   done
 
-  if ((failed)); then
-    printf 'ci_shared_daemon: 失敗：同一個 daemon 上同時起的腳本有一支沒有以 0 結束。下一步：看上面那一支的輸出，「失敗」那一行說的是哪一步\n' >&2
+  if [[ -n "${failed}" ]]; then
+    printf 'ci_shared_daemon: 失敗：同一個 daemon 上同時起的腳本裡，%s 沒有以 0 結束。下一步：看上面那一支的輸出，「失敗」那一行說的是哪一步\n' "${failed}" >&2
     return 1
   fi
   if ((!waited)); then
