@@ -123,15 +123,20 @@ def source_warnings(repo: str, entry: FileEntry) -> list[dict[str, object]]:
 
 
 def _lintrc_problem(error: LintrcUnparsable) -> dict[str, object]:
-    """`.lintrc.toml` 讀不出來的說明（`as_problem` 的形狀），指名那份檔；拆法同 `draft_warnings`。"""
+    """`.lintrc.toml` 讀不出來的說明（`as_problem` 的形狀），指名那份檔。
+
+    拆法同 `draft_warnings`。"""
     message, _, suggestion = str(error).partition("。下一步：")
     return as_problem(Problem(None, message, suggestion or _LINTRC_NEXT))
 
 
 def inspect_lint(repo: str, text: str, fmt: str) -> dict[str, object]:
-    """預覽的第 1 層清單（#550，設計 §6.3）：`lint_problems` 列出來源全文第 1 層的問題（error 與
-    警告都列），`lint_error` 在 `.lintrc.toml` 讀不出來時放一則指名那份檔的說明、清單空著；不擋預覽。
-    預覽時來源複本還沒有路徑，只套格式層的設定。raw 不解析，沒有東西可列。"""
+    """預覽的第 1 層清單（#550，設計 §6.3），不擋預覽。
+
+    `lint_problems` 列出來源全文第 1 層的問題（error 與警告都列）。
+    `lint_error` 在 `.lintrc.toml` 讀不出來時放一則指名那份檔的說明，清單空著。
+    預覽時來源複本還沒有路徑，只套格式層的設定。raw 不解析，沒有東西可列。
+    """
     if fmt == "raw":
         return {"lint_problems": [], "lint_error": None}
     try:
