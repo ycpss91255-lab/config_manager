@@ -37,7 +37,7 @@ if [[ $# -ne 0 ]]; then
 fi
 
 if ! root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
-  printf 'lint_dependabot: 不在 git repo 裡，無從檢查\n' >&2
+  printf 'lint_dependabot: 目前目錄 %s 不在 git repo 裡，無從檢查\n' "${PWD}" >&2
   printf 'lint_dependabot: 下一步：在 repo 的簽出裡執行\n' >&2
   exit 2
 fi
