@@ -10302,6 +10302,14 @@ def _listed(problems):
     return [(problem.get("line"), problem.get("message")) for problem in problems]
 
 
+def _sorted_listed(problems):
+    """`_listed` 依行號排序，沒有行號的排最後。
+
+    多出一則沒有行號的問題時，紅在斷言，不是排序本身出錯。"""
+    pairs = _listed(problems)
+    return sorted(pairs, key=lambda pair: (pair[0] is None, pair[0] or 0, str(pair[1])))
+
+
 def _import_body(api, uid):
     """import 那一筆紀錄的內文；不是恰好一筆時回筆數（紅在斷言）。"""
     imports = _history(api, uid, "import")
@@ -10365,8 +10373,8 @@ def test_a_file_with_three_rejected_forms_lists_all_three_everywhere(api, source
 
     lines = [text for text in body.split("\n") if text.strip()]
     assert (
-        sorted(_listed(inspected.get("lint_problems") or [])),
-        sorted(_listed(warnings)),
+        _sorted_listed(inspected.get("lint_problems") or []),
+        _sorted_listed(warnings),
         len(lines),
         all(message in body for _, message in _THREE_LISTED_550),
     ) == (_THREE_LISTED_550, _THREE_LISTED_550, 3, True)
