@@ -4725,13 +4725,20 @@ def _save_and_settle(page):
 
 
 def _promote_if_drafted(page):
-    if page.is_visible(_draft_dot(_PARAM_UID)):
-        page.click("[data-testid='promote-all']")
-        page.wait_for_selector("[data-testid='promote-done']", state="visible")
+    """有草稿才按進版，等進版完成或進版錯誤其中之一出現；回進版錯誤的文字（沒有錯誤、沒按是空字串）。"""
+    if not page.is_visible(_draft_dot(_PARAM_UID)):
+        return ""
+    page.click("[data-testid='promote-all']")
+    page.wait_for_selector(
+        f"[data-testid='promote-done']:not([hidden]), {_PROMOTE_ERROR}:not([hidden])"
+    )
+    return page.inner_text(_PROMOTE_ERROR) if page.is_visible(_PROMOTE_ERROR) else ""
 
 
-def _deployed(repo):
-    return (repo / "deployed" / "p.yaml").read_text(encoding="utf-8")
+def _target_text(repo):
+    # 要真的進版寫出，來源用 `_listing_many`（目標在白名單根 `targets/`、權限是目前的使用者）；
+    # `_listing_with` 的 `deployed/`＋root:root 只夠比狀態、寫不出去。
+    return (repo / "targets" / "p.yaml").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -4750,7 +4757,7 @@ def test_typing_the_same_value_on_a_refused_line_writes_it_canonically(
     # 那一行寫成合規寫法。字串那則另核對那一列標成 string（型別由系統決定，§7.5.1）。
     # `given` 是（來源內容, 那一列的路徑, 打進去的值）。
     content, path, typed = given
-    _listing_with(repo, content)
+    _listing_many(repo, {"p": content})
     page = _open_panel(open_page())
     page.fill(_param_value("n"), "2")
     _save_and_settle(page)
@@ -4760,30 +4767,30 @@ def test_typing_the_same_value_on_a_refused_line_writes_it_canonically(
     _save_and_settle(page)
     refused = page.is_visible(_SAVE_ERROR)
     label = page.inner_text(f"[data-testid='param-{path}'] [data-testid='param-type']")
-    _promote_if_drafted(page)
+    promoted = _promote_if_drafted(page)
 
-    assert (refused, label, _deployed(repo) in expected) == (False, shown, True)
+    assert (refused, label, promoted, _target_text(repo) in expected) == (False, shown, "", True)
 
 
 def test_typing_the_same_value_on_a_refused_line_alone_can_be_saved(open_page, repo):
     # 沒有別的改動、只在有問題的那一列打一樣的值：儲存可按，存得成、進得了版。
-    _listing_with(repo, "i: 1_000\nn: 1\n")
+    _listing_many(repo, {"p": "i: 1_000\nn: 1\n"})
     page = _open_panel(open_page())
     page.fill(_param_value("i"), "1000")
     enabled = page.is_enabled(_PANEL_SAVE)
     if enabled:
         _save_and_settle(page)
     refused = page.is_visible(_SAVE_ERROR)
-    _promote_if_drafted(page)
+    promoted = _promote_if_drafted(page)
 
-    assert (enabled, refused, _deployed(repo)) == (True, False, "i: 1000\nn: 1\n")
+    assert (enabled, refused, promoted, _target_text(repo)) == (True, False, "", "i: 1000\nn: 1\n")
 
 
 @pytest.mark.parametrize("reopen", [False, True], ids=["same-panel", "reopened"])
 def test_a_fixed_line_stays_fixed_when_another_value_is_saved_later(open_page, repo, reopen):
     # 先修好那一行存成草稿，再改別的值存：草稿以來源為底重建，修正照樣送出、還在。
     # `reopened` 在兩次之間重開這份 config（修正是否在草稿裡由單筆內容說）。
-    _listing_with(repo, "i: 1_000\nn: 1\n")
+    _listing_many(repo, {"p": "i: 1_000\nn: 1\n"})
     page = _open_panel(open_page())
     page.fill(_param_value("i"), "1000")
     if page.is_enabled(_PANEL_SAVE):
@@ -4798,9 +4805,9 @@ def test_a_fixed_line_stays_fixed_when_another_value_is_saved_later(open_page, r
     page.fill(_param_value("n"), "2")
     _save_and_settle(page)
     refused = page.is_visible(_SAVE_ERROR)
-    _promote_if_drafted(page)
+    promoted = _promote_if_drafted(page)
 
-    assert (refused, _deployed(repo)) == (False, "i: 1000\nn: 2\n")
+    assert (refused, promoted, _target_text(repo)) == (False, "", "i: 1000\nn: 2\n")
 
 
 def test_reopening_a_config_shows_its_saved_draft_beside_the_source_value(open_page, repo):
