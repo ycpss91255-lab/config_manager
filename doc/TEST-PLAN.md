@@ -2870,6 +2870,7 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 | `api/drafts` | T9 | 已落地（`GET`／`POST`／`DELETE /api/drafts`、`DELETE /api/drafts/{uid}`、`POST /api/promote`——草稿與進版的端點，自 `api/routes` 拆出以免該模組超過千行；儲存與進版接上 schema、規則與略過的理由，#41／#42；寫入只接受持有編輯權的分頁，F23；內容和來源相同的不存草稿、進版遇到這種草稿具名拒絕，#517） |
 | `api/checks` | T9 | 已落地（`checks_for` 集中讀一份 config 此刻的 schema 與規則，儲存、進版、偏離處置共用；`overrides_in` 從紀錄內文取出略過的規則與理由，#41／#42） |
 | `api/shapes` | 無獨立測試介面——`api/routes` 與 `api/drift` 共用的回應形狀（草稿檢視、驗證問題），行為由 T9 的草稿與處置端點擋著（#29） | 已落地 |
+| `api/target_state` | 無獨立測試介面——`GET /api/configs/{uid}` 裡 target 現況的 `target_values`／`target_error`／`target_types`／`target_leaf_types`，行為由 T9 的單筆內容規格觀察 | 已落地：從 `api/routes` 的 `_target_view` 原樣搬出、改名 `target_state`（#551；routes.py 貼近行數上限） |
 | `api/search` | T9 | 已落地（`GET /api/search`——參數層級搜尋，索引每次請求重建，#32） |
 | `api/attributes` | T9 | 已落地（`POST /api/configs/{uid}/attributes`——僅開發者，修改名稱／群組／主機／說明，#286） |
 | `api/host_name` | T9 | 已落地（`GET`／`PUT /api/host-name`——查看不需編輯權；確認與修改限開發者、需要編輯權，#385） |
