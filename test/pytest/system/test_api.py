@@ -10269,6 +10269,8 @@ _LINT_550 = [
     ),
     pytest.param("ini", b"[s]\na = 1 \nn = 1\n", 2, "第 2 行結尾有多餘的空白", id="B15"),
 ]
+# 規格收一個 `case`（格式, 內容, 行號, 訊息）：四個值分開收，參數會超過 ruff 的上限。
+_LINT_CASES_550 = [pytest.param(tuple(p.values), id=p.id) for p in _LINT_550]
 
 # 第 1 層沒有東西可列的（B9 縮排 4 是 2 的倍數、B11 toml 沒有白名單、C1 沒有問題）。
 _NOTHING_TO_LIST_550 = [
@@ -10306,10 +10308,9 @@ def _import_body(api, uid):
     return imports[0]["body"] if len(imports) == 1 else len(imports)
 
 
-@pytest.mark.parametrize("fmt, content, line, message", _LINT_550)
-def test_inspect_lists_each_rejected_form_with_its_line(
-    api, sources_root, request, fmt, content, line, message
-):
+@pytest.mark.parametrize("case", _LINT_CASES_550)
+def test_inspect_lists_each_rejected_form_with_its_line(api, sources_root, request, case):
+    fmt, content, line, message = case
     source = _write_source(sources_root, _lint_550_name(request, fmt), content)
 
     code, inspected = _inspected(api, source, fmt)
@@ -10324,10 +10325,9 @@ def test_inspect_lists_each_rejected_form_with_its_line(
     )
 
 
-@pytest.mark.parametrize("fmt, content, line, message", _LINT_550)
-def test_onboarding_answers_each_rejected_form_in_its_warnings(
-    api, sources_root, request, fmt, content, line, message
-):
+@pytest.mark.parametrize("case", _LINT_CASES_550)
+def test_onboarding_answers_each_rejected_form_in_its_warnings(api, sources_root, request, case):
+    fmt, content, line, message = case
     name = _lint_550_name(request, fmt)
     with _onboarded_550(api, sources_root, name, content, fmt) as entry:
         warnings = entry.get("warnings") or []
@@ -10335,12 +10335,10 @@ def test_onboarding_answers_each_rejected_form_in_its_warnings(
     assert (line, message) in _listed(warnings)
 
 
-@pytest.mark.parametrize("fmt, content, line, message", _LINT_550)
-def test_the_import_record_lists_each_rejected_form(
-    api, sources_root, request, fmt, content, line, message
-):
+@pytest.mark.parametrize("case", _LINT_CASES_550)
+def test_the_import_record_lists_each_rejected_form(api, sources_root, request, case):
     # `ambiguity_note` 是空字串：清單由後端自己記，不靠頁面塞進 note。
-    del line
+    fmt, content, _, message = case
     name = _lint_550_name(request, fmt)
     with _onboarded_550(api, sources_root, name, content, fmt) as entry:
         body = _import_body(api, entry["uid"])
@@ -10453,12 +10451,12 @@ def test_the_detail_of_an_onboarded_file_still_has_no_warnings(api, sources_root
     assert detail.get("warnings") == []
 
 
-@pytest.mark.parametrize("fmt, content, line, message", _LINT_550)
+@pytest.mark.parametrize("case", _LINT_CASES_550)
 def test_onboarding_keeps_the_bytes_of_each_rejected_form(
-    api, sources_root, repo, request, fmt, content, line, message
+    api, sources_root, repo, request, case
 ):
     # 護欄（§5.1 不改變檔案內容）：擋「納管時順手把寫法改正」。
-    del line, message
+    fmt, content, _, _ = case
     name = _lint_550_name(request, fmt)
     with _onboarded_550(api, sources_root, name, content, fmt) as entry:
         copy = (pathlib.Path(repo) / entry["source"]).read_bytes()
