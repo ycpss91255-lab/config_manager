@@ -2642,6 +2642,16 @@ def test_the_detail_lists_the_fields_whose_layer_one_line_can_be_fixed(api, sour
     assert _lint_fix_fields(api, entry["uid"]) == (["i"], [])
 
 
+def test_the_detail_does_not_list_a_line_that_only_a_value_change_would_fix(api, sources_root):
+    # toml 多行字串裡的行尾空白是字串內容：拿掉就改了值，那一行不算修得好，不列（突變 M9 找到的
+    # 缺口：存草稿時送回的值會照原本的引號寫回去，看不出差別，只有單筆內容看得出來）。
+    _clear_drafts(api)
+    content = b'a = """x \ny"""\nn = 1\n'
+    entry = _onboard_as(api, sources_root, "fix_line_not_fixable.toml", content, "toml")
+
+    assert _lint_fix_fields(api, entry["uid"]) == ([], [])
+
+
 def test_the_detail_lists_the_fields_fixed_in_the_draft(api, sources_root):
     # 修好的那一行存進草稿之後，單筆內容說它在草稿裡已經修好：頁面之後每次存草稿都照送。
     _clear_drafts(api)
