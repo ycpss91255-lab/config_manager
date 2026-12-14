@@ -1743,6 +1743,25 @@ compose 專案、容器與資料卷之前，先由它算出這個 job 的鍵：`
 **它擋不住的那一件事**：`ci.yaml` 裡每個 matrix 的 job 都設了 `CM_CI_SHARD`。漏設的話同一個 job 的各個分片
 拿到同一個鍵；那由 CI 的紀錄核對（每個 job 都把自己的鍵印出來），不在這裡。
 
+**`script/ci_port_lock.sh` 被觀察的是「同一個 docker daemon 上一次只讓一份服務實測占用主機埠」**（#390）。鎖是 daemon 上一個
+固定名稱、不啟動的容器 `cm_ports_lock`，帶 `cm.ci.owner=<擁有者>`；容器名由 daemon 原子地判定，同一個 daemon 的所有用戶端看到
+同一把。觀察位置與其餘守門腳本相同：假 docker 在 `PATH` 最前面，看結束碼、訊息與留下的鎖。被觀察的行為：
+
+| 行為 | 通過條件 |
+|---|---|
+| 沒有人持有時 `acquire` | 以 0 結束，鎖的擁有者是自己的鍵 |
+| 別人持有、等待中對方釋放 | 印「等待埠鎖」與持有者，之後拿到鎖、以 0 結束 |
+| 別人一直持有 | 等滿 `CM_PORT_LOCK_WAIT` 秒後以 1 結束，指名持有者與下一步；別人的鎖仍在 |
+| docker 回的不是名稱衝突 | 立刻以 1 結束，不等（只建一次） |
+| 鎖已經是自己的 | `acquire` 以 0 結束 |
+| `release` | 只移除自己的鎖；別人的鎖不動、沒有鎖，都以 0 結束 |
+| 擁有者不是 `ci_owner.sh` 那種鍵 | 以 2 結束並指名它，不呼叫 docker |
+
+**它擋不住的**：兩支腳本有沒有真的在起服務前拿鎖、結束時放鎖——那要真的 daemon，由 CI 的 `shared-daemon` job 量（T25 的
+「同時起兩份」那一列）。持有者被 SIGKILL 或機器當掉時鎖留著，後到的等滿上限後失敗並指名持有者，要人確認後移除；
+`docker container prune` 會收掉沒啟動的鎖容器；不經這把鎖、自己占著埠的東西（例如真的部署）仍由兩支腳本「埠被占用就停下」
+那道擋，不是等。CI 上兩支腳本的清理另有 `owner_sweep` 照標籤收容器，所以「不放鎖」在 CI 上看不出來，本機（沒有鍵）才會差。
+
 **兩條掛載規格的觀察位置是 `docker run` 的參數，不是一個真的被啟動的容器**（#103）。
 worktree 的 `.git` 是一個檔案，內容是主 repo 那個 git 目錄的主機絕對路徑；只掛 repo
 目錄的話那個路徑在容器裡不存在，`lint_commit` 與 `lint_paths` 就以「這裡不是 git repo」
@@ -2897,7 +2916,7 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 | `script/backup_drill.sh` | T26（實際演練；只在 CI 的 Linux runner 上執行，由 `backup-drill` job 呼叫——它要 docker daemon 與真的 host 網路） | 已落地（#52） |
 | `script/ci_owner.sh` | T25、T26（`compose_smoke.sh` 與 `backup_drill.sh` 共用的擁有者處理，由它們 source，#356） | 已落地 |
 | `script/ci_bystanders.sh` | T25、T26（清理只處理本次擁有的資源的對照組，#356；只在 CI 的 Linux runner 上執行，由 `compose-smoke`、`backup-drill` 與 `shared-daemon` job 呼叫） | 已落地 |
-| `script/ci_port_lock.sh` | T19（同一個 docker daemon 上一次只讓一份服務實測占用主機埠，#390） | 未落地（#390） |
+| `script/ci_port_lock.sh` | T19（同一個 docker daemon 上一次只讓一份服務實測占用主機埠，#390） | 已落地（由 `compose_smoke.sh`、`backup_drill.sh` 在起服務前呼叫，不由 `test.sh` 執行） |
 | `script/ci_shared_daemon.sh` | T25、T26（同一個 docker daemon 上同時起兩份服務實測，#390；只在 CI 的 Linux runner 上執行，由 `shared-daemon` job 呼叫） | 已落地 |
 | `script/lint_adr.sh` | T19 | 已落地 |
 | `script/lint_commit.sh` | T19 | 已落地 |
