@@ -4709,6 +4709,95 @@ def test_save_is_disabled_until_something_valid_changed(open_page, repo):
     assert page.is_enabled("[data-testid='panel-save']")
 
 
+# ── 有第 1 層問題的那一列，打一樣的值就修得好（#551）──────────────────────────────
+# 探測沒走頁面：main 上的結果都是讀碼推論。存草稿等回應與儲存鍵閒下來；有草稿才按進版
+# （沒有草稿時進版鍵停用，按了會卡到逾時），main 上因此紅在斷言。`_PANEL_SAVE`、`_SAVE_ERROR`
+# 沿用本檔既有的常數。
+
+
+def _save_and_settle(page):
+    with page.expect_response(
+        lambda response: response.request.method == "POST"
+        and response.url.endswith("/api/drafts")
+    ):
+        _save(page)
+    page.wait_for_selector(f"{_PANEL_SAVE}:not([aria-busy='true'])")
+
+
+def _promote_if_drafted(page):
+    if page.is_visible(_draft_dot(_PARAM_UID)):
+        page.click("[data-testid='promote-all']")
+        page.wait_for_selector("[data-testid='promote-done']", state="visible")
+
+
+def _deployed(repo):
+    return (repo / "deployed" / "p.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("content", "path", "typed", "shown", "expected"),
+    [
+        ("i: 1_000\nn: 1\n", "i", "1000", "int", ("i: 1000\nn: 2\n",)),
+        ("b: yes\nn: 1\n", "b", "yes", "string", ("b: 'yes'\nn: 2\n", 'b: "yes"\nn: 2\n')),
+        ("e: 1e3\nn: 1\n", "e", "1000.0", "double", ("e: 1000.0\nn: 2\n",)),
+    ],
+    ids=["int", "string", "double"],
+)
+def test_typing_the_same_value_on_a_refused_line_writes_it_canonically(
+    open_page, repo, content, path, typed, shown, expected
+):
+    # 改 `n` 被第 1 行擋下；`n` 的改動留著，在那一列打一樣的值再存：存得成、進得了版，
+    # 那一行寫成合規寫法。字串那則另核對那一列標成 string（型別由系統決定，§7.5.1）。
+    _listing_with(repo, content)
+    page = _open_panel(open_page())
+    page.fill(_param_value("n"), "2")
+    _save_and_settle(page)
+    page.wait_for_selector(_SAVE_ERROR, state="visible")
+
+    page.fill(_param_value(path), typed)
+    _save_and_settle(page)
+    refused = page.is_visible(_SAVE_ERROR)
+    label = page.inner_text(f"[data-testid='param-{path}'] [data-testid='param-type']")
+    _promote_if_drafted(page)
+
+    assert (refused, label, _deployed(repo) in expected) == (False, shown, True)
+
+
+def test_typing_the_same_value_on_a_refused_line_alone_can_be_saved(open_page, repo):
+    # 沒有別的改動、只在有問題的那一列打一樣的值：儲存可按，存得成、進得了版。
+    _listing_with(repo, "i: 1_000\nn: 1\n")
+    page = _open_panel(open_page())
+    page.fill(_param_value("i"), "1000")
+    enabled = page.is_enabled(_PANEL_SAVE)
+    if enabled:
+        _save_and_settle(page)
+    refused = page.is_visible(_SAVE_ERROR)
+    _promote_if_drafted(page)
+
+    assert (enabled, refused, _deployed(repo)) == (True, False, "i: 1000\nn: 1\n")
+
+
+@pytest.mark.parametrize("reopen", [False, True], ids=["same-panel", "reopened"])
+def test_a_fixed_line_stays_fixed_when_another_value_is_saved_later(open_page, repo, reopen):
+    # 先修好那一行存成草稿，再改別的值存：草稿以來源為底重建，修正照樣送出、還在。
+    # `reopened` 在兩次之間重開這份 config（修正是否在草稿裡由單筆內容說）。
+    _listing_with(repo, "i: 1_000\nn: 1\n")
+    page = _open_panel(open_page())
+    page.fill(_param_value("i"), "1000")
+    if page.is_enabled(_PANEL_SAVE):
+        _save_and_settle(page)
+    if reopen:
+        page.dblclick(f"[data-testid='tree-item-{_PARAM_UID}']")
+        page.wait_for_selector(_param_value("n"))
+
+    page.fill(_param_value("n"), "2")
+    _save_and_settle(page)
+    refused = page.is_visible(_SAVE_ERROR)
+    _promote_if_drafted(page)
+
+    assert (refused, _deployed(repo)) == (False, "i: 1000\nn: 2\n")
+
+
 def test_reopening_a_config_shows_its_saved_draft_beside_the_source_value(open_page, repo):
     # 重開這份 config 看到的是存過的草稿（目前值 4），來源值仍是 3、該列標示已改動。
     _listing_with(repo, "count: 3\n")
