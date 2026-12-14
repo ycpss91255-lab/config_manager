@@ -2573,6 +2573,10 @@ def test_ambiguous_yaml_gates_the_submit_until_each_is_acked(open_page, browse_r
     page.check("[data-testid='onboard-ambiguity-ack-1']")
     assert submit.is_disabled()  # 還有一個未勾
     page.check("[data-testid='onboard-ambiguity-ack-2']")
+    # #550：`no` 與 `08` 也是第 1 層會擋的寫法，和歧義同一個閘門，兩則也要勾（協調工作階段
+    # 2026-12-14 定：方向 4 和這一則原本的最後一句衝突，只加這兩行）。
+    page.check("[data-testid='onboard-lint-ack-1']")
+    page.check("[data-testid='onboard-lint-ack-2']")
     assert submit.is_enabled()  # 全部確認後才解鎖
 
 

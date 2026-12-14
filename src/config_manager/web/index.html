@@ -712,6 +712,7 @@
   <div class="onboard-cols">
     <ul data-testid="onboard-types" class="onboard-types"></ul>
     <div data-testid="onboard-ambiguities" class="onboard-ambiguities"></div>
+    <div data-testid="onboard-lints" class="onboard-ambiguities"></div>
   </div>
   <div class="onboard-error notice error" data-testid="onboard-error" hidden></div>
   <div class="onboard-actions">
@@ -5479,6 +5480,7 @@ const onboardPermsEl = document.querySelector("[data-testid='onboard-permissions
 const onboardSummaryEl = document.querySelector("[data-testid='onboard-summary']");
 const onboardTypesEl = document.querySelector("[data-testid='onboard-types']");
 const onboardAmbiguitiesEl = document.querySelector("[data-testid='onboard-ambiguities']");
+const onboardLintsEl = document.querySelector("[data-testid='onboard-lints']");
 const onboardErrorEl = document.querySelector("[data-testid='onboard-error']");
 const onboardSubmitEl = document.querySelector("[data-testid='onboard-submit']");
 
@@ -5517,6 +5519,7 @@ function clearInspectResults() {
   onboardSummaryEl.textContent = "";
   onboardTypesEl.replaceChildren();
   onboardAmbiguitiesEl.replaceChildren();
+  onboardLintsEl.replaceChildren();
   currentAmbiguities = [];
 }
 
@@ -5563,6 +5566,7 @@ function renderInspect(payload) {
     : `偵測到 ${payload.field_count} 個欄位。`;
   renderTypeTree(payload.types);
   renderAmbiguities(payload.ambiguities);
+  renderLints(payload.lint_problems || []);
   refreshSubmitState();
 }
 
@@ -5608,11 +5612,32 @@ function renderAmbiguities(ambiguities) {
   }));
 }
 
+function renderLints(problems) {
+  // 第 1 層會擋的寫法（#550，設計 §6.3）：一則一個勾選框，勾完才能以現況納管。編號是清單裡的
+  // 序號、不是行號——同一行可能有兩則；testid 的前綴也和歧義不同，同一行兩者都有時各自要勾。
+  // 清單由後端記進納管紀錄，這裡不送。
+  onboardLintsEl.replaceChildren(...problems.map((problem, index) => {
+    const ack = element("input", {
+      type: "checkbox",
+      "data-testid": `onboard-lint-ack-${index + 1}`,
+    });
+    ack.addEventListener("change", refreshSubmitState);
+    return element("div", {
+      class: "onboard-ambiguity",
+      "data-testid": `onboard-lint-${index + 1}`,
+    }, [
+      element("label", {}, [ack, element("span", { text: problem.message })]),
+      element("p", { class: "readings", text: problem.suggestion }),
+    ]);
+  }));
+}
+
 function refreshSubmitState() {
-  // 每個歧義都要勾了才解鎖「確認寫入」（AC4：確認後才繼續）。無歧義時 every 回 true。
-  // 錯誤顯示中一律停用：偵測失敗的檔案不該送得出去，即使有殘留／勾選的框（縱深防禦，
-  // 主要仍靠 clearInspectResults 不留殘留框）。
-  const acks = [...onboardAmbiguitiesEl.querySelectorAll("input[type='checkbox']")];
+  // 每個歧義、每則第 1 層的問題（#550）都要勾了才解鎖「確認寫入」（AC4：確認後才繼續）。
+  // 都沒有時 every 回 true。錯誤顯示中一律停用：偵測失敗的檔案不該送得出去，即使有殘留／勾選的框
+  // （縱深防禦，主要仍靠 clearInspectResults 不留殘留框）。
+  const acks = [onboardAmbiguitiesEl, onboardLintsEl]
+    .flatMap((list) => [...list.querySelectorAll("input[type='checkbox']")]);
   onboardSubmitEl.disabled = !onboardErrorEl.hidden || onboardHostnameMissing
     || !acks.every((box) => box.checked);
 }

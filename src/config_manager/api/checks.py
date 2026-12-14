@@ -3,7 +3,8 @@
 儲存草稿、進版、偏離處置都要同一組檢查：第 2 層的 schema（#39）與第 3 層的規則（#41）。集中
 在這裡讀，三個呼叫端就不會各讀各的、漏掉其中一層。另有這份在頁面上有沒有欄位表（`has_table`，
 #465）：先納入擋不擋、被擋時的下一步怎麼說，依它而定。還有來源內容的警告（`content_warnings`，
-#507）：GET 與納管都附上。單筆內容裡草稿此刻的警告（`draft_warnings`，#529）也在這裡算。
+#507）：GET 與納管都附上。單筆內容裡草稿此刻的警告（`draft_warnings`，#529）也在這裡算。預覽與
+納管列出的第 1 層清單（`inspect_lint`、`onboard_warnings`，#550）也在這裡。
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from config_manager.core.problem import WARNING, Problem
 from config_manager.core.validate import check
 from config_manager.io.errors import LintrcUnparsable, SchemaUnreadable
 from config_manager.io.lintrc import read_lintrc
+from config_manager.io.onboard import source_lint
 from config_manager.io.parsers import read_source
 from config_manager.io.rules import read_rules
 from config_manager.io.schema import read_schema
@@ -70,8 +72,7 @@ def draft_warnings(
     try:
         lintrc = rules_for(read_lintrc(repo), entry.format, entry.source)
     except LintrcUnparsable as error:
-        message, _, suggestion = str(error).partition("。下一步：")
-        return [], [as_problem(Problem(None, message, suggestion or _LINTRC_NEXT))]
+        return [], [_lintrc_problem(error)]
     try:
         schema = read_schema(repo, entry)
     except SchemaUnreadable:
@@ -119,6 +120,43 @@ def source_warnings(repo: str, entry: FileEntry) -> list[dict[str, object]]:
     except (OSError, UnicodeDecodeError, ParseError, RecursionError):
         return []
     return content_warnings(parsed)
+
+
+def _lintrc_problem(error: LintrcUnparsable) -> dict[str, object]:
+    """`.lintrc.toml` 讀不出來的說明（`as_problem` 的形狀），指名那份檔；拆法同 `draft_warnings`。"""
+    message, _, suggestion = str(error).partition("。下一步：")
+    return as_problem(Problem(None, message, suggestion or _LINTRC_NEXT))
+
+
+def inspect_lint(repo: str, text: str, fmt: str) -> dict[str, object]:
+    """預覽的第 1 層清單（#550，設計 §6.3）：`lint_problems` 列出來源全文第 1 層的問題（error 與
+    警告都列），`lint_error` 在 `.lintrc.toml` 讀不出來時放一則指名那份檔的說明、清單空著；不擋預覽。
+    預覽時來源複本還沒有路徑，只套格式層的設定。raw 不解析，沒有東西可列。"""
+    if fmt == "raw":
+        return {"lint_problems": [], "lint_error": None}
+    try:
+        found = source_lint(repo, text, fmt, "")
+    except LintrcUnparsable as error:
+        return {"lint_problems": [], "lint_error": _lintrc_problem(error)}
+    return {"lint_problems": [as_problem(p) for p in found], "lint_error": None}
+
+
+def onboard_warnings(repo: str, entry: FileEntry) -> list[dict[str, object]]:
+    """納管回應的 `warnings`：#507 的 `source_warnings`，後面接來源複本第 1 層的問題（#550）。
+
+    第 1 層以納管後的路徑套豁免，和 import 紀錄、之後修改時用的設定一致。來源複本讀不到或不是 UTF-8
+    時不列；`.lintrc.toml` 讀不出來時改接一則指名那份檔的說明。單筆內容的 `content_warnings` 不變。
+    """
+    warnings = source_warnings(repo, entry)
+    try:
+        text = read_source(repo, entry.source, entry.format)
+    except (OSError, UnicodeDecodeError):
+        return warnings
+    try:
+        found = source_lint(repo, text, entry.format, entry.source)
+    except LintrcUnparsable as error:
+        return [*warnings, _lintrc_problem(error)]
+    return [*warnings, *(as_problem(p) for p in found)]
 
 
 def overrides_in(body: str) -> list[dict[str, str]]:
