@@ -267,12 +267,11 @@ def onboard(repo: str, request: OnboardRequest, author: str) -> FileEntry:
             "下一步：到「設定」的「新納管預設主機名稱」確認或輸入這台機器的名稱，再納管"
         )
     uid = new_uid(datetime.datetime.now(datetime.UTC))
-    name = derive_name(target)
     relative = source_relpath(hostname, target)
 
     entry = FileEntry(
         uid=uid,
-        name=name,
+        name=derive_name(target),
         hostname=hostname,
         source=relative,
         target=target,
@@ -290,7 +289,12 @@ def onboard(repo: str, request: OnboardRequest, author: str) -> FileEntry:
         original_text,
     )
     # 第 1 層會擋的寫法只列、不擋（設計 §6.3、§5.1），在動 repo 之前算好，記進 import 紀錄。
-    lint = _onboard_lint(repo, source.content, request.fmt, relative)
+    message = _import_message(
+        entry.name,
+        hostname,
+        request.ambiguity_note,
+        _onboard_lint(repo, source.content, request.fmt, relative),
+    )
 
     # 5. 寫入是一個整批：先拍下現場，再放來源位元組、寫回清單檔、stage、記一筆 import
     #    commit。中途任一步失敗就回滾到納管前的狀態（#173）。回滾也失敗時大聲失敗。
@@ -299,7 +303,6 @@ def onboard(repo: str, request: OnboardRequest, author: str) -> FileEntry:
         place_source(repo, hostname, target, source.content)
         write_config_list(repo, new_list_text)
         stage(repo, relative, CONFIG_LIST_NAME)
-        message = _import_message(name, hostname, request.ambiguity_note, lint)
         record(repo, uid, "import", message, author)
     except BaseException as failure:
         _rollback(repo, relative, before, failure)
