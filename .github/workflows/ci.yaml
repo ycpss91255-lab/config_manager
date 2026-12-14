@@ -21,9 +21,10 @@
 # compose-smoke 與 backup-drill 另外在同一個 daemon 上放四組別的擁有者的資源當對照組
 # （script/ci_bystanders.sh），跑完核對它們沒有被動到。
 #
-# **埠沒有隔離**：compose 的服務聽固定的 127.0.0.1:8080／8081，compose_smoke.sh 的對照服務聽
-# 18099。GitHub-hosted runner 每個 job 一台新的 VM，所以這裡不衝突；同一個 docker daemon 上
-# 併發時（例如 self-hosted runner）仍會衝突。埠的隔離拆到 #390 追蹤。
+# **埠排隊，不隔離**（#390）：compose 的服務聽固定的 127.0.0.1:8080／8081，compose_smoke.sh 的對照服務聽
+# 18099。GitHub-hosted runner 每個 job 一台新的 VM，所以這裡不衝突；同一個 docker daemon 上併發時
+# （例如 self-hosted runner），compose_smoke.sh 與 backup_drill.sh 起服務前先拿 daemon 上的埠鎖
+# （script/ci_port_lock.sh），後到的排隊等。shared-daemon job 在一台 runner 上同時起兩份來量這件事。
 
 name: CI
 
