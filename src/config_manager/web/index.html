@@ -2151,9 +2151,12 @@ async function saveDraft(detail, entries, ui, overrides = {}) {
     const sourceText = displayValue(row.value, row.type);
     if (entry.touched) {
       const current = currentValue(entry.control, row);
-      if (displayValue(current, row.type) !== sourceText) edits[row.path] = current;
+      // 修得好的列（#551）值和來源相同也送：後端把那一行寫成合規寫法
+      if (displayValue(current, row.type) !== sourceText || row.fixable) edits[row.path] = current;
     } else if (displayValue(row.baseline, row.type) !== sourceText) {
       edits[row.path] = row.baseline;  // 沒碰、但已有草稿值：原樣保留
+    } else if (row.fixedInDraft) {
+      edits[row.path] = row.baseline;  // 沒碰、修正已在草稿裡（#551）：照送，修正才不會不見
     }
   }
   ui.error.hidden = true;
@@ -2181,6 +2184,7 @@ async function saveDraft(detail, entries, ui, overrides = {}) {
     for (const entry of entries) {
       if (entry.row.working) entry.row.listBaseline = clone(entry.row.working);
       else entry.row.baseline = currentValue(entry.control, entry.row);
+      if (entry.touched && entry.row.fixable) entry.row.fixedInDraft = true;  // 這次送了，修正在草稿裡（#551）
       entry.touched = false;  // 存好了：之後沒再碰就送已存的草稿值
     }
     for (const entry of entries) entry.refresh();  // 畫面＝已存的草稿：不再 dirty、儲存回到停用
@@ -2378,6 +2382,10 @@ function collectRows(detail, out, scope) {
   // 這個欄位的型別是不是人工指定的（#285）；清單元素不能個別指定。
   const manual = !owner && Boolean((detail.manual_types || {})[typePath]);
   const row = { path, type, typePath, value, baseline, depth, name, container, hint, manual, owner, segments };
+  // 有第 1 層問題、送回等值的值就修得好的列（`lint_fixable`，#551）；修正已在草稿裡的另記
+  // （`draft_lint_fixed`）：之後每次存草稿都照送，草稿以來源為底重建時修正才不會不見。
+  row.fixable = !container && !owner && (detail.lint_fixable || []).includes(path);
+  row.fixedInDraft = row.fixable && (detail.draft_lint_fixed || []).includes(path);
   if (type === "list" && !owner) {
     row.working = clone(baseline) || [];
     row.listBaseline = clone(baseline) || [];
@@ -2630,6 +2638,8 @@ function paramRow(row, table) {
   const entry = { row, control, node, touched: false, refresh: null, relabel: null };
   const refresh = () => {
     refreshParamRow(node, entry.control, row, source, validation);
+    // 有第 1 層問題、修得好的列（#551）：動過就算改動，值和來源相同也能存；修正已在草稿裡就不再算。
+    if (entry.touched && row.fixable && !row.fixedInDraft) node.dataset.dirty = "true";
     if (row.owner) {
       // 清單底下的列：把值寫回擁有者的工作副本，整個清單的變動與否由擁有者那一列說。
       setAt(row.owner.working, row.segments, currentValue(entry.control, row));
