@@ -893,6 +893,7 @@ entrypoint——三者都不經過 compose。映像用哪個階段、哪個模�
 | **（#392）開發模式從零起一次**（`compose.yaml` 加 `compose.dev.yaml`，設定庫的資料卷事先不存在）：經 `script/run.sh` 起服務（與 `just docker dev run` 同一條路）的結束碼是 0，後端實際就緒、`/api/mode` 回 `development`——只核對掛載點的擁有者不算 |
 | **（#392）開發模式下兩個容器都以非 root 執行**（容器裡程序的 uid 不是 0），沒有 `privileged`、沒有加 capability |
 | **（#392）開發模式下既有的資料卷照原樣沿用**：在設定庫留一個 commit，`docker compose down`（不帶 `--volumes`）之後再經 `script/run.sh` 起一次，HEAD 仍是那個 commit |
+| **（#390）同一個 docker daemon 上同時起兩份不互相干擾**：`shared-daemon` job 在同一台 runner 上同時跑 `compose_smoke.sh` 與 `backup_drill.sh`（各用自己的擁有者鍵），兩支都以 0 結束，而且至少一支等過埠鎖（`script/ci_shared_daemon.sh`；鎖是 `script/ci_port_lock.sh`）——沒等過就說不出是靠鎖還是剛好錯開，判失敗 |
 
 **兩個位置回答的是不同的問題，結果分開報，不互相代替。** 設定解析過了，說的是「compose 會照這樣起服務」；
 它說不出「這樣起的服務真的只有本機連得到」——那要有一個真的在聽的程序、與一個真的從別的位址連過來的請求。
@@ -1550,6 +1551,7 @@ schema、後端在 #40（欄位表套用 schema）之前不會送 `options`—�
 | `script/coverage_badge.sh` | `test/bats/unit/coverage_badge.bats` |
 | `script/ci_rollup.sh` | `test/bats/unit/ci_rollup.bats` |
 | `script/ci_key.sh`（#356） | `test/bats/unit/ci_key.bats` |
+| `script/ci_port_lock.sh`（#390） | `test/bats/unit/ci_port_lock.bats` |
 | `script/lint_run_name.sh`、`script/githook-checks/pre-push/10-run-name.sh`（#350） | `test/bats/unit/lint_run_name.bats` |
 | `script/lint_single_task.sh`、`script/githook-checks/commit-msg/10-single-task.sh`、`script/githook-checks/pre-push/20-single-task.sh`（#351） | `test/bats/unit/lint_single_task.bats` |
 | `script/acceptance.sh` | `test/bats/unit/acceptance.bats` |
@@ -2894,7 +2896,9 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 | `script/restore.sh` | T26（主機端指令；「服務還在跑就拒絕」那道確認在這裡，CLI 在容器裡看不見 compose） | 已落地（#52） |
 | `script/backup_drill.sh` | T26（實際演練；只在 CI 的 Linux runner 上執行，由 `backup-drill` job 呼叫——它要 docker daemon 與真的 host 網路） | 已落地（#52） |
 | `script/ci_owner.sh` | T25、T26（`compose_smoke.sh` 與 `backup_drill.sh` 共用的擁有者處理，由它們 source，#356） | 已落地 |
-| `script/ci_bystanders.sh` | T25、T26（清理只處理本次擁有的資源的對照組，#356；只在 CI 的 Linux runner 上執行，由 `compose-smoke` 與 `backup-drill` job 呼叫） | 已落地 |
+| `script/ci_bystanders.sh` | T25、T26（清理只處理本次擁有的資源的對照組，#356；只在 CI 的 Linux runner 上執行，由 `compose-smoke`、`backup-drill` 與 `shared-daemon` job 呼叫） | 已落地 |
+| `script/ci_port_lock.sh` | T19（同一個 docker daemon 上一次只讓一份服務實測占用主機埠，#390） | 未落地（#390） |
+| `script/ci_shared_daemon.sh` | T25、T26（同一個 docker daemon 上同時起兩份服務實測，#390；只在 CI 的 Linux runner 上執行，由 `shared-daemon` job 呼叫） | 已落地 |
 | `script/lint_adr.sh` | T19 | 已落地 |
 | `script/lint_commit.sh` | T19 | 已落地 |
 | `script/lint_paths.sh` | T19 | 已落地 |

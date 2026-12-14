@@ -480,6 +480,22 @@ jobs:
       - if: always()
         run: ./script/ci_bystanders.sh check "${RUNNER_TEMP}/bystanders"
 
+  shared-daemon:
+    # 同一個 docker daemon 上同時起兩份服務實測（#390，T25／T26）：compose_smoke.sh 與 backup_drill.sh
+    # 在這台 runner 上**同時**跑，各用自己的擁有者鍵（<本 job 的鍵>_1、_2）。兩支都聽固定的主機埠，
+    # 這是 self-hosted runner 上 compose-smoke 與 backup-drill 兩個 job 會撞的情況。兩支都要過，而且要
+    # 有一支等過埠鎖（script/ci_shared_daemon.sh）。常駐每一輪（維護者 12/14 定）：鎖的接線只有真的
+    # daemon 看得到。跑在映像之外，與 compose-smoke 同一個理由。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./script/ci_key.sh --github-env
+      # 清理只處理本次擁有的資源（#356）：同 compose-smoke。
+      - run: ./script/ci_bystanders.sh plant "${RUNNER_TEMP}/bystanders"
+      - run: ./script/ci_shared_daemon.sh script/compose_smoke.sh script/backup_drill.sh
+      - if: always()
+        run: ./script/ci_bystanders.sh check "${RUNNER_TEMP}/bystanders"
+
   ci-rollup:
     # 唯一的必要狀態檢查，比照 base。分支保護只指名這一個 job，所以在上面新增一個
     # job 永遠不必去改保護規則。
@@ -509,6 +525,7 @@ jobs:
       - acceptance
       - build
       - compose-smoke
+      - shared-daemon
       - backup-drill
     runs-on: ubuntu-latest
     steps:
@@ -520,7 +537,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: >-
           ./script/ci_rollup.sh .github/workflows/ci.yaml
-          --always "repo-rules run-name lint unit-integration api bats web-e2e coverage acceptance build compose-smoke backup-drill"
+          --always "repo-rules run-name lint unit-integration api bats web-e2e coverage acceptance build compose-smoke shared-daemon backup-drill"
           --pull-request "commit-message checkpoints test-interfaces single-task attribution merge-gate"
           --main-push ""
 
