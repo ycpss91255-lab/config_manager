@@ -16,6 +16,7 @@ from config_manager.api.shapes import as_problem
 from config_manager.core.drafts import Checks, Draft
 from config_manager.core.errors import ParseError, SyntaxParse
 from config_manager.core.key_spelling import same_spelled_warnings
+from config_manager.core.line_fix import fixable_paths
 from config_manager.core.models import FileEntry
 from config_manager.core.lintrc import rules_for
 from config_manager.core.parse import Parsed, parse, values
@@ -183,3 +184,26 @@ def drafted_by_in(body: str) -> list[dict[str, object]]:
         }
         for match in _DRAFTED_BY.finditer(body)
     ]
+
+
+def lint_fix_view(repo: str, entry: FileEntry, draft: Draft | None) -> dict[str, list[str]]:
+    """單筆內容的 `lint_fixable`、`draft_lint_fixed`（#551）。
+
+    頁面據此讓有第 1 層問題的那一列動過就能存：
+    - `lint_fixable`：來源裡送回等值的值、存草稿就會把那一行寫成合規寫法的欄位（`core/line_fix`，
+      和存草稿同一個判斷）。
+    - `draft_lint_fixed`：其中在這份草稿裡已經修好的：頁面之後每次存草稿都照送，草稿以來源為底重建
+      時修正才不會不見。
+
+    `.lintrc.toml` 讀不出來時兩個都是空的、不回 500（同 `draft_warnings`，#529）：存草稿照舊經
+    `checks_for` 擋下。來源複本由呼叫端先讀過、解析得過，這裡再讀一次。
+    """
+    try:
+        lintrc = rules_for(read_lintrc(repo), entry.format, entry.source)
+    except LintrcUnparsable:
+        return {"lint_fixable": [], "draft_lint_fixed": []}
+    source_text = read_source(repo, entry.source, entry.format)
+    fixable = fixable_paths(source_text, entry.format, lintrc)
+    still = [] if draft is None else fixable_paths(draft.text, draft.fmt, lintrc)
+    fixed_in_draft = [] if draft is None else [path for path in fixable if path not in still]
+    return {"lint_fixable": fixable, "draft_lint_fixed": fixed_in_draft}

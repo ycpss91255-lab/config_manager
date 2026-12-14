@@ -26,6 +26,7 @@ from config_manager.api.checks import (
     content_warnings,
     draft_warnings,
     inspect_lint,
+    lint_fix_view,
     onboard_warnings,
 )
 from config_manager.api.drafts import register_drafts
@@ -542,6 +543,8 @@ def _config_detail(
         "target_types": {},
         "target_leaf_types": {},
         "warnings": [],
+        "lint_fixable": [],
+        "draft_lint_fixed": [],
     }
     if entry.format == "raw":
         return detail
@@ -572,6 +575,7 @@ def _config_detail(
             found, unusable = draft_warnings(repo, entry, draft)
             detail["draft_warnings"] = found
             detail["warnings"] = [*cast(list[object], detail["warnings"]), *unusable]
+        detail.update(lint_fix_view(repo, entry, draft))  # 修得好的第 1 層那幾列（#551）
     except (OSError, UnicodeDecodeError, SyntaxParse, RecursionError) as error:
         # 來源複本讀不到／解析不了：伺服器端資料的問題，非請求端能修——帶檔名與下一步的 500。
         raise source_unreadable(entry, error) from error
