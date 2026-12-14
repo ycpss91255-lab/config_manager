@@ -10220,3 +10220,267 @@ def test_promoting_over_a_source_copy_that_became_non_utf8_still_succeeds(
         _send(api, "DELETE", f"/api/configs/{entry['uid']}")
 
     assert promoted == (_OK, "", [])
+
+
+# ── T9：納管時列出第 1 層會擋的寫法（#550）─────────────────────────────────────────
+# 設計 §6.3「既有檔案的過渡處理」：納管階段標示為警告並列出清單，記錄於 commit message；
+# 不擋納管、不改檔（§5.1）。預覽回 `lint_problems`，納管的 `warnings` 接上同一份清單，
+# import 那一筆紀錄的內文一則一行。新欄位修之前不存在：一律 `.get(...) or []` 取，
+# 紅在斷言而不是取值。每則來源另有一行 `n`。
+
+_LINT_550 = [
+    pytest.param(
+        "yaml", b"i: 1_000\nn: 1\n", 1, "第 1 行的值「1_000」：整數不接受底線分隔", id="B1"
+    ),
+    pytest.param(
+        "yaml", b"b: yes\nn: 1\n", 1, "第 1 行的值「yes」：布林只接受 false／true", id="B2"
+    ),
+    pytest.param(
+        "yaml",
+        b"o: 010\nn: 1\n",
+        1,
+        "第 1 行的值「010」：整數不接受前導零（會被讀成八進位或十進位而各家不同）",
+        id="B3",
+    ),
+    pytest.param(
+        "yaml", b"h: 0x1F\nn: 1\n", 1, "第 1 行的值「0x1F」：整數不接受十六進位寫法", id="B4"
+    ),
+    pytest.param(
+        "yaml", b"p: +5\nn: 1\n", 1, "第 1 行的值「+5」：整數不接受前置的加號", id="B5"
+    ),
+    pytest.param(
+        "yaml", b"e: 1e3\nn: 1\n", 1, "第 1 行的值「1e3」：浮點數不接受科學記號", id="B6"
+    ),
+    pytest.param("yaml", b"z: ~\nn: 1\n", 1, "第 1 行的值「~」：null 只接受小寫的 null", id="B7"),
+    pytest.param(
+        "yaml",
+        b"v: 1.10\nn: 1\n",
+        1,
+        "第 1 行的值「1.10」：尾隨零的小數（如 1.10）解析後尾數會退掉，易與版本號字串混淆",
+        id="B8",
+    ),
+    pytest.param("yaml", b"a: 1 \nn: 1\n", 1, "第 1 行結尾有多餘的空白", id="B10"),
+    pytest.param("toml", b"a = 1 \nn = 1\n", 1, "第 1 行結尾有多餘的空白", id="B12"),
+    pytest.param(
+        "json", b'{\n  "a": 1, \n  "n": 1\n}\n', 2, "第 2 行結尾有多餘的空白", id="B13"
+    ),
+    pytest.param(
+        "json", b'{"a": 1, "a": 2, "n": 1}\n', 1, "key「a」重複出現於第 1、1 行", id="B14"
+    ),
+    pytest.param("ini", b"[s]\na = 1 \nn = 1\n", 2, "第 2 行結尾有多餘的空白", id="B15"),
+]
+
+# 第 1 層沒有東西可列的（B9 縮排 4 是 2 的倍數、B11 toml 沒有白名單、C1 沒有問題）。
+_NOTHING_TO_LIST_550 = [
+    pytest.param("yaml", b"m:\n    k: 1\nn: 1\n", id="B9"),
+    pytest.param("toml", b"i = 1_000\nn = 1\n", id="B11"),
+    pytest.param("yaml", b"a: 1\nn: 1\n", id="C1"),
+]
+
+
+def _lint_550_name(request, fmt):
+    """這一則的來源檔名：各則不同，避免共用的設定庫裡 target 撞在一起。"""
+    case = re.sub(r"[^0-9A-Za-z]+", "_", request.node.name)
+    return f"lint550_{case}.{fmt}"
+
+
+@contextlib.contextmanager
+def _onboarded_550(api, sources_root, name, content, fmt):
+    """直接納管（修之前也成功）；結束時解除納管，不留條目。"""
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, name, content, fmt)
+    try:
+        yield entry
+    finally:
+        _send(api, "DELETE", f"/api/configs/{entry['uid']}")
+
+
+def _listed(problems):
+    """問題清單的 (行號, 訊息)。"""
+    return [(problem.get("line"), problem.get("message")) for problem in problems]
+
+
+def _import_body(api, uid):
+    """import 那一筆紀錄的內文；不是恰好一筆時回筆數（紅在斷言）。"""
+    imports = _history(api, uid, "import")
+    return imports[0]["body"] if len(imports) == 1 else len(imports)
+
+
+@pytest.mark.parametrize("fmt, content, line, message", _LINT_550)
+def test_inspect_lists_each_rejected_form_with_its_line(
+    api, sources_root, request, fmt, content, line, message
+):
+    source = _write_source(sources_root, _lint_550_name(request, fmt), content)
+
+    code, inspected = _inspected(api, source, fmt)
+
+    listed = inspected.get("lint_problems") or []
+    severities = [p.get("severity") for p in listed if p.get("line") == line]
+    expected = "warning" if "1.10" in message else "error"
+    assert (code, (line, message) in _listed(listed), expected in severities) == (
+        _OK,
+        True,
+        True,
+    )
+
+
+@pytest.mark.parametrize("fmt, content, line, message", _LINT_550)
+def test_onboarding_answers_each_rejected_form_in_its_warnings(
+    api, sources_root, request, fmt, content, line, message
+):
+    name = _lint_550_name(request, fmt)
+    with _onboarded_550(api, sources_root, name, content, fmt) as entry:
+        warnings = entry.get("warnings") or []
+
+    assert (line, message) in _listed(warnings)
+
+
+@pytest.mark.parametrize("fmt, content, line, message", _LINT_550)
+def test_the_import_record_lists_each_rejected_form(
+    api, sources_root, request, fmt, content, line, message
+):
+    # `ambiguity_note` 是空字串：清單由後端自己記，不靠頁面塞進 note。
+    del line
+    name = _lint_550_name(request, fmt)
+    with _onboarded_550(api, sources_root, name, content, fmt) as entry:
+        body = _import_body(api, entry["uid"])
+
+    assert message in str(body)
+
+
+_THREE_FORMS_550 = b"i: 1_000\nh: 0x1F\na: 1 \nn: 1\n"
+_THREE_LISTED_550 = [
+    (1, "第 1 行的值「1_000」：整數不接受底線分隔"),
+    (2, "第 2 行的值「0x1F」：整數不接受十六進位寫法"),
+    (3, "第 3 行結尾有多餘的空白"),
+]
+
+
+def test_a_file_with_three_rejected_forms_lists_all_three_everywhere(api, sources_root):
+    # 擋「只列第一則」與「另外加一則總結」：三處都正好這三則。
+    name = "lint550_three.yaml"
+    source = _write_source(sources_root, name, _THREE_FORMS_550)
+    _, inspected = _inspected(api, source, "yaml")
+    with _onboarded_550(api, sources_root, name, _THREE_FORMS_550, "yaml") as entry:
+        warnings = entry.get("warnings") or []
+        body = str(_import_body(api, entry["uid"]))
+
+    lines = [text for text in body.split("\n") if text.strip()]
+    assert (
+        sorted(_listed(inspected.get("lint_problems") or [])),
+        sorted(_listed(warnings)),
+        len(lines),
+        all(message in body for _, message in _THREE_LISTED_550),
+    ) == (_THREE_LISTED_550, _THREE_LISTED_550, 3, True)
+
+
+def test_an_indent_of_three_is_listed(api, sources_root):
+    # 擋「只列值的寫法、漏了縮排」：§6.3 白名單表的縮排列也是表列的拒絕形式。
+    content = b"m:\n   k: 1\nn: 1\n"
+    name = "lint550_indent3.yaml"
+    source = _write_source(sources_root, name, content)
+    _, inspected = _inspected(api, source, "yaml")
+    with _onboarded_550(api, sources_root, name, content, "yaml") as entry:
+        warnings = entry.get("warnings") or []
+        body = str(_import_body(api, entry["uid"]))
+
+    indent = (2, "第 2 行縮排 3 個空白，不是 2 的倍數")
+    assert (
+        _listed(inspected.get("lint_problems") or []),
+        _listed(warnings),
+        indent[1] in body,
+    ) == ([indent], [indent], True)
+
+
+def test_the_import_record_keeps_the_ambiguity_note_and_adds_the_list(api, sources_root):
+    # 擋「清單蓋掉 note」與「有 note 就不寫清單」：兩者都在內文。
+    note = "第 1 行「yes」已確認"
+    entry = _onboard(api, sources_root, "lint550_note.yaml", b"b: yes\nn: 1\n", note=note)
+    try:
+        body = str(_import_body(api, entry["uid"]))
+    finally:
+        _send(api, "DELETE", f"/api/configs/{entry['uid']}")
+
+    assert (note in body, "第 1 行的值「yes」：布林只接受 false／true" in body) == (True, True)
+
+
+def _names_lintrc(problem):
+    return ".lintrc.toml" in str((problem or {}).get("message", ""))
+
+
+def test_a_broken_lintrc_does_not_stop_preview_or_onboarding(api, sources_root, repo):
+    # `.lintrc.toml` 讀不出來：不擋預覽、不擋納管，清單空著、紀錄不加行，另放一則指名那份檔。
+    content = b"i: 1_000\nn: 1\n"
+    name = "lint550_broken_lintrc.yaml"
+    source = _write_source(sources_root, name, content)
+    _write_lintrc(repo, "[yaml")
+    try:
+        code, inspected = _inspected(api, source, "yaml")
+        with _onboarded_550(api, sources_root, name, content, "yaml") as entry:
+            warnings = entry.get("warnings") or []
+            body = _import_body(api, entry["uid"])
+    finally:
+        (pathlib.Path(repo) / ".lintrc.toml").unlink(missing_ok=True)
+
+    assert (
+        code,
+        inspected.get("lint_problems") or [],
+        _names_lintrc(inspected.get("lint_error")),
+        any(_names_lintrc(warning) for warning in warnings),
+        body,
+    ) == (_OK, [], True, True, "")
+
+
+@pytest.mark.parametrize("fmt, content", _NOTHING_TO_LIST_550)
+def test_files_without_rejected_forms_list_nothing(api, sources_root, request, fmt, content):
+    # 護欄：擋「每份都列一句、不看內容」。
+    name = _lint_550_name(request, fmt)
+    source = _write_source(sources_root, name, content)
+    _, inspected = _inspected(api, source, fmt)
+    with _onboarded_550(api, sources_root, name, content, fmt) as entry:
+        warnings = entry.get("warnings")
+        body = _import_body(api, entry["uid"])
+
+    assert (inspected.get("lint_problems") or [], warnings, body) == ([], [], "")
+
+
+def test_the_detail_of_an_onboarded_file_still_has_no_warnings(api, sources_root):
+    # 護欄：清單只在納管階段，單筆內容（沒有草稿）照舊不列。
+    content = b"i: 1_000\nn: 1\n"
+    with _onboarded_550(api, sources_root, "lint550_detail.yaml", content, "yaml") as entry:
+        detail = _get(api, f"/api/configs/{entry['uid']}")
+
+    assert detail.get("warnings") == []
+
+
+@pytest.mark.parametrize("fmt, content, line, message", _LINT_550)
+def test_onboarding_keeps_the_bytes_of_each_rejected_form(
+    api, sources_root, repo, request, fmt, content, line, message
+):
+    # 護欄（§5.1 不改變檔案內容）：擋「納管時順手把寫法改正」。
+    del line, message
+    name = _lint_550_name(request, fmt)
+    with _onboarded_550(api, sources_root, name, content, fmt) as entry:
+        copy = (pathlib.Path(repo) / entry["source"]).read_bytes()
+        target = pathlib.Path(entry["target"]).read_bytes()
+
+    assert (copy, target) == (content, content)
+
+
+@pytest.mark.parametrize(
+    "content, ambiguities",
+    [
+        pytest.param(b"b: yes\nn: 1\n", [(1, "yes")], id="B2"),
+        pytest.param(b"o: 010\nn: 1\n", [(1, "010")], id="B3"),
+        pytest.param(b"v: 1.10\nn: 1\n", [(1, "1.10")], id="B8"),
+        pytest.param(b"i: 1_000\nn: 1\n", [], id="B1"),
+    ],
+)
+def test_ambiguities_stay_as_they_were(api, sources_root, request, content, ambiguities):
+    # 護欄（#10）：擋「把第 1 層清單塞進 `ambiguities`」。
+    source = _write_source(sources_root, _lint_550_name(request, "yaml"), content)
+
+    _, inspected = _inspected(api, source, "yaml")
+
+    found = [(a["line"], a["value"]) for a in inspected.get("ambiguities", [])]
+    assert found == ambiguities
