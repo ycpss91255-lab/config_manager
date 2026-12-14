@@ -26,6 +26,7 @@ from config_manager.api.checks import (
     content_warnings,
     draft_warnings,
     inspect_lint,
+    lint_fix_view,
     onboard_warnings,
 )
 from config_manager.api.drafts import register_drafts
@@ -38,6 +39,7 @@ from config_manager.api.history import (
 )
 from config_manager.api.left_behind import register_left_behind
 from config_manager.api.schema import register_schema, schema_view
+from config_manager.api.target_state import target_state
 from config_manager.api.browser import ticket_of
 from config_manager.api.shapes import owner_view
 from config_manager.api.search import register_search
@@ -90,7 +92,6 @@ from config_manager.io.errors import (
     BrowseOutsideRoots,
     BrowseUnreadable,
     CandidateError,
-    TargetReadError,
     CandidateNotADirectory,
     CandidatePrefixUnstable,
     CandidateUnreadable,
@@ -107,7 +108,6 @@ from config_manager.io.errors import (
 )
 from config_manager.io.onboard import OnboardRequest, onboard
 from config_manager.io.parsers import read_source as read_source_copy
-from config_manager.io.digest import read_target
 from config_manager.io.preflight import read_config_list
 from config_manager.io.scan import ScanFailure, scan
 from config_manager.io.host_candidate import DEFAULT_RUNTIME_DIR, new_start_id, publish_start_id
@@ -543,10 +543,12 @@ def _config_detail(
         "target_types": {},
         "target_leaf_types": {},
         "warnings": [],
+        "lint_fixable": [],
+        "draft_lint_fixed": [],
     }
     if entry.format == "raw":
         return detail
-    detail.update(_target_view(entry))
+    detail.update(target_state(entry))
     detail.update(schema_view(repo, entry))
     manual = cast(dict[str, str], detail["manual_types"])
     try:
@@ -573,44 +575,11 @@ def _config_detail(
             found, unusable = draft_warnings(repo, entry, draft)
             detail["draft_warnings"] = found
             detail["warnings"] = [*cast(list[object], detail["warnings"]), *unusable]
+        detail.update(lint_fix_view(repo, entry, draft))  # 修得好的第 1 層那幾列（#551）
     except (OSError, UnicodeDecodeError, SyntaxParse, RecursionError) as error:
         # 來源複本讀不到／解析不了：伺服器端資料的問題，非請求端能修——帶檔名與下一步的 500。
         raise source_unreadable(entry, error) from error
     return detail
-
-
-def _target_view(entry: FileEntry) -> dict[str, object]:
-    """target 現況的 `target_values`（值樹）、`target_error`、`target_types`（合併型別）與
-    `target_leaf_types`（每個值各自的型別，#469）。型別照目標自己的內容推斷、不套人工指定。
-    不存在→值 null、型別空表；讀不到／解析不了→值 null、型別空表、`target_error` 說原因。
-
-    不走白名單：target 是清單檔裡的絕對路徑，比對與寫出都不靠白名單（§7.9、scan 亦然）——
-    白名單管的是納管與瀏覽可以碰哪些目錄，不是已納管目標在哪。
-    """
-    view: dict[str, object] = {
-        "target_values": None,
-        "target_error": None,
-        "target_types": {},
-        "target_leaf_types": {},
-    }
-    try:
-        content = read_target(entry.target)  # 守門的讀取（F14）：不卡、不跟連結、有上限
-        if content is None:
-            return view
-        data = values(parse(decode(content), entry.format))
-    except (TargetReadError, OSError, UnicodeDecodeError, SyntaxParse, RecursionError) as error:
-        view["target_error"] = f"目標現況讀不到或解析不了：{error}"
-        return view
-    try:
-        types, each = infer_types(data), leaf_types(data)
-    except RecursionError:
-        # 推斷也會遞迴（同 inspect）：解析得過、巢狀深到推斷爆掉時照實說巢狀太深，不說成解析不了。
-        view["target_error"] = (
-            "目標現況巢狀太深，無法分析它的型別。下一步：確認它不是刻意構造的深層巢狀"
-        )
-        return view
-    view.update(target_values=data, target_types=types, target_leaf_types=each)
-    return view
 
 
 def _add_allowed_root(

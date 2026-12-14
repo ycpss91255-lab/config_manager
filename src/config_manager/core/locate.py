@@ -43,6 +43,12 @@ def locator(text: str, fmt: str) -> Callable[[Sequence[str | int]], int | None]:
     return line_of
 
 
+def lines_by_path(text: str, fmt: str) -> dict[Parts, int]:
+    """每個定位得到的欄位路徑 → 行號，只有確切的路徑、不退回上層（#551：只改使用者送了值的那一行，
+    退回上層會改到別的行）。"""
+    return _lines_by_path(text, fmt)
+
+
 def _lines_by_path(text: str, fmt: str) -> dict[Parts, int]:
     if fmt in ("yaml", "json"):
         return _yaml_lines(text)

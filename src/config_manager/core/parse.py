@@ -695,7 +695,7 @@ def set_value(parsed: Parsed, path: str, value: object) -> None:
             f"raw 格式不解析、沒有結構，改不了路徑「{path}」指的值。"
             "下一步：以 yaml／json／toml／ini 之一納管，或整檔替換"
         )
-    segments = _segments(path)
+    segments = path_segments(path)
     try:
         _set_value(parsed, segments, value, path)
     except DoubleOutOfRange as error:
@@ -724,7 +724,7 @@ def _set_value(parsed: Parsed, segments: list[str | int], value: object, path: s
             )
 
 
-def _segments(path: str) -> list[str | int]:
+def path_segments(path: str) -> list[str | int]:
     r"""`a.b\.c[2].d` → ["a", "b.c", 2, "d"]。"""
     segments: list[str | int] = []
     for piece in re.split(r"(?<!\\)\.", path):
@@ -863,7 +863,7 @@ def _yaml_item(value: object, old: object, where: str, inherited: bool = False) 
 
 
 def _key_path(where: str, key: object) -> str:
-    r"""`where` 底下鍵 `key` 的欄位路徑：鍵內字面的點寫成 `\.`（同 `_segments` 的文法）。"""
+    r"""`where` 底下鍵 `key` 的欄位路徑：鍵內字面的點寫成 `\.`（同 `path_segments` 的文法）。"""
     escaped = str(key).replace(".", "\\.")
     return f"{where}.{escaped}"
 
@@ -872,7 +872,7 @@ def _key_path(where: str, key: object) -> str:
 # 寫新值在 `core/json_edit`。
 def _json_with(text: str, segments: list[str | int], value: object, path: str) -> str:
     start, end = json_skip(text, 0), len(text)
-    for segment in segments:  # 至少一段（_segments 保證），起訖必被路徑指到的那個值覆寫
+    for segment in segments:  # 至少一段（path_segments 保證），起訖必被路徑指到的那個值覆寫
         start, end = _child(json_members(text, start), segment, path)
     refuse_non_finite(value, path)  # 新值有 nan、inf → 具名拒絕、文件不動（#515）
     return text[:start] + json_splice(text, start, end, value) + text[end:]

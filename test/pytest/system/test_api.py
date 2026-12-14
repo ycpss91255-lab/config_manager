@@ -2465,6 +2465,206 @@ def test_a_batch_with_a_draft_the_same_as_its_source_names_only_that_one(
     assert after == (b"max_vel: 0.8\n", True, True)
 
 
+# ── 有第 1 層問題的那一行，送回等值的值就寫成合規寫法（#551）──────────────────────
+# 等值的值一律取納管後 GET 給的那個值原樣送回，不在規格裡自己換算。存草稿與進版都用
+# `_answered` 拿（狀態碼, 本文），回應裡的欄位用 `.get` 取：main 上紅在斷言。
+_NO_FIELD = "（回應裡沒有這個欄位）"
+
+
+def _value_at(values, path):
+    for part in path.split("."):
+        values = values[part]
+    return values
+
+
+def _problem_lines(body):
+    """422 本文 `detail.problems[].line`；不是那種形狀（例如存成了）回空清單。"""
+    detail = json.loads(body).get("detail")
+    problems = (detail.get("problems") or []) if isinstance(detail, dict) else []
+    return [problem.get("line") for problem in problems]
+
+
+def _send_back(api, entry, paths, changed=None):
+    """把 GET 給的 `paths` 那幾個值原樣送回（`changed` 另外改的值一起送），存草稿。"""
+    given = _get(api, f"/api/configs/{entry['uid']}")["values"]
+    edits = {path: _value_at(given, path) for path in paths} | (changed or {})
+    return _answered(lambda: _post(api, "/api/drafts", {"uid": entry["uid"], "edits": edits}))
+
+
+def _sent_back_and_promoted(api, sources_root, name, given):
+    """納管 → 送回 → 進版；回（存草稿狀態碼, unchanged, 進版狀態碼, 目標檔全文）。
+
+    `given` 是（來源內容, 格式, 送回的路徑）。"""
+    content, fmt, paths = given
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, name, content, fmt)
+    try:
+        saved, body = _send_back(api, entry, paths)
+        promoted, _ = _answered(lambda: _post(api, "/api/promote", {}))
+        written = pathlib.Path(entry["target"]).read_text(encoding="utf-8")
+    finally:
+        _clear_drafts(api)
+    return saved, json.loads(body).get("unchanged", _NO_FIELD), promoted, written
+
+
+@pytest.mark.parametrize(
+    ("case", "given", "expected"),
+    [
+        ("C2", (b"i: 1_000\nn: 1\n", "yaml", ["i"]), "i: 1000\nn: 1\n"),
+        ("B3", (b"o: 010\nn: 1\n", "yaml", ["o"]), "o: 10\nn: 1\n"),
+        ("B4", (b"h: 0x1F\nn: 1\n", "yaml", ["h"]), "h: 31\nn: 1\n"),
+        ("B5", (b"p: +5\nn: 1\n", "yaml", ["p"]), "p: 5\nn: 1\n"),
+        ("B6", (b"e: 1e3\nn: 1\n", "yaml", ["e"]), "e: 1000.0\nn: 1\n"),
+        ("B7", (b"z: ~\nn: 1\n", "yaml", ["z"]), "z: null\nn: 1\n"),
+        ("B10", (b"a: 1 \nn: 1\n", "yaml", ["a"]), "a: 1\nn: 1\n"),
+        ("B12", (b"a = 1 \nn = 1\n", "toml", ["a"]), "a = 1\nn = 1\n"),
+        ("B13", (b'{\n  "a": 1, \n  "n": 1\n}\n', "json", ["a"]), '{\n  "a": 1,\n  "n": 1\n}\n'),
+        ("both", (b"i: 1_000\nh: 0x1F\nn: 1\n", "yaml", ["i", "h"]), "i: 1000\nh: 31\nn: 1\n"),
+        # 護欄：ini 改值本來就換掉整個值（含行尾空白），main 上推論是綠
+        ("B15", (b"[s]\na = 1 \nn = 1\n", "ini", ["s.a"]), "[s]\na = 1\nn = 1\n"),
+    ],
+)
+def test_sending_back_the_same_value_on_a_layer_one_line_writes_that_line_canonically(
+    api, sources_root, case, given, expected
+):
+    # 有第 1 層問題的那一行，送回 GET 給的等值的值：算修改，那一行寫成合規寫法（型別不變），
+    # 存得成、進得了版。C2 量過 main 上進版 409（run 49101530422）；其餘推論。
+    fmt = given[1]
+    result = _sent_back_and_promoted(api, sources_root, f"fix_line_{case}.{fmt}", given)
+
+    assert result == (200, False, 200, expected)
+
+
+def test_sending_back_a_yes_string_writes_it_quoted(api, sources_root):
+    # B2：`yes` 照 YAML 1.2 是字串（納管時確認過讀法）；不改型別的寫法只有加引號。
+    given = (b"b: yes\nn: 1\n", "yaml", ["b"])
+    saved, unchanged, promoted, written = _sent_back_and_promoted(
+        api, sources_root, "fix_line_B2.yaml", given
+    )
+
+    quoted = written in ("b: 'yes'\nn: 1\n", 'b: "yes"\nn: 1\n')
+    assert (saved, unchanged, promoted, quoted) == (200, False, 200, True)
+
+
+def test_fixing_one_line_still_refuses_the_other_layer_one_line(api, sources_root):
+    # 只送回第 1 行：第 1 行寫成合規，第 2 行沒送、照原文，整份照擋（不順手改正，N-2）。
+    _clear_drafts(api)
+    content = b"i: 1_000\nh: 0x1F\nn: 1\n"
+    entry = _onboard_as(api, sources_root, "fix_line_only_one.yaml", content, "yaml")
+    try:
+        saved, body = _send_back(api, entry, ["i"])
+    finally:
+        _clear_drafts(api)
+
+    assert (saved, _problem_lines(body)) == (422, [2])
+
+
+def test_sending_back_a_clean_line_in_a_file_with_problems_changes_nothing(
+    api, sources_root, repo
+):
+    # 護欄：沒問題的那一行送回等值的值，照舊算沒改（#517），不觸發整份改正。
+    _clear_drafts(api)
+    content = b"i: 1_000\na: 1\nn: 1\n"
+    entry = _onboard_as(api, sources_root, "fix_line_clean.yaml", content, "yaml")
+    try:
+        saved, body = _send_back(api, entry, ["a"])
+        kept = entry["uid"] in _draft_uids(api)
+        source = (pathlib.Path(repo) / entry["source"]).read_bytes()
+    finally:
+        _clear_drafts(api)
+
+    unchanged = json.loads(body).get("unchanged", _NO_FIELD)
+    assert (saved, unchanged, kept, source) == (200, True, False, content)
+
+
+@pytest.mark.parametrize(
+    ("case", "given", "lines"),
+    [
+        # 維護者 12/13 定 A：改別的值時，別行的第 1 層問題照擋（量過 422）
+        ("B1", (b"i: 1_000\nn: 1\n", "yaml"), [1]),
+        # toml 多行字串裡的行尾空白是字串內容：拿掉就改了值，那一行照原文、照擋（寫的人補的護欄）
+        ("multiline", (b'a = """x \ny"""\nn = 1\n', "toml"), [1]),
+    ],
+)
+def test_changing_another_value_keeps_refusing_a_layer_one_line(
+    api, sources_root, case, given, lines
+):
+    # 護欄：`multiline` 那則連 `a` 一起送回，那一行改不成合規寫法又不改值，就不改。
+    content, fmt = given
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, f"fix_line_keep_{case}.{fmt}", content, fmt)
+    paths = ["a"] if case == "multiline" else []
+    try:
+        saved, body = _send_back(api, entry, paths, changed={"n": 2})
+    finally:
+        _clear_drafts(api)
+
+    assert (saved, _problem_lines(body)) == (422, lines)
+
+
+def test_sending_back_a_duplicated_json_key_neither_fails_nor_corrupts_the_file(
+    api, sources_root, repo
+):
+    # B14（json 重複 key）：修好要刪掉一個 key，留下哪一個要由人決定，#551 不自行決定（交維護者）。
+    # 這則只守：送回等值的值，存草稿與進版都不回 500，目標檔與來源複本的位元組、讀回的值都不變。
+    _clear_drafts(api)
+    content = b'{"a": 1, "a": 2, "n": 1}\n'
+    entry = _onboard_as(api, sources_root, "fix_line_B14.json", content, "json")
+    try:
+        before = _get(api, f"/api/configs/{entry['uid']}")["values"]
+        saved, _ = _send_back(api, entry, ["a"])
+        promoted, _ = _answered(lambda: _post(api, "/api/promote", {}))
+        after = _get(api, f"/api/configs/{entry['uid']}")["values"]
+        written = (
+            pathlib.Path(entry["target"]).read_bytes(),
+            (pathlib.Path(repo) / entry["source"]).read_bytes(),
+        )
+    finally:
+        _clear_drafts(api)
+
+    assert (saved != _SERVER_ERROR, promoted != _SERVER_ERROR, written, after == before) == (
+        True, True, (content, content), True
+    )
+
+
+def _lint_fix_fields(api, uid):
+    detail = _get(api, f"/api/configs/{uid}")
+    return detail.get("lint_fixable") or [], detail.get("draft_lint_fixed") or []
+
+
+def test_the_detail_lists_the_fields_whose_layer_one_line_can_be_fixed(api, sources_root):
+    # 單筆內容帶出「送回等值的值就修得好」的欄位：頁面據此讓那一列動過就能存。
+    # `m.k` 那一行的問題是縮排，換寫法修不好，不列；`n` 沒問題，不列。
+    _clear_drafts(api)
+    content = b"i: 1_000\nm:\n   k: 1\nn: 1\n"
+    entry = _onboard_as(api, sources_root, "fix_line_fixable.yaml", content, "yaml")
+
+    assert _lint_fix_fields(api, entry["uid"]) == (["i"], [])
+
+
+def test_the_detail_does_not_list_a_line_that_only_a_value_change_would_fix(api, sources_root):
+    # toml 多行字串裡的行尾空白是字串內容：拿掉就改了值，那一行不算修得好，不列（突變 M9 找到的
+    # 缺口：存草稿時送回的值會照原本的引號寫回去，看不出差別，只有單筆內容看得出來）。
+    _clear_drafts(api)
+    content = b'a = """x \ny"""\nn = 1\n'
+    entry = _onboard_as(api, sources_root, "fix_line_not_fixable.toml", content, "toml")
+
+    assert _lint_fix_fields(api, entry["uid"]) == ([], [])
+
+
+def test_the_detail_lists_the_fields_fixed_in_the_draft(api, sources_root):
+    # 修好的那一行存進草稿之後，單筆內容說它在草稿裡已經修好：頁面之後每次存草稿都照送。
+    _clear_drafts(api)
+    entry = _onboard_as(api, sources_root, "fix_line_drafted.yaml", b"i: 1_000\nn: 1\n", "yaml")
+    try:
+        _send_back(api, entry, ["i"])
+        fields = _lint_fix_fields(api, entry["uid"])
+    finally:
+        _clear_drafts(api)
+
+    assert fields == (["i"], ["i"])
+
+
 # 其他寫法（協調工作階段 2026-12-07 定）：每則先斷言「不回 500、本文不含
 # git 指令與作者資料」（A），main 上紅在 A＝屬實；再斷言具名的 409 與
 # 下一步（B）。
