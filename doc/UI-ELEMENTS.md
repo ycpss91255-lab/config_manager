@@ -323,12 +323,16 @@ figures/w*.svg   →   HTML 元素   →   測試選取器
 | 歧義清單 | `data-testid="onboard-ambiguities"` | `yaml` 才非空；每筆指名值、行號與可能讀法（AC4） |
 | 歧義項 | `data-testid="onboard-ambiguity-<行號>"` | 顯示 value／line／readings |
 | 歧義確認 | 項內 `data-testid="onboard-ambiguity-ack-<行號>"` | 勾選框；**全部歧義勾完前「確認納管」停用**（確認後才繼續，AC4） |
-| 確認納管 | 文字「確認寫入」（`data-testid="onboard-submit"`） | 有未勾的歧義時停用；`POST /api/configs`（source_path／format／ambiguity_note＝逐條確認的彙整），成功回 W2 清單、新條目出現在左側樹 |
+| 第 1 層清單 | `data-testid="onboard-lints"` | inspect 回應的 `lint_problems`（#550，設計 §6.3）：來源裡第 1 層會擋的寫法，照現況納管前讓人確認；沒有時不顯示 |
+| 第 1 層項 | `data-testid="onboard-lint-<序號>"` | 序號從 1 起、照回應順序（不用行號：同一行可能有兩則）；顯示 message（帶行號）與 suggestion |
+| 第 1 層確認 | 項內 `data-testid="onboard-lint-ack-<序號>"` | 勾選框；前綴和歧義確認不同，同一行兩者都有時各自要勾；**和歧義同一個閘門**。清單由後端自己記進納管紀錄，頁面不送 |
+| 確認納管 | 文字「確認寫入」（`data-testid="onboard-submit"`） | 有未勾的歧義或第 1 層清單有未勾的時停用（#550）；`POST /api/configs`（source_path／format／ambiguity_note＝逐條確認的彙整），成功回 W2 清單、新條目出現在左側樹 |
 | 取消 | 文字「取消」 | 回到 W7 瀏覽（不寫入） |
 | 錯誤 | `data-testid="onboard-error"` | inspect／onboard 的錯誤**原樣**顯示（inspect 的語法錯誤帶行號就地標示；容忍結構化 `{message,file,line}`、純字串、與 FastAPI 驗證 list 三形狀）。**（第 7 批 F2）語法錯誤訊息含解析器原文與中文建議；格式選錯時是「內容也可解析為 …，請確認是否應改選」，只是文字、不自動切換下拉** |
 
 **測試須斷言**：有歧義的 yaml → 「確認寫入」起始停用、逐條勾完才啟用（AC4）；json 的葉節點型別
-以 `data-type` 呈現（AC3）；納管成功後新條目出現在 W2 左側樹（名字由目標路徑推導）。
+以 `data-type` 呈現（AC3）；納管成功後新條目出現在 W2 左側樹（名字由目標路徑推導）；有第 1 層會擋的寫法
+→ 「確認寫入」起始停用、清單逐則勾完才啟用，同一行的歧義與第 1 層問題各自要勾（#550）。
 
 **hostname 只顯示、不由前端送**：`POST /api/configs` 不收 hostname，後端納管當下自行決定並凍結
 （不變式 8、ADR-00000012）；確認畫面顯示的值來自 inspect 回應，供人核對而已。#385 起後端用的是

@@ -46,6 +46,10 @@
 **parse／型別推斷／歧義偵測不在這裡。** 那些在確認畫面（#14）就做完了：使用者看過
 偵測到的格式與歧義清單、確認後才呼叫 onboard，把確認過的 `fmt` 與 `ambiguity_note`
 帶進來（#12 的 D4、D1）。onboard 記下它們，不重做。
+
+**第 1 層的清單例外**（#550，設計 §6.3）：來源裡第 1 層會擋的寫法，納管時只列、不擋、不改檔；
+onboard 自己對來源全文跑一次第 1 層（`source_lint`），一則一行記進 import 紀錄的內文，直接打 API
+納管的也記得到。預覽與納管的回應用同一個 `source_lint` 列出（`api/checks`）。
 """
 
 from __future__ import annotations
@@ -57,18 +61,24 @@ from pathlib import PurePosixPath
 from dataclasses import dataclass
 
 from config_manager.core.config_list import dump
-from config_manager.core.errors import AlreadyManaged
+from config_manager.core.errors import AlreadyManaged, ParseError
 from config_manager.core.identity import derive_name, new_uid
+from config_manager.core.lintrc import rules_for
 from config_manager.core.models import ConfigList, FileEntry, Permissions
+from config_manager.core.problem import Problem
+from config_manager.core.utf8 import decode
+from config_manager.core.validate import check
 from config_manager.io.atomic import replace_atomically
 from config_manager.io.errors import (
     DefaultHostnameMissing,
+    LintrcUnparsable,
     OnboardLeftBehind,
     WriterError,
     failure_reason,
     original_failure,
 )
 from config_manager.io.git import record, stage, unstage
+from config_manager.io.lintrc import read_lintrc
 from config_manager.io.preflight import CONFIG_LIST_NAME
 from config_manager.io.repo import load_list, place_source, source_relpath, write_config_list
 from config_manager.io.source import read_source, service_identity
@@ -131,11 +141,39 @@ def _requires_privilege(
     return not (permissions.owner == user and permissions.group in groups)
 
 
-def _import_message(name: str, hostname: str, ambiguity_note: str) -> str:
-    """import commit 的訊息：主旨 `<name>@<hostname>`，有歧義確認就接在內文。"""
+def source_lint(repo: str, text: str, fmt: str, relative: str) -> list[Problem]:
+    """納管時來源全文的第 1 層問題（設計 §6.3「既有檔案的過渡處理」，#550）：只列、不擋。
+
+    只跑第 1 層（不給 schema 與規則）。`.lintrc.toml` 照套；豁免以來源複本在 repo 內的路徑
+    `relative` 為鍵，預覽時還沒有路徑就給空字串、只套格式層。`.lintrc.toml` 讀不出來丟
+    `LintrcUnparsable`，由呼叫端決定怎麼說。巢狀太深或格式不認得時回空的：預覽在這之前已經拒絕，
+    直接打 API 納管的不因清單算不出來而失敗。
+    """
+    lintrc = rules_for(read_lintrc(repo), fmt, relative)
+    try:
+        return check(text, fmt, lintrc=lintrc)
+    except (RecursionError, ParseError):
+        return []
+
+
+def _onboard_lint(repo: str, content: bytes, fmt: str, relative: str) -> list[Problem]:
+    """要記進 import 紀錄的那份清單。不是 UTF-8 或 `.lintrc.toml` 讀不出來時不記（#550）。"""
+    try:
+        return source_lint(repo, decode(content), fmt, relative)
+    except (UnicodeDecodeError, LintrcUnparsable):
+        return []
+
+
+def _import_message(
+    name: str, hostname: str, ambiguity_note: str, lint: list[Problem]
+) -> str:
+    """import commit 的訊息：主旨 `<name>@<hostname>`；內文先放歧義確認，再一則一行放第 1 層的
+    問題（`lint: <訊息>`，訊息本身帶行號，#550）。兩者都沒有時沒有內文。"""
+    body = [ambiguity_note] if ambiguity_note else []
+    body += [f"lint: {problem.message}" for problem in lint]
     message = f"{name}@{hostname}"
-    if ambiguity_note:
-        message += f"\n\n{ambiguity_note}"
+    if body:
+        message += "\n\n" + "\n".join(body)
     return message
 
 
@@ -229,12 +267,11 @@ def onboard(repo: str, request: OnboardRequest, author: str) -> FileEntry:
             "下一步：到「設定」的「新納管預設主機名稱」確認或輸入這台機器的名稱，再納管"
         )
     uid = new_uid(datetime.datetime.now(datetime.UTC))
-    name = derive_name(target)
     relative = source_relpath(hostname, target)
 
     entry = FileEntry(
         uid=uid,
-        name=name,
+        name=derive_name(target),
         hostname=hostname,
         source=relative,
         target=target,
@@ -251,6 +288,13 @@ def onboard(repo: str, request: OnboardRequest, author: str) -> FileEntry:
         current.model_copy(update={"files": [*current.files, entry]}),
         original_text,
     )
+    # 第 1 層會擋的寫法只列、不擋（設計 §6.3、§5.1），在動 repo 之前算好，記進 import 紀錄。
+    message = _import_message(
+        entry.name,
+        hostname,
+        request.ambiguity_note,
+        _onboard_lint(repo, source.content, request.fmt, relative),
+    )
 
     # 5. 寫入是一個整批：先拍下現場，再放來源位元組、寫回清單檔、stage、記一筆 import
     #    commit。中途任一步失敗就回滾到納管前的狀態（#173）。回滾也失敗時大聲失敗。
@@ -259,7 +303,7 @@ def onboard(repo: str, request: OnboardRequest, author: str) -> FileEntry:
         place_source(repo, hostname, target, source.content)
         write_config_list(repo, new_list_text)
         stage(repo, relative, CONFIG_LIST_NAME)
-        record(repo, uid, "import", _import_message(name, hostname, request.ambiguity_note), author)
+        record(repo, uid, "import", message, author)
     except BaseException as failure:
         _rollback(repo, relative, before, failure)
         raise

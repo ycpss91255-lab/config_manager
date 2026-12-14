@@ -22,7 +22,12 @@ from pydantic import BaseModel, Field
 
 from config_manager.api.attributes import register_attributes
 from config_manager.api.host_name import register_host_name
-from config_manager.api.checks import content_warnings, draft_warnings, source_warnings
+from config_manager.api.checks import (
+    content_warnings,
+    draft_warnings,
+    inspect_lint,
+    onboard_warnings,
+)
 from config_manager.api.drafts import register_drafts
 from config_manager.api.drift import register_drift
 from config_manager.api.history import (
@@ -460,7 +465,7 @@ def _onboard_config(
         # 帶訊息的 500（伺服器側的錯、非使用者輸入），不裸 500——OnboardLeftBehind 指名殘留與
         # 下一步的可行動訊息要保住，不被 FastAPI 的「Internal Server Error」蓋掉。
         raise HTTPException(status_code=500, detail=str(error)) from error
-    return {**_as_entry(entry), "warnings": source_warnings(repo, entry)}
+    return {**_as_entry(entry), "warnings": onboard_warnings(repo, entry)}
 
 
 # ord < 32 是 C0 控制字元（含 io/git 的 \x1e／\x1f 分隔符）；保留可見字元與換行、tab。
@@ -818,6 +823,7 @@ def _inspect(repo: str, roots: tuple[str, ...], payload: InspectInput) -> dict[s
             "permissions": _as_permissions(source.permissions),
             "hostname": hostname,
             "hostname_problem": problem,
+            **inspect_lint(repo, "", "raw"),
         }
     text = _decode_for_inspect(source.content, payload)
     try:
@@ -850,6 +856,7 @@ def _inspect(repo: str, roots: tuple[str, ...], payload: InspectInput) -> dict[s
         "permissions": _as_permissions(source.permissions),
         "hostname": hostname,
         "hostname_problem": problem,
+        **inspect_lint(repo, text, payload.format),
     }
 
 

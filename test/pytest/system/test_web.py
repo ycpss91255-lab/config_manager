@@ -2573,7 +2573,44 @@ def test_ambiguous_yaml_gates_the_submit_until_each_is_acked(open_page, browse_r
     page.check("[data-testid='onboard-ambiguity-ack-1']")
     assert submit.is_disabled()  # 還有一個未勾
     page.check("[data-testid='onboard-ambiguity-ack-2']")
+    # #550：`no` 與 `08` 也是第 1 層會擋的寫法，和歧義同一個閘門，兩則也要勾（協調工作階段
+    # 2026-12-14 定：方向 4 和這一則原本的最後一句衝突，只加這兩行）。
+    page.check("[data-testid='onboard-lint-ack-1']")
+    page.check("[data-testid='onboard-lint-ack-2']")
     assert submit.is_enabled()  # 全部確認後才解鎖
+
+
+def test_a_rejected_form_gates_the_submit_until_it_is_acked(open_page, browse_root):
+    # #550（設計 §6.3）：第 1 層會擋的寫法在確認畫面列出，勾了才能以現況納管。
+    (browse_root / "lint550.yaml").write_text("i: 1_000\nn: 1\n", encoding="utf-8")
+    page = _open_confirm(open_page(), browse_root, "lint550.yaml")
+    submit = page.get_by_role("button", name="確認寫入")
+
+    assert submit.is_disabled()  # 修之前 B1 沒有歧義，偵測完就可按
+    item = page.locator("[data-testid='onboard-lint-1']")
+    assert item.count() == 1
+    assert "第 1 行的值「1_000」：整數不接受底線分隔" in item.inner_text()
+    page.check("[data-testid='onboard-lint-ack-1']")
+    assert submit.is_enabled()
+    submit.click()
+    page.wait_for_selector("[data-testid='promote-done']", state="visible")
+
+
+def test_an_ambiguity_and_a_rejected_form_on_one_line_each_need_their_own_ack(
+    open_page, browse_root
+):
+    # #550：`yes` 同時是歧義與第 1 層的問題；兩種勾選框各自要勾，勾一個不算兩個。
+    (browse_root / "lint550_both.yaml").write_text("b: yes\nn: 1\n", encoding="utf-8")
+    page = _open_confirm(open_page(), browse_root, "lint550_both.yaml")
+    submit = page.get_by_role("button", name="確認寫入")
+
+    page.check("[data-testid='onboard-ambiguity-ack-1']")
+    assert submit.is_disabled()  # 修之前只勾歧義就可按
+    page.uncheck("[data-testid='onboard-ambiguity-ack-1']")
+    page.check("[data-testid='onboard-lint-ack-1']")
+    assert submit.is_disabled()
+    page.check("[data-testid='onboard-ambiguity-ack-1']")
+    assert submit.is_enabled()
 
 
 def test_the_confirm_screen_previews_the_hostname_and_permissions(open_page, browse_root):
