@@ -2602,13 +2602,29 @@ def test_changing_another_value_keeps_refusing_a_layer_one_line(
     assert (saved, _problem_lines(body)) == (422, lines)
 
 
-def test_sending_back_a_duplicated_json_key_leaves_the_file_unchanged(api, sources_root):
-    # B14（json 重複 key）：本文要求動工時先在 main 量一次。修好要刪掉一個 key，不在 #551
-    # 自行決定刪哪一個；這則記下量到的結果（推論：等值、照舊沒改、進版 409）。
-    given = (b'{"a": 1, "a": 2, "n": 1}\n', "json", ["a"])
-    result = _sent_back_and_promoted(api, sources_root, "fix_line_B14.json", given)
+def test_sending_back_a_duplicated_json_key_neither_fails_nor_corrupts_the_file(
+    api, sources_root, repo
+):
+    # B14（json 重複 key）：修好要刪掉一個 key，留下哪一個要由人決定，#551 不自行決定（交維護者）。
+    # 這則只守：送回等值的值，存草稿與進版都不回 500，目標檔與來源複本的位元組、讀回的值都不變。
+    _clear_drafts(api)
+    content = b'{"a": 1, "a": 2, "n": 1}\n'
+    entry = _onboard_as(api, sources_root, "fix_line_B14.json", content, "json")
+    try:
+        before = _get(api, f"/api/configs/{entry['uid']}")["values"]
+        saved, _ = _send_back(api, entry, ["a"])
+        promoted, _ = _answered(lambda: _post(api, "/api/promote", {}))
+        after = _get(api, f"/api/configs/{entry['uid']}")["values"]
+        written = (
+            pathlib.Path(entry["target"]).read_bytes(),
+            (pathlib.Path(repo) / entry["source"]).read_bytes(),
+        )
+    finally:
+        _clear_drafts(api)
 
-    assert result == (200, True, 409, '{"a": 1, "a": 2, "n": 1}\n')
+    assert (saved != 500, promoted != 500, written, after == before) == (
+        True, True, (content, content), True
+    )
 
 
 def _lint_fix_fields(api, uid):

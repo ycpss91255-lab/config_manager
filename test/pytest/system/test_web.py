@@ -4735,19 +4735,21 @@ def _deployed(repo):
 
 
 @pytest.mark.parametrize(
-    ("content", "path", "typed", "shown", "expected"),
+    ("given", "shown", "expected"),
     [
-        ("i: 1_000\nn: 1\n", "i", "1000", "int", ("i: 1000\nn: 2\n",)),
-        ("b: yes\nn: 1\n", "b", "yes", "string", ("b: 'yes'\nn: 2\n", 'b: "yes"\nn: 2\n')),
-        ("e: 1e3\nn: 1\n", "e", "1000.0", "double", ("e: 1000.0\nn: 2\n",)),
+        (("i: 1_000\nn: 1\n", "i", "1000"), "int", ("i: 1000\nn: 2\n",)),
+        (("b: yes\nn: 1\n", "b", "yes"), "string", ("b: 'yes'\nn: 2\n", 'b: "yes"\nn: 2\n')),
+        (("e: 1e3\nn: 1\n", "e", "1000.0"), "double", ("e: 1000.0\nn: 2\n",)),
     ],
     ids=["int", "string", "double"],
 )
 def test_typing_the_same_value_on_a_refused_line_writes_it_canonically(
-    open_page, repo, content, path, typed, shown, expected
+    open_page, repo, given, shown, expected
 ):
     # 改 `n` 被第 1 行擋下；`n` 的改動留著，在那一列打一樣的值再存：存得成、進得了版，
     # 那一行寫成合規寫法。字串那則另核對那一列標成 string（型別由系統決定，§7.5.1）。
+    # `given` 是（來源內容, 那一列的路徑, 打進去的值）。
+    content, path, typed = given
     _listing_with(repo, content)
     page = _open_panel(open_page())
     page.fill(_param_value("n"), "2")
@@ -4787,7 +4789,10 @@ def test_a_fixed_line_stays_fixed_when_another_value_is_saved_later(open_page, r
     if page.is_enabled(_PANEL_SAVE):
         _save_and_settle(page)
     if reopen:
+        # 重開會換掉整塊：等舊的那一格離開畫面再找新的，不然會填到正要被換掉的那一格。
+        before = page.query_selector(_param_value("n"))
         page.dblclick(f"[data-testid='tree-item-{_PARAM_UID}']")
+        before.wait_for_element_state("hidden")
         page.wait_for_selector(_param_value("n"))
 
     page.fill(_param_value("n"), "2")
