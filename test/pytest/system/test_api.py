@@ -2622,7 +2622,7 @@ def test_sending_back_a_duplicated_json_key_neither_fails_nor_corrupts_the_file(
     finally:
         _clear_drafts(api)
 
-    assert (saved != 500, promoted != 500, written, after == before) == (
+    assert (saved != _SERVER_ERROR, promoted != _SERVER_ERROR, written, after == before) == (
         True, True, (content, content), True
     )
 
