@@ -34,6 +34,7 @@ from config_manager.core.errors import (
     UnrepresentableValue,
 )
 from config_manager.core.models import ConfigList, FileEntry
+from config_manager.core.line_fix import fixed
 from config_manager.core.parse import Parsed, dump, parse, set_value
 from config_manager.core.problem import WARNING, Problem
 from config_manager.core.validate import check
@@ -178,11 +179,17 @@ def _save_draft(
 
     套好改動之後和來源複本逐字相同的不存，同一份原本的草稿也拿掉，
     回 200 並說明（#517，見 `_unchanged`）。比在驗證之前：不存的東西不必驗。
+
+    套改動之前，送了值的那幾行若在第 1 層有 error、改得成合規寫法，先改好（`core/line_fix`，#551）：
+    使用者在介面上送回等值的值就修得好那一行；沒送的行照原文，之後照現況整份擋。
     """
     entry = require_entry(read_config_list(repo), payload.uid)
     checks = replace(checks_for(repo, entry, payload.overrides), owner=owner)
     try:
-        parsed = parse(read_source_copy(repo, entry.source), entry.format)
+        base = fixed(
+            read_source_copy(repo, entry.source), entry.format, payload.edits, checks.lintrc
+        )
+        parsed = parse(base, entry.format)
         _apply_edits(parsed, payload.edits, checks.schema, payload.uid, entry.source)
         text = dump(parsed)
     except UnknownPath as error:
