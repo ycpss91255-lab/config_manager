@@ -12,6 +12,8 @@
 # 它會占用 8080／8081 與固定的容器名稱（compose 檔寫死的），所以一開始先確認兩者都沒人在用，
 # 有的話直接停下——**不碰任何既有的容器或 volume**。自己用的是隔離的 compose 專案名、自己的
 # 具名 volume、暫存的目標根目錄，結束時（含失敗時）全部清掉。
+# 同一個 docker daemon 上另一份服務實測正占著埠時不撞上它，而是排隊：建好映像後先拿 daemon 上的埠鎖
+# （script/ci_port_lock.sh，#390），拿到之後才量埠、起服務，結束時放掉。
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -27,6 +29,9 @@ readonly CONTROL_PORT=18099
 readonly STOP_GRACE=10
 
 MODE="準備"
+# 埠鎖（#390，script/ci_port_lock.sh）：擁有者是這一輪的鍵，本機沒有鍵時是 local-<pid>。
+PORT_OWNER=""
+PORT_LOCKED=""
 WORK=""
 CONTROL_PID=""
 
@@ -67,7 +72,9 @@ usage() {
   兩個容器都以非 root 執行，沒有 privileged、沒有加 capability
   設定庫留一個 commit、docker compose down（不帶 --volumes）再起一次，HEAD 仍是那個 commit
 
-占用 8080／8081 與 compose 檔裡固定的容器名稱；已經有人在用就直接停下，不碰既有的東西。
+占用 8080／8081 與 compose 檔裡固定的容器名稱；容器名已經有人在用就直接停下，不碰既有的東西。
+埠：建好映像後先拿同一個 docker daemon 上的埠鎖（script/ci_port_lock.sh，#390），另一份服務實測
+正占著時排隊等；拿到鎖之後埠仍被占著（不經這把鎖的東西在用）就直接停下。
 
   CM_CI_KEY=<鍵>  CI 用（#356）：compose 專案、映像、容器都以這個鍵命名並帶 cm.ci.owner 標籤，
                   清理只照這個鍵挑。見 script/ci_owner.sh
@@ -84,6 +91,8 @@ cleanup() {
     COMPOSE_FILE="compose.yaml:compose.bridge.yaml" \
       docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
   fi
+  # 服務都停了才放埠鎖（#390）；CI 上 owner_sweep 照標籤收容器時也會收到它。
+  [[ -z "${PORT_LOCKED}" ]] || "${REPO_ROOT}/script/ci_port_lock.sh" release "${PORT_OWNER}" || true
   owner_sweep
   if [[ -n "${WORK}" ]]; then
     # 目標根目錄裡的檔案是容器的使用者寫的，runner 的使用者不一定刪得掉；交給一個容器去刪。
@@ -131,6 +140,15 @@ preconditions() {
     [[ -z "$(docker ps --all --quiet --filter "name=^${name}\$")" ]] \
       || fail "已經有一個叫 ${name} 的容器，這支不碰既有的容器" "在一台沒有部署這套服務的機器上跑，或先由負責的人把它移走"
   done
+}
+
+# 拿埠鎖（#390），再確認埠空著。同一個 daemon 上另一份服務實測正占著埠時，在這裡排隊，而不是撞上
+# 它的服務；鎖要一個本機有的映像，所以在建好映像之後、起任何服務之前呼叫。拿到鎖之後埠仍被占著，
+# 就是不經這把鎖的東西（例如真的部署）在用，照舊停下。
+ports_free() {
+  "${REPO_ROOT}/script/ci_port_lock.sh" acquire "${PORT_OWNER}" "${IMAGE}" \
+    || fail "沒有拿到埠鎖" "看上面 script/ci_port_lock.sh 印的原因"
+  PORT_LOCKED=1
   # 連線被拒（curl 結束碼 7）才算空著。其餘任何結果——連得上、連上了但回的不是 HTTP——都代表
   # 那個埠號有人在用。
   local port code
@@ -451,6 +469,7 @@ main() {
   FRONTEND+="${OWNER_SUFFIX}"
   CONTROL+="${OWNER_SUFFIX}"
   IMAGE="${OWNER_IMAGE}"
+  PORT_OWNER="${OWNER_KEY:-local-$$}"
   preconditions
 
   WORK="$(mktemp -d)"
@@ -472,6 +491,7 @@ main() {
   ok "runtime 映像建好了"
 
   image_has_no_test_tooling
+  ports_free
   exercise host "compose.yaml"
   exercise bridge "compose.yaml:compose.bridge.yaml"
   develop

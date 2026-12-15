@@ -13,6 +13,8 @@
 # 它用隔離的 compose 專案名、自己的具名 volume（演練用的設定庫）與暫存的目標根目錄，結束時
 # （含失敗時）全部清掉。8080／8081 或 compose 檔裡固定的容器名已有人在用就直接停下——
 # **不碰任何既有的容器、volume 或資料**。
+# 同一個 docker daemon 上另一份服務實測正占著埠時不撞上它，而是排隊：建好映像後先拿 daemon 上的埠鎖
+# （script/ci_port_lock.sh，#390），拿到之後才量埠、起服務，結束時放掉。
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -25,6 +27,9 @@ FRONTEND="config_manager_frontend"
 IMAGE="config_manager:runtime"
 
 STEP="準備"
+# 埠鎖（#390，script/ci_port_lock.sh）：擁有者是這一輪的鍵，本機沒有鍵時是 local-<pid>。
+PORT_OWNER=""
+PORT_LOCKED=""
 WORK=""
 RECORDER_PID=""
 
@@ -58,7 +63,9 @@ usage() {
   目標狀態重新比對；被刪掉的那一份寫出修復後內容與權限和原本相同
   被改過的那一份沒有被自動覆寫
 
-占用 8080／8081 與 compose 檔裡固定的容器名稱；已經有人在用就直接停下，不碰既有的東西。
+占用 8080／8081 與 compose 檔裡固定的容器名稱；容器名已經有人在用就直接停下，不碰既有的東西。
+埠：建好映像後先拿同一個 docker daemon 上的埠鎖（script/ci_port_lock.sh，#390），另一份服務實測
+正占著時排隊等；拿到鎖之後埠仍被占著（不經這把鎖的東西在用）就直接停下。
 
   CM_CI_KEY=<鍵>  CI 用（#356）：compose 專案、映像、容器都以這個鍵命名並帶 cm.ci.owner 標籤，
                   清理只照這個鍵挑。見 script/ci_owner.sh
@@ -71,6 +78,8 @@ cleanup() {
   if [[ -n "${COMPOSE_PROJECT_NAME:-}" ]]; then
     docker compose down --volumes --remove-orphans >/dev/null 2>&1 || true
   fi
+  # 服務都停了才放埠鎖（#390）；CI 上 owner_sweep 照標籤收容器時也會收到它。
+  [[ -z "${PORT_LOCKED}" ]] || "${REPO_ROOT}/script/ci_port_lock.sh" release "${PORT_OWNER}" || true
   owner_sweep
   if [[ -n "${WORK}" ]]; then
     # 目標根目錄裡的檔案是容器的使用者寫的，runner 的使用者不一定刪得掉；交給一個容器去刪。
@@ -126,6 +135,15 @@ preconditions() {
     [[ -z "$(docker ps --all --quiet --filter "name=^${name}\$")" ]] \
       || fail "已經有一個叫 ${name} 的容器，這支不碰既有的容器" "在一台沒有部署這套服務的機器上跑，或先由負責的人把它移走"
   done
+}
+
+# 拿埠鎖（#390），再確認埠空著。同一個 daemon 上另一份服務實測正占著埠時，在這裡排隊，而不是撞上
+# 它的服務；鎖要一個本機有的映像，所以在建好映像之後、起任何服務之前呼叫。拿到鎖之後埠仍被占著，
+# 就是不經這把鎖的東西（例如真的部署）在用，照舊停下。
+ports_free() {
+  "${REPO_ROOT}/script/ci_port_lock.sh" acquire "${PORT_OWNER}" "${IMAGE}" \
+    || fail "沒有拿到埠鎖" "看上面 script/ci_port_lock.sh 印的原因"
+  PORT_LOCKED=1
   local port code
   for port in 8080 8081; do
     code=0
@@ -372,6 +390,7 @@ main() {
   BACKEND+="${OWNER_SUFFIX}"
   FRONTEND+="${OWNER_SUFFIX}"
   IMAGE="${OWNER_IMAGE}"
+  PORT_OWNER="${OWNER_KEY:-local-$$}"
   preconditions
 
   WORK="$(mktemp -d)"
@@ -388,6 +407,7 @@ main() {
   STEP="建置"
   docker compose build >/dev/null 2>&1 \
     || fail "runtime 映像建不起來" "直接跑 docker compose build 看它印出的原因"
+  ports_free
   docker compose up --detach >/dev/null 2>&1 \
     || fail "docker compose up 失敗" "直接跑 docker compose up 看它印出的原因"
   wait_for_service
