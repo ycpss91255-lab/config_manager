@@ -60,9 +60,31 @@ fake_docker() {
     '    rm -f "${lock}"' \
     '    exit 0' \
     '    ;;' \
+    '  "run "*)' \
+    '    exit 1' \
+    '    ;;' \
     'esac' \
     'exit 0' >"${BIN}/docker"
   chmod +x "${BIN}/docker"
+}
+
+# 假 curl：記進同一份呼叫紀錄，然後以 0 結束——在呼叫端看來「那個埠有東西在聽」，所以它量完埠就停下，
+# 不會起任何服務。
+fake_curl() {
+  printf '%s\n' \
+    '#!/usr/bin/env bash' \
+    'printf "curl %s\n" "$*" >>"${FAKE_STATE}/argv"' \
+    'exit 0' >"${BIN}/curl"
+  chmod +x "${BIN}/curl"
+}
+
+# 呼叫紀錄裡第一次建鎖在第一次量埠之前。量埠在拿鎖之前，等於排隊之前就先撞上另一份正在用的埠；
+# 這個先後在真的 daemon 上只是時序，碰巧才看得出來，所以在這裡確定地量。
+lock_before_ports() {
+  local create curl
+  create="$(grep -n -m1 '^container create --name cm_ports_lock' "${STATE}/argv" | cut -d: -f1)"
+  curl="$(grep -n -m1 '^curl ' "${STATE}/argv" | cut -d: -f1)"
+  [ -n "${create}" ] && [ -n "${curl}" ] && [ "${create}" -lt "${curl}" ]
 }
 
 # 以受控環境呼叫：假 docker 在 PATH 最前面，等待與輪詢的秒數縮短。VAR=VAL 可接在前面覆寫。
@@ -162,4 +184,24 @@ held_by() {
   [ "${status}" -eq 2 ]
   [[ "${output}" == *"Bad Key"* ]]
   [ ! -e "${STATE}/argv" ]
+}
+
+# 兩支呼叫端（#390）：起服務之前先拿埠鎖、再量埠。假 docker 讓建映像成功、映像裡 import 不到測試工具；
+# 假 curl 讓量埠看到「有人在聽」，所以它們在量埠那一步就停下。觀察的是呼叫的先後，不是結束碼。
+@test "compose_smoke.sh 先拿埠鎖，之後才量埠" {
+  fake_curl
+
+  run env -i PATH="${BIN}:${PATH}" FAKE_STATE="${STATE}" CM_PORT_LOCK_WAIT=1 CM_PORT_LOCK_POLL=0.1 \
+    "${REPO_ROOT}/script/compose_smoke.sh"
+
+  lock_before_ports
+}
+
+@test "backup_drill.sh 先拿埠鎖，之後才量埠" {
+  fake_curl
+
+  run env -i PATH="${BIN}:${PATH}" FAKE_STATE="${STATE}" CM_PORT_LOCK_WAIT=1 CM_PORT_LOCK_POLL=0.1 \
+    "${REPO_ROOT}/script/backup_drill.sh"
+
+  lock_before_ports
 }
