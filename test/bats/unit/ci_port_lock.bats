@@ -112,7 +112,8 @@ held_by() {
   held_by cm-1-1-other
   printf '2\n' >"${STATE}/release-after"
 
-  lock "${LOCK}" acquire cm-1-1-mine config_manager:runtime-cm-1-1-mine
+  # 上限放寬到 10 秒：腳本以整秒算期限，上限 1 秒時，起點剛好落在一秒的尾端就等不到對方放鎖。
+  lock CM_PORT_LOCK_WAIT=10 "${LOCK}" acquire cm-1-1-mine config_manager:runtime-cm-1-1-mine
 
   [ "${status}" -eq 0 ]
   [[ "${output}" == *"等待埠鎖"*"cm-1-1-other"* ]]
