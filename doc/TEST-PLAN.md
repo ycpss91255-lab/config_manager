@@ -1562,6 +1562,7 @@ schema、後端在 #40（欄位表套用 schema）之前不會送 `options`—�
 | `.githooks/`、`script/githook.sh`（#391、#406：git hook 的進入點，在主機上直接執行登記的檢查） | `test/bats/unit/githook.bats` |
 | `script/hooks/pre/run.sh`（#385） | `test/bats/unit/hooks_pre_run.bats` |
 | `script/hooks/post/run.sh`（#385） | `test/bats/unit/hooks_post_run.bats` |
+| `script/up.sh`（`just docker up`，#562） | `test/bats/unit/docker_up.bats` |
 | `script/lint_agents_link.sh`（#404） | `test/bats/unit/lint_agents_link.bats` |
 | `script/lint_eol.sh`（#439） | `test/bats/unit/lint_eol.bats` |
 | `script/lint_dependabot.sh`（#367） | `test/bats/unit/lint_dependabot.bats` |
@@ -2968,6 +2969,7 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 | `script/hooks/{pre,post}/*.sh` | 無——見「刻意的空格」（`pre/run.sh`、`post/run.sh` 除外，見下兩列） | 已落地 |
 | `script/hooks/pre/run.sh` | T19（#385：主機端的舊變數殘留偵測；目標根目錄的檢查一併） | 已落地 |
 | `script/hooks/post/run.sh` | T19（#385：在主機上讀主機名稱、交給寫檔程式；候選檔本身在 T27） | 已落地 |
+| `script/up.sh` | T19（#562：`just docker up` 決定要管理的資料夾、寫 `.env`、依序建置與啟動） | 已落地 |
 | `script/setup_hooks.sh` | T19（本機 git hook 的開關：只動這個 repo 的本地 `core.hooksPath`，#391） | 已落地 |
 | `script/lint_run_name.sh` | T19（workflow 的 run-name 分得出對應的 commit，#350） | 已落地（CI 的 `run-name` job 與本機 pre-push hook 執行，不由 `test.sh --lint` 執行） |
 | `script/lint_single_task.sh` | T19（標題任務編號限制，#351） | 已落地（CI 的 `single-task` job 與本機 commit-msg／pre-push hook 執行，不由 `test.sh --lint` 執行） |

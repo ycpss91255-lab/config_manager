@@ -32,6 +32,7 @@ script/restore.sh
 script/run.sh
 script/stop.sh
 script/test.sh
+script/up.sh
 script/hooks/post/build.sh
 script/hooks/post/run.sh
 script/hooks/pre/run.sh
