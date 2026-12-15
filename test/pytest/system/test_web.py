@@ -2457,7 +2457,8 @@ def test_a_path_typed_key_by_key_after_opening_the_browser_again_is_the_one_reac
     _go_to_directory(page, browse_root / "first", "one.yaml")
     _back_to_the_list(page)
     _open_browse_again(page)
-    page.wait_for_selector(f"[data-testid='browse-root-{browse_root}']")
+    # 等檔案瀏覽載入完再打字：回到上次的目錄（#560）或根清單，哪一個先出現都可以。
+    page.wait_for_selector(_BROWSED_OR_ROOTS)
 
     page.click(_PATH_FIELD)
     page.keyboard.type(str(browse_root / "second"))
@@ -2487,6 +2488,129 @@ def test_a_path_that_reached_a_directory_stays_in_the_path_field(open_page, brow
     _go_to_directory(page, browse_root / "params", "deep.yaml")
 
     assert page.input_value(_PATH_FIELD) == str(browse_root / "params")
+
+
+# ── 檔案瀏覽記住上次的目錄（#560）─────────────────────────────────────────────
+# 同一個目錄裡的檔一份一份納管，每次都要從白名單根重新點進去（U42 預演）：再開檔案瀏覽時回到上次
+# 成功瀏覽的目錄（§7.10 的位置保持）。只記在這次開啟的頁面裡：退出、重新整理後回到根。
+
+_BROWSED_OR_ROOTS = (
+    "[data-testid='browse-list'] [data-testid^='browse-entry-']:visible, "
+    "[data-testid='browse-roots'] [data-testid^='browse-root-']:visible"
+)
+
+
+def _last_breadcrumb(page):
+    """等目錄清單或根清單出現，回麵包屑最後一段的路徑；沒有麵包屑（停在根清單）回 None。"""
+    page.wait_for_selector(_BROWSED_OR_ROOTS)
+    segments = page.eval_on_selector_all(
+        "[data-testid='breadcrumb'] [data-path]", "ns => ns.map(n => n.dataset.path)"
+    )
+    return segments[-1] if segments else None
+
+
+def _into_u42(page, browse_root):
+    """在 browse_root 底下建 u42/robot.yaml，從根點進 u42。回 u42 的路徑。"""
+    directory = browse_root / "u42"
+    directory.mkdir()
+    (directory / "robot.yaml").write_text("max_speed: 1.2\n", encoding="utf-8")
+    page.click(f"[data-testid='browse-root-{browse_root}']")
+    page.wait_for_selector("[data-testid='browse-entry-u42']")
+    page.click("[data-testid='browse-entry-u42']")
+    page.wait_for_selector("[data-testid='browse-entry-robot.yaml']")
+    return directory
+
+
+def _confirm_robot(page) -> None:
+    page.click("[data-testid='browse-entry-robot.yaml']")
+    page.get_by_role("button", name="檢視並納管").click()
+    page.wait_for_selector("text=將以 hostname")
+
+
+def _reopen_after_removing_u42(page, browse_root):
+    """點進 u42、回清單、刪掉 u42，再開檔案瀏覽，等根清單出現。回被刪的路徑。"""
+    directory = _into_u42(page, browse_root)
+    _back_to_the_list(page)
+    (directory / "robot.yaml").unlink()
+    directory.rmdir()
+    _open_browse_again(page)
+    page.wait_for_selector(f"[data-testid='browse-root-{browse_root}']")
+    return directory
+
+
+def test_opening_the_browser_after_onboarding_returns_to_the_directory_browsed_last(
+    open_page, browse_root
+):
+    page = _open_browser(open_page())
+    directory = _into_u42(page, browse_root)
+    _confirm_robot(page)
+    page.get_by_role("button", name="確認寫入").click()
+    page.wait_for_selector("[data-testid='promote-done']:not([hidden])")
+
+    _open_browse_again(page)
+
+    assert _last_breadcrumb(page) == str(directory)
+
+
+def test_cancelling_the_confirmation_returns_to_the_directory_browsed_last(open_page, browse_root):
+    page = _open_browser(open_page())
+    directory = _into_u42(page, browse_root)
+    _confirm_robot(page)
+
+    page.get_by_role("button", name="取消").click()
+
+    assert _last_breadcrumb(page) == str(directory)
+
+
+def test_a_remembered_directory_that_is_gone_says_so_when_the_browser_opens_again(
+    open_page, browse_root
+):
+    page = _open_browser(open_page())
+
+    gone = _reopen_after_removing_u42(page, browse_root)
+
+    assert str(gone) in page.inner_text("[data-testid='browse-hint']")
+
+
+def test_a_remembered_directory_that_is_gone_falls_back_to_the_roots_without_the_refusal_panel(
+    open_page, browse_root
+):
+    page = _open_browser(open_page())
+
+    _reopen_after_removing_u42(page, browse_root)
+
+    assert (
+        page.is_visible(f"[data-testid='browse-root-{browse_root}']"),
+        page.is_hidden("[data-testid='browse-rejected']"),
+    ) == (True, True)
+
+
+def test_leaving_and_coming_back_opens_the_browser_at_the_roots(open_page, browse_root):
+    # 同一個分頁退出、換人進入（不重新載入）：上一個人瀏覽到哪裡不留給下一個人。
+    page = _open_browser(open_page())
+    page.wait_for_function("() => Boolean(sessionToken)")
+    _into_u42(page, browse_root)
+    _back_to_the_list(page)
+    page.click(_EXIT)
+    page.wait_for_selector("[data-testid='identity-form']", state="visible")
+    _fill_identity(page, "王小華")
+    page.wait_for_selector("[data-testid='config-tree']", state="visible")
+
+    _open_browse_again(page)
+
+    assert _last_breadcrumb(page) is None
+
+
+def test_reloading_the_page_opens_the_browser_at_the_roots(open_page, browse_root):
+    # 記住的目錄只在這次開啟的頁面裡，不存進瀏覽器。
+    page = _open_browser(open_page())
+    _into_u42(page, browse_root)
+    page.reload()
+    page.wait_for_selector("[data-testid='config-tree']", state="visible")
+
+    _open_browse_again(page)
+
+    assert _last_breadcrumb(page) is None
 
 
 # ── W8 納管確認（#14）────────────────────────────────────────────────────────
@@ -2831,11 +2955,9 @@ def test_a_failed_inspect_clears_the_previous_files_ambiguities(open_page, brows
     page.get_by_role("button", name="檢視並納管").click()
     page.wait_for_selector("[data-testid='onboard-ambiguity-1']")
 
-    # 取消回瀏覽會回到選根狀態（清單讓位給根，見 showBrowse），故重新展開根，改選檔案 B。
+    # 取消回到檔案瀏覽（回到上次的目錄，#560），用路徑欄到根的目錄，改選檔案 B。
     page.get_by_role("button", name="取消").click()
-    page.wait_for_selector(f"[data-testid='browse-root-{browse_root}']")
-    page.click(f"[data-testid='browse-root-{browse_root}']")
-    page.wait_for_selector("[data-testid='browse-entry-broken.json']")
+    _go_to_directory(page, browse_root, "broken.json")
     page.click("[data-testid='browse-entry-broken.json']")
     page.get_by_role("button", name="檢視並納管").click()
     page.wait_for_selector("[data-testid='onboard-error']:not([hidden])")
@@ -5080,6 +5202,139 @@ def test_history_filter_all_shows_onboarding_as_a_behaviour(open_page, browse_ro
     assert "import" not in page.inner_text("[data-testid='history-list']")
 
 
+# ── 歷史列表寫出每一筆改了哪些參數（#560）─────────────────────────────────────
+# 同一份 config 每次進版，紀錄的說明都是「修改參數（名稱@主機）」，要點進去才知道改了什麼（U42 預演）。
+# 列表上照 §7.6 圖 13 寫出參數，比法和點進去後右邊的差異相同。
+
+
+def _newest_entry_params(page):
+    """最新那一筆的「改了…」那一行；沒有那一行回 None。"""
+    return page.eval_on_selector(
+        "[data-testid^='history-entry-']",
+        "e => { const line = e.querySelector('[data-testid=\"history-params\"]');"
+        " return line && line.textContent; }",
+    )
+
+
+def _nested_change_history(page_factory, api, browse_root):
+    """將目標現況納入來源：一筆改了巢狀物件裡的值、清單裡的一格、名字含點的鍵。
+
+    開這份的歷史、點那一筆，等右邊的差異出來。
+    """
+    entry = _history_via_api(
+        api, browse_root, ["outer:\n  inner: 1\n  keep: 1\nw: [1, 2]\n'a.b': 1\n"]
+    )
+    pathlib.Path(entry["target"]).write_text(
+        "outer:\n  inner: 2\n  keep: 1\nw: [1, 3]\n'a.b': 2\n", encoding="utf-8"
+    )
+    _api_json(api, "POST", f"/api/configs/{entry['uid']}/resolve", {"action": "adopt"})
+    page = _open_history(page_factory(identity=_REMEMBERED), entry["uid"])
+    page.click("[data-testid^='history-entry-']")
+    page.wait_for_selector("[data-testid='history-diff-summary']")
+    return page
+
+
+def test_each_history_entry_names_the_parameter_it_changed(open_page, browse_root, api):
+    entry = _history_via_api(
+        api, browse_root, ["max_speed: 1\nretry_count: 3\n", "max_speed: 2\nretry_count: 3\n"]
+    )
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    assert _newest_entry_params(page) == "改了 max_speed"
+
+
+def test_a_history_entry_that_changed_many_parameters_names_three_and_counts_them_all(
+    open_page, browse_root, api
+):
+    entry = _history_via_api(
+        api, browse_root, ["a: 1\nb: 1\nc: 1\nd: 1\n", "a: 2\nb: 2\nc: 2\nd: 2\n"]
+    )
+    page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
+
+    assert _newest_entry_params(page) == "改了 a、b、c 等 4 個參數"
+
+
+def test_the_parameters_named_in_the_list_are_the_ones_the_diff_marks_changed(
+    open_page, browse_root, api
+):
+    page = _nested_change_history(open_page, api, browse_root)
+    marked = page.eval_on_selector_all(
+        "[data-testid='history-diff'] .diff-row:not([data-change='same']) .diff-name",
+        "ns => ns.map(n => n.textContent)",
+    )
+
+    assert _newest_entry_params(page) == "改了 " + "、".join(marked)
+
+
+def test_the_number_of_parameters_in_the_list_matches_the_diff_summary(
+    open_page, browse_root, api
+):
+    page = _nested_change_history(open_page, api, browse_root)
+    summary = page.inner_text("[data-testid='history-diff-summary']")
+    named = _newest_entry_params(page) or ""
+
+    assert len(named.removeprefix("改了 ").split("、")) == int(re.search(r"\d+", summary)[0])
+
+
+# ── 「只看內容變更」的列表最後一列指向「全部」（#560）─────────────────────────────
+# 預設篩選照 §7.6.1 不變；退回到納管時那一版要先切到「全部」，列表上要說得出來（U42 預演）。
+
+_ONBOARDING_KIND = "[data-testid='history-list'] .history-kind:text-is('納入管理')"
+
+
+def _content_only_history(page_factory, api, browse_root):
+    entry = _history_via_api(api, browse_root, ["count: 1\n", "count: 2\n", "count: 3\n"])
+    return _open_history(page_factory(identity=_REMEMBERED), entry["uid"])
+
+
+def test_the_content_only_history_ends_with_a_way_to_show_everything(open_page, browse_root, api):
+    page = _content_only_history(open_page, api, browse_root)
+
+    last = page.eval_on_selector(
+        "[data-testid='history-list']", "list => list.lastElementChild.dataset.testid"
+    )
+    assert last == "history-filter-note"
+
+
+def test_the_show_all_button_presses_the_all_filter(open_page, browse_root, api):
+    page = _content_only_history(open_page, api, browse_root)
+
+    page.click("[data-testid='history-show-all']")
+
+    pressed = "[data-testid='history-filter'] button[data-filter='all']"
+    assert page.get_attribute(pressed, "aria-pressed") == "true"
+
+
+def test_the_show_all_button_lists_the_onboarding_record(open_page, browse_root, api):
+    page = _content_only_history(open_page, api, browse_root)
+
+    page.click("[data-testid='history-show-all']")
+    page.wait_for_selector(_ONBOARDING_KIND)
+
+    kinds = page.eval_on_selector_all(
+        "[data-testid^='history-entry-'] .history-kind", "els => els.map(e => e.textContent)"
+    )
+    assert kinds == ["修改參數", "修改參數", "納入管理"]
+
+
+def test_the_show_all_button_leaves_no_note_behind(open_page, browse_root, api):
+    page = _content_only_history(open_page, api, browse_root)
+
+    page.click("[data-testid='history-show-all']")
+    page.wait_for_selector(_ONBOARDING_KIND)
+
+    assert page.query_selector("[data-testid='history-filter-note']") is None
+
+
+def test_the_all_filter_has_no_show_all_note(open_page, browse_root, api):
+    page = _content_only_history(open_page, api, browse_root)
+
+    page.click("[data-testid='history-filter'] button[data-filter='all']")
+    page.wait_for_selector(_ONBOARDING_KIND)
+
+    assert page.query_selector("[data-testid='history-filter-note']") is None
+
+
 def _entries(page) -> list:
     """目前列表上每一筆的 testid，最新在前。"""
     return page.eval_on_selector_all(
@@ -5484,7 +5739,8 @@ def test_reverting_says_the_schema_goes_back_too_before_doing_it(open_page, brow
     _api_json(api, "POST", "/api/promote", {})
     page = _open_history(open_page(identity=_REMEMBERED), entry["uid"])
     # 最舊的那一筆內容變更（count: 2）是在產生 schema 之前——那一版當時還沒有 schema。
-    page.click("[data-testid='history-list'] li[data-testid^='history-entry-']:last-child")
+    # 最後一筆變更列；不用 :last-child：「只看內容變更」的列表最後是指向「全部」的那一列（#560）。
+    page.locator("[data-testid='history-list'] li[data-testid^='history-entry-']").last.click()
     page.wait_for_selector("[data-testid='history-revert']")
 
     page.click("[data-testid='history-revert']")
@@ -10117,8 +10373,8 @@ def test_a_raw_config_offers_neither_saving_nor_history(open_page, repo):
 def _inspect_file(page, browse_root, name: str) -> None:
     """在已經進入身分的分頁：納管 → 選 browse_root 底下的 `name` → 檢視並納管。"""
     _open_browse_again(page)
-    page.click(f"[data-testid='browse-root-{browse_root}']")
-    page.wait_for_selector(f"[data-testid='browse-entry-{name}']")
+    # 同一頁先前瀏覽過時會回到上次的目錄（#560），不一定有根清單可點：用路徑欄到根的目錄。
+    _go_to_directory(page, browse_root, name)
     page.click(f"[data-testid='browse-entry-{name}']")
     page.get_by_role("button", name="檢視並納管").click()
 
