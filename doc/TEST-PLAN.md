@@ -1537,6 +1537,7 @@ schema、後端在 #40（欄位表套用 schema）之前不會送 `options`—�
 | `script/lint_commit.sh` | `test/bats/unit/lint_commit.bats` |
 | `script/lint_paths.sh` | `test/bats/unit/lint_paths.bats` |
 | `script/lint_portability.sh` | `test/bats/unit/lint_portability.bats` |
+| `script/lint_bash32.sh`（使用者會用到的腳本不得用 bash 3.2 不支援的寫法，#562） | `test/bats/unit/lint_bash32.bats` |
 | `script/lint_messages.sh` | `test/bats/unit/lint_messages.bats` |
 | `script/lint_exceptions.sh` | `test/bats/unit/lint_exceptions.bats` |
 | `script/lint_coverage_audit.sh` | `test/bats/unit/lint_coverage_audit.bats` |
@@ -2945,6 +2946,7 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 | `script/lint_commit.sh` | T19 | 已落地 |
 | `script/lint_paths.sh` | T19 | 已落地 |
 | `script/lint_portability.sh` | T19 | 已落地 |
+| `script/lint_bash32.sh` | T19（#562） | 已落地 |
 | `script/lint_checkpoints.sh` | T19 | 已落地（CI job，不由 `test.sh` 執行） |
 | `script/lint_test_interfaces.sh` | T19（新測試介面不得與其第一批測試同一個 commit，#144） | 已落地（規則 A 由 `test.sh` 執行，規則 B 是 CI job） |
 | `script/lint_messages.sh` | T19 | 已落地 |
