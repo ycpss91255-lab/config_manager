@@ -3967,7 +3967,8 @@ def test_history_lists_a_parameter_whose_type_alone_changed(api, sources_root):
 
 
 def test_the_onboarding_record_has_no_changed_parameters_to_list(api, sources_root):
-    # 納入管理是起點，沒有前一版可比：null（不知道），不是空清單（沒改）。先確認鍵在，免得取不到也算過。
+    # 納入管理是起點，沒有前一版可比：null（不知道），不是空清單（沒改）。
+    # 先確認鍵在，免得取不到也算過。
     _clear_drafts(api)
     entry = _onboard(api, sources_root, "onboarded.yaml", b"a: 1\n")
 
