@@ -2463,8 +2463,10 @@ def test_a_path_typed_key_by_key_after_opening_the_browser_again_is_the_one_reac
     page.click(_PATH_FIELD)
     page.keyboard.type(str(browse_root / "second"))
     page.get_by_role("button", name="前往").click()
+    # 等新目錄的檔或被拒面板：上次的目錄（#560）的檔已經在清單上，
+    # 等「任何一個檔」會先等到它。
     page.wait_for_selector(
-        "[data-testid='browse-list'] [data-testid^='browse-entry-']:visible, "
+        "[data-testid='browse-entry-two.yaml'], "
         "[data-testid='browse-rejected']:visible"
     )
 
