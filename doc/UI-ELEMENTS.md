@@ -195,7 +195,9 @@ figures/w*.svg   →   HTML 元素   →   測試選取器
 | 歷史檢視 | `data-testid="history-<uid>"` | 容器；標頭有名稱、目標路徑與「返回欄位表」（`history-back`） |
 | 篩選 | `data-testid="history-filter"` | 兩個並排選項按鈕（`aria-pressed`）：「只看內容變更」（預設，`cfg`＋`adopt`＋`revert`，F11）／「全部」（六種都列） |
 | 列表 | `data-testid="history-list"` | 最新在前；空時顯示 `history-empty`、讀不到顯示 `history-error` |
+| 指向「全部」的一列 | `data-testid="history-filter-note"` | 「只看內容變更」而且列表不是空的時，列表最後一列：說明這裡不列「納入管理」「調整設定」「解除管理」，要看或退回納管時的版本到「全部」；內有按鈕 `history-show-all`（「切到「全部」」），按了等於按上方的「全部」。「全部」時沒有這一列（#560） |
 | 變更列 | `data-testid="history-entry-<sha>"` | 顯示**行為描述**（內部類型→介面顯示對照表 §7.6.1），不顯示內部代號；退回舊版本附「退回到版本 <sha7>」；點選→`aria-selected="true"` 並載入差異 |
+| 改了哪些參數 | 列內 `data-testid="history-params"` | 「改了 a、b、c」，超過 3 個寫「改了 a、b、c 等 N 個參數」（N 是總數）；來自 `GET …/history` 的 `changed_params`，名稱與順序同右邊的差異列。不知道（`null`）或沒改（空清單）就不出現（#560） |
 | 作者／時間 | 列內 `data-testid="history-author"`／`"history-time"` | 姓名（email 在 title）；`<time datetime=ISO>` 顯示本地時間 |
 | 草稿作者 | 列內 `data-testid="history-drafted-by"` | 這一筆的草稿由別人存時：「含〈甲〉存的草稿」（來自 `GET …/history` 的 `drafted_by`；`history-author` 仍是進版者）；沒有就不出現（ADR-00000032） |
 | 略過的規則 | 列內 `data-testid="history-overrides"` | 這一筆略過了哪些規則與理由（`略過規則 <規則>：<理由>`），來自 `GET …/history` 的 `overrides`；沒有就不出現（#45） |
@@ -276,7 +278,7 @@ figures/w*.svg   →   HTML 元素   →   測試選取器
 | 瀏覽 view | `data-testid="browse"` | 整頁容器；開啟時隱藏清單、顯示自己 |
 | 返回 | 文字「返回」 | 關閉瀏覽、回到清單 |
 | 提示 | `data-testid="browse-hint"` | 承載可見提示與非同步載入錯誤（「挑一個允許瀏覽的根開始…」「白名單目前是空的。」「讀不到白名單：…」）；空時隱藏 |
-| 起點根清單 | `data-testid="browse-roots"` | 剛開啟時列出白名單根（`GET /api/allowed-roots`）供挑選起點 |
+| 起點根清單 | `data-testid="browse-roots"` | 剛開啟時列出白名單根（`GET /api/allowed-roots`）供挑選起點。這次開啟的頁面裡已經成功瀏覽過某個目錄時，再進瀏覽 view（標題列「納管」、W8「取消」）直接回到那個目錄、不列根清單；那個目錄打不開才退回根清單，`browse-hint` 寫出是哪個目錄與原因、不顯示被拒面板。退出、重新整理後從根清單開始（#560） |
 | 根項目 | `data-testid="browse-root-<前綴>"` | 單擊從該根開始瀏覽 |
 | 手動路徑輸入 | `data-testid="browse-path-input"` | 可貼／打一個絕對路徑（目錄或檔案）當瀏覽目標；開發者也以此走到白名單外、觸發加入白名單。每次進入瀏覽 view（標題列「納管」、W8「取消」）時是空的；停在同一次瀏覽期間不清，「前往」被拒絕後保留剛才輸入的路徑（#445） |
 | 前往 | 文字「前往」 | 以輸入欄的路徑瀏覽：目錄→列它；白名單內的一般檔案→列它所在的目錄並選好它（「已選」＋「檢視並納管」，不自動納管，F1） |
