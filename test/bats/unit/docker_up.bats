@@ -97,6 +97,8 @@ teardown() {
 @test "環境變數與 .env 都沒有時用 compose 的預設 /opt/robot/config，並說出來" {
   run "${UP}"
   [[ "${output}" == *"/opt/robot/config"* ]]
+  # 預設在家目錄以外：資料夾不存在時照設計停下。映像裡碰巧有這個目錄時，這一句不成立，只看上一句。
+  [ -d /opt/robot/config ] || [ "${status}" -ne 0 ]
 }
 
 @test "環境變數與 .env 的值不一致時停下，說出兩個值，不建置" {
