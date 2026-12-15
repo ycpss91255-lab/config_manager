@@ -96,3 +96,17 @@ overlay_wiring() {
   [[ "${output}" == *"/script/setup_hooks.sh off"* ]]
   [ -f "${CHECKOUT}/script/setup_hooks.sh" ]
 }
+
+# `just docker up`（#562）：一個指令完成設定、建置與啟動。被觀察的仍是接線：`docker` 命名空間列得出 `up`，
+# 而且轉給 script/up.sh；`bridge up` 經既有的 bridge recipe 疊上 bridge 的 compose 檔。up.sh 本身的行為在 docker_up.bats。
+@test "just docker up 列得出來並轉給 script/up.sh，bridge up 多疊 bridge 的 compose 檔（#562）" {
+  run just --justfile "${CHECKOUT}/justfile" --working-directory "${CHECKOUT}" --list docker
+  [ "${status}" -eq 0 ]
+  printf '%s\n' "${output}" | grep -Eq '^[[:space:]]+up([[:space:]]|$)'
+  run just --justfile "${CHECKOUT}/justfile" --working-directory "${CHECKOUT}" --dry-run docker up
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"/script/up.sh"* ]]
+  run just --justfile "${CHECKOUT}/justfile" --working-directory "${CHECKOUT}" --dry-run docker bridge up
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"COMPOSE_FILE=compose.yaml:compose.bridge.yaml"*"/script/up.sh"* ]]
+}
