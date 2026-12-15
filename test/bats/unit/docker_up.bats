@@ -126,6 +126,8 @@ teardown() {
 @test "路徑不是以 / 開頭時停下，不寫 .env、不建置" {
   CM_TARGET_ROOT="relative/t" run "${UP}"
   [ "${status}" -ne 0 ]
+  # 停下時說出被拒的值：只看結束碼的話，up.sh 不存在（127）也成立。
+  [[ "${output}" == *"relative/t"* ]]
   [ ! -e .env ]
   [ ! -s "${CALLS}" ]
 }
@@ -135,6 +137,8 @@ teardown() {
   for bad in "${HOME}/a/../b" "${HOME}/a\"b" "${HOME}/a\\b" "${HOME}/a:b" "${HOME}/a,b"; do
     CM_TARGET_ROOT="${bad}" run "${UP}"
     [ "${status}" -ne 0 ]
+    # 停下時說出被拒的值：只看結束碼的話，up.sh 不存在（127）也成立。
+    [[ "${output}" == *"${bad}"* ]]
     [ ! -e .env ]
     [ ! -s "${CALLS}" ]
   done
@@ -243,6 +247,8 @@ teardown() {
   mkdir -p "${HOME}"
   CM_TARGET_ROOT="${WORK}/home/alice/t" run "${UP}"
   [ "${status}" -ne 0 ]
+  # 停在「家目錄以外」那一步（印出建資料夾的指令），不是別的原因；只看結束碼的話，up.sh 不存在（127）也成立。
+  [[ "${output}" == *"sudo mkdir -p ${WORK}/home/alice/t"* ]]
   [ ! -e "${WORK}/home/alice/t" ]
 }
 
