@@ -244,6 +244,10 @@ def show(repo: str, sha: str, path: str) -> str:
     return _git(repo, "show", f"{sha}:{path}")
 
 
+# `git cat-file --batch` 找到物件時開頭行的欄位數：`<oid> <類型> <大小>`。
+_HEADER_FIELDS = 3
+
+
 def show_many(repo: str, revs: list[str], path: str) -> list[str | None]:
     """每個 `rev` 那一版裡 `path` 的內容，順序同 `revs`；那一版沒有這個檔案就是 None。
 
@@ -269,7 +273,7 @@ def show_many(repo: str, revs: list[str], path: str) -> list[str | None]:
         # 找到的是 `<oid> <類型> <大小>`，後面跟著內容與一個換行；找不到的只有一行
         # `<名稱> missing`（或 ambiguous），沒有內容。路徑含空白時那一行也可能切成三段，所以
         # 以大小是不是數字分辨。那一版的 `path` 是目錄（tree）時內容照樣跳過，回 None。
-        if len(header) != 3 or not header[2].isdigit():
+        if len(header) != _HEADER_FIELDS or not header[2].isdigit():
             contents.append(None)
             continue
         size = int(header[2])
