@@ -30,8 +30,8 @@ usage() {
   cat <<'USAGE'
 用法：just docker up        （或 just docker bridge up、just docker dev up）
 
-  一個指令完成設定、建置與啟動。要管理的資料夾第一次用環境變數指定，例如：
-    CM_TARGET_ROOT="$HOME/cm-targets" just docker bridge up
+  一個指令完成設定、建置與啟動。要管理的資料夾第一次用環境變數指定：
+    例：CM_TARGET_ROOT="$HOME/cm-targets" just docker bridge up
   之後它記在 repo 根目錄的 .env，直接再打同一個指令就好。
 USAGE
 }
