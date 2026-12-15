@@ -149,17 +149,20 @@ main() {
     return 1
   fi
 
-  local failures=0 count=0 file code name regex hits hit number array
+  local failures=0 count=0 file code texts name regex hits hit number array
   while IFS= read -r file; do
     count=$((count + 1))
     code="$(_code_lines "${root}/${file}")"
+    # 規則比對的是程式本身：「行號:」前綴拿掉，規則裡的 ^ 才是那一行的開頭。命中的是第幾個程式行，再回 code 取行號。
+    texts="$(printf '%s\n' "${code}" | sed -E 's/^[0-9]+://')"
 
     while IFS=$'\t' read -r name regex; do
       [[ -n "${name}" ]] || continue
-      hits="$(printf '%s\n' "${code}" | grep -E -- "${regex}" || true)"
+      hits="$(printf '%s\n' "${texts}" | grep -nE -- "${regex}" | cut -d: -f1 || true)"
       [[ -n "${hits}" ]] || continue
       while IFS= read -r hit; do
-        printf 'FAIL  %s:%s  用到 %s，macOS 內建的 bash 3.2 不支援\n' "${file}" "${hit%%:*}" "${name}" >&2
+        number="$(printf '%s\n' "${code}" | sed -n "${hit}p" | cut -d: -f1)"
+        printf 'FAIL  %s:%s  用到 %s，macOS 內建的 bash 3.2 不支援\n' "${file}" "${number}" "${name}" >&2
         printf '      下一步：改成 bash 3.2 也有的寫法\n' >&2
         failures=$((failures + 1))
       done <<<"${hits}"
