@@ -40,6 +40,29 @@ say() {
   printf 'up: %s\n' "$*"
 }
 
+# 1. docker 可用嗎
+check_docker() {
+  local err
+  if ! err="$(docker info 2>&1 >/dev/null)"; then
+    case "${err}" in
+      *[Pp]ermission\ denied*)
+        printf 'up: 連 Docker daemon 時權限不足（目前的使用者 %s）：%s\n' "$(id -un)" "${err}" >&2
+        printf 'up: 下一步：把這個使用者加進 docker 群組後重新登入，或請這台機器的管理者處理；up 不替你改群組\n' >&2
+        ;;
+      *)
+        printf 'up: 問不到 Docker daemon，Docker 沒有在執行：%s\n' "${err}" >&2
+        printf 'up: 下一步：啟動 Docker（Docker Desktop 要打開並等它起好），再執行一次同一個指令\n' >&2
+        ;;
+    esac
+    exit 1
+  fi
+  if ! err="$(docker compose version 2>&1 >/dev/null)"; then
+    printf 'up: 這台機器上沒有 docker compose：%s\n' "${err}" >&2
+    printf 'up: 下一步：安裝 Docker 的 Compose 外掛（Docker Desktop 已內建），再執行一次同一個指令\n' >&2
+    exit 1
+  fi
+}
+
 # .env 裡有沒有寫 CM_TARGET_ROOT 這一行（照 hooks/pre/run.sh 對 CM_HOSTNAME 的規則）。
 env_file_has_root() {
   [[ -f .env ]] || return 1
@@ -126,6 +149,23 @@ resolve_root() {
   printf '%s\n' "${from_compose}"
 }
 
+# 3. 資料夾不存在時：$HOME 底下才建。
+ensure_root_dir() {
+  local root="$1" home="${HOME:-}"
+  home="${home%/}"
+  [[ -d "${root}" ]] && return 0
+  if [[ -n "${home}" && ("${root}" == "${home}" || "${root}" == "${home}"/*) ]]; then
+    mkdir -p "${root}"
+    say "建好要管理的資料夾 ${root}"
+    return 0
+  fi
+  printf 'up: 要管理的資料夾 %s 不存在，而且不在你的家目錄（%s）底下，up 不替你用 sudo 建\n' "${root}" "${home:-沒有設定 HOME}" >&2
+  printf 'up: 服務以 uid 1000 執行，資料夾要讓它寫得進去\n' >&2
+  printf 'up: Docker Desktop（macOS、Windows）上請改用 just docker bridge up，並把 CM_TARGET_ROOT 指到家目錄底下：Docker Desktop 預設不分享 /opt\n' >&2
+  printf 'up: 下一步：sudo mkdir -p %s && sudo chown 1000:1000 %s，再執行一次同一個指令\n' "${root}" "${root}" >&2
+  exit 1
+}
+
 # 4. .env：只寫或只補 CM_TARGET_ROOT 一行。
 record_root() {
   local root="$1"
@@ -158,11 +198,30 @@ main() {
   esac
   cd "${REPO_ROOT}"
 
+  check_docker
+
   local root
   root="$(resolve_root)"
   say "要管理的資料夾：${root}"
 
+  ensure_root_dir "${root}"
   record_root "${root}"
+
+  case "${COMPOSE_FILE:-}" in
+    *compose.dev.yaml*) say "疊了開發用的 compose 檔：建置的是 devel 階段，post-build 不會跑 runtime-test 規格" ;;
+  esac
+  say "建置映像（第一次要下載套件，會花幾分鐘）"
+  if ! "${REPO_ROOT}/script/build.sh"; then
+    printf 'up: 建置失敗（%s/script/build.sh），沒有啟動服務\n' "${REPO_ROOT}" >&2
+    printf 'up: 下一步：看上面建置的訊息，修正後再執行一次同一個指令\n' >&2
+    exit 1
+  fi
+
+  say "啟動服務"
+  "${REPO_ROOT}/script/run.sh"
+
+  say "完成。在這台機器的瀏覽器開 http://localhost:8081"
+  say "第一次使用：先以開發者進入，到「設定」保存新納管預設主機名稱，之後再以一般使用者操作"
 }
 
 main "$@"

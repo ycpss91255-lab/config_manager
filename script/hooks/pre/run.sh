@@ -96,7 +96,8 @@ refuse_missing_target_root() {
   if [[ ! -d "${target_root}" ]]; then
     printf 'pre-run: 目標位置的根目錄 %s 在主機上不存在（來源：%s）。\n' "${target_root}" "${origin}" >&2
     printf 'pre-run: 否則 Docker 會用 root 建出那個目錄，之後的寫出會失敗。\n' >&2
-    printf 'pre-run: 下一步：先建起來（sudo mkdir -p %s），或改 %s 的 CM_TARGET_ROOT 指到別處\n' "${target_root}" "${origin}" >&2
+    printf 'pre-run: 服務以 uid 1000 執行，那個目錄要讓它寫得進去。\n' >&2
+    printf 'pre-run: 下一步：先建起來並給服務寫入權限（sudo mkdir -p %s && sudo chown 1000:1000 %s），或改 %s 的 CM_TARGET_ROOT 指到別處\n' "${target_root}" "${target_root}" "${origin}" >&2
     exit 1
   fi
   printf 'pre-run: 目標根目錄 %s（來源：%s）\n' "${target_root}" "${origin}"
