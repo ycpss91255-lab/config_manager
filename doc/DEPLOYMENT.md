@@ -30,6 +30,19 @@
    確認），主機端的舊變數也檢查不到。啟動工具不檢查服務是否就緒；它說「Compose 啟動命令完成」
    時，服務是否正常要看 `docker compose ps`。
 
+   **一個指令做完第 1、2 步**（#562）：`just docker up`。它依序做：
+
+   - 確認 docker 可用（問不到 daemon、權限不足、沒有 `docker compose` 分開說）。
+   - 決定要管理的資料夾：shell 環境變數 `CM_TARGET_ROOT` ＞ `.env` ＞ 預設的 `/opt/robot/config`。環境變數和 `.env` 都有而
+     值不同就停：服務第一次啟動時記下的白名單之後不能換。路徑要以 `/` 開頭，不含 `..`、`"`、`\`、`:`、`,`，也不展開 `~`。
+   - 資料夾不存在時：在家目錄底下就建；不在家目錄底下就停下，印出要你自己執行的 `sudo mkdir` 與 `chown 1000:1000`（不提權，
+     ADR-00000034）。
+   - `.env`：不存在就寫 `CM_TARGET_ROOT` 一行；有 `.env` 而缺這一行就只在檔尾補；已有就不改。**不寫 `COMPOSE_FILE`**。
+   - 建置（同 `just docker build`，含 runtime-test）、啟動（同 `just docker run`）；建置失敗就不啟動。
+
+   Docker Desktop（macOS、Windows）上用 `just docker bridge up`，第一次用環境變數指定家目錄底下的資料夾，例如
+   `CM_TARGET_ROOT="$HOME/cm-targets" just docker bridge up`（見下面「bridge 網路」）。各平台的前置工具見 `README.md`。
+
 3. 在**這台機器上**開 `http://localhost:8081`。
 
 4. 第一次納管之前，以開發者身分到「設定」確認「新納管預設主機名稱」：預填本次啟動取得的候選，
@@ -96,6 +109,9 @@ ssh -N -L 8081:127.0.0.1:8081 -L 8080:127.0.0.1:8080 <使用者>@<那台機器>
 ```bash
 just docker bridge run
 ```
+
+一個指令完成設定、建置與啟動用 `just docker bridge up`（`just docker up` 的 bridge 版，#562；做的事見上面「起服務（現場）」）。
+Docker Desktop（macOS、Windows）上預設的 `host` 網路不是主機的網路，所以 README 的 macOS、Windows 段寫的就是這個指令。
 
 - **主機名稱不靠容器讀。** bridge 下容器自己的名稱是每次重建都換的容器 ID；`just docker bridge run`
   的 post-run hook 在**主機**上讀 `hostname` 當候選，開發者在設定頁確認後才保存（#385）。不再需要
