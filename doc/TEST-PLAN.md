@@ -893,6 +893,7 @@ entrypoint——三者都不經過 compose。映像用哪個階段、哪個模�
 | **（#392）開發模式從零起一次**（`compose.yaml` 加 `compose.dev.yaml`，設定庫的資料卷事先不存在）：經 `script/run.sh` 起服務（與 `just docker dev run` 同一條路）的結束碼是 0，後端實際就緒、`/api/mode` 回 `development`——只核對掛載點的擁有者不算 |
 | **（#392）開發模式下兩個容器都以非 root 執行**（容器裡程序的 uid 不是 0），沒有 `privileged`、沒有加 capability |
 | **（#392）開發模式下既有的資料卷照原樣沿用**：在設定庫留一個 commit，`docker compose down`（不帶 `--volumes`）之後再經 `script/run.sh` 起一次，HEAD 仍是那個 commit |
+| **（#390）同一個 docker daemon 上同時起兩份不互相干擾**：`shared-daemon` job 在同一台 runner 上同時跑 `compose_smoke.sh` 與 `backup_drill.sh`（各用自己的擁有者鍵），兩支都以 0 結束，而且至少一支等過埠鎖（`script/ci_shared_daemon.sh`；鎖是 `script/ci_port_lock.sh`）——沒等過就說不出是靠鎖還是剛好錯開，判失敗 |
 
 **兩個位置回答的是不同的問題，結果分開報，不互相代替。** 設定解析過了，說的是「compose 會照這樣起服務」；
 它說不出「這樣起的服務真的只有本機連得到」——那要有一個真的在聽的程序、與一個真的從別的位址連過來的請求。
@@ -1550,6 +1551,7 @@ schema、後端在 #40（欄位表套用 schema）之前不會送 `options`—�
 | `script/coverage_badge.sh` | `test/bats/unit/coverage_badge.bats` |
 | `script/ci_rollup.sh` | `test/bats/unit/ci_rollup.bats` |
 | `script/ci_key.sh`（#356） | `test/bats/unit/ci_key.bats` |
+| `script/ci_port_lock.sh`（#390） | `test/bats/unit/ci_port_lock.bats` |
 | `script/lint_run_name.sh`、`script/githook-checks/pre-push/10-run-name.sh`（#350） | `test/bats/unit/lint_run_name.bats` |
 | `script/lint_single_task.sh`、`script/githook-checks/commit-msg/10-single-task.sh`、`script/githook-checks/pre-push/20-single-task.sh`（#351） | `test/bats/unit/lint_single_task.bats` |
 | `script/acceptance.sh` | `test/bats/unit/acceptance.bats` |
@@ -1741,6 +1743,26 @@ compose 專案、容器與資料卷之前，先由它算出這個 job 的鍵：`
 
 **它擋不住的那一件事**：`ci.yaml` 裡每個 matrix 的 job 都設了 `CM_CI_SHARD`。漏設的話同一個 job 的各個分片
 拿到同一個鍵；那由 CI 的紀錄核對（每個 job 都把自己的鍵印出來），不在這裡。
+
+**`script/ci_port_lock.sh` 被觀察的是「同一個 docker daemon 上一次只讓一份服務實測占用主機埠」**（#390）。鎖是 daemon 上一個
+固定名稱、不啟動的容器 `cm_ports_lock`，帶 `cm.ci.owner=<擁有者>`；容器名由 daemon 原子地判定，同一個 daemon 的所有用戶端看到
+同一把。觀察位置與其餘守門腳本相同：假 docker 在 `PATH` 最前面，看結束碼、訊息與留下的鎖。被觀察的行為：
+
+| 行為 | 通過條件 |
+|---|---|
+| 沒有人持有時 `acquire` | 以 0 結束，鎖的擁有者是自己的鍵 |
+| 別人持有、等待中對方釋放 | 印「等待埠鎖」與持有者，之後拿到鎖、以 0 結束 |
+| 別人一直持有 | 等滿 `CM_PORT_LOCK_WAIT` 秒後以 1 結束，指名持有者與下一步；別人的鎖仍在 |
+| docker 回的不是名稱衝突 | 立刻以 1 結束，不等（只建一次） |
+| 鎖已經是自己的 | `acquire` 以 0 結束 |
+| `release` | 只移除自己的鎖；別人的鎖不動、沒有鎖，都以 0 結束 |
+| 擁有者不是 `ci_owner.sh` 那種鍵 | 以 2 結束並指名它，不呼叫 docker |
+| 兩支呼叫端 `compose_smoke.sh`、`backup_drill.sh`（假 docker 與假 curl） | 呼叫紀錄裡先建鎖、之後才量埠——量埠在拿鎖之前，等於排隊之前就先撞上另一份正在用的埠；在真的 daemon 上這個先後只是時序，碰巧才看得出來 |
+
+**它擋不住的**：兩支腳本結束時有沒有放鎖、兩份同時跑時是不是真的不互相干擾——那要真的 daemon，由 CI 的 `shared-daemon` job 量（T25 的
+「同時起兩份」那一列）。持有者被 SIGKILL 或機器當掉時鎖留著，後到的等滿上限後失敗並指名持有者，要人確認後移除；
+`docker container prune` 會收掉沒啟動的鎖容器；不經這把鎖、自己占著埠的東西（例如真的部署）仍由兩支腳本「埠被占用就停下」
+那道擋，不是等。CI 上兩支腳本的清理另有 `owner_sweep` 照標籤收容器，所以「不放鎖」在 CI 上看不出來，本機（沒有鍵）才會差。
 
 **兩條掛載規格的觀察位置是 `docker run` 的參數，不是一個真的被啟動的容器**（#103）。
 worktree 的 `.git` 是一個檔案，內容是主 repo 那個 git 目錄的主機絕對路徑；只掛 repo
@@ -2916,7 +2938,9 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 | `script/restore.sh` | T26（主機端指令；「服務還在跑就拒絕」那道確認在這裡，CLI 在容器裡看不見 compose） | 已落地（#52） |
 | `script/backup_drill.sh` | T26（實際演練；只在 CI 的 Linux runner 上執行，由 `backup-drill` job 呼叫——它要 docker daemon 與真的 host 網路） | 已落地（#52） |
 | `script/ci_owner.sh` | T25、T26（`compose_smoke.sh` 與 `backup_drill.sh` 共用的擁有者處理，由它們 source，#356） | 已落地 |
-| `script/ci_bystanders.sh` | T25、T26（清理只處理本次擁有的資源的對照組，#356；只在 CI 的 Linux runner 上執行，由 `compose-smoke` 與 `backup-drill` job 呼叫） | 已落地 |
+| `script/ci_bystanders.sh` | T25、T26（清理只處理本次擁有的資源的對照組，#356；只在 CI 的 Linux runner 上執行，由 `compose-smoke`、`backup-drill` 與 `shared-daemon` job 呼叫） | 已落地 |
+| `script/ci_port_lock.sh` | T19（同一個 docker daemon 上一次只讓一份服務實測占用主機埠，#390） | 已落地（由 `compose_smoke.sh`、`backup_drill.sh` 在起服務前呼叫，不由 `test.sh` 執行） |
+| `script/ci_shared_daemon.sh` | T25、T26（同一個 docker daemon 上同時起兩份服務實測，#390；只在 CI 的 Linux runner 上執行，由 `shared-daemon` job 呼叫） | 已落地 |
 | `script/lint_adr.sh` | T19 | 已落地 |
 | `script/lint_commit.sh` | T19 | 已落地 |
 | `script/lint_paths.sh` | T19 | 已落地 |

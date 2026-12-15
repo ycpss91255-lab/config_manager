@@ -24,6 +24,7 @@ script/backup_drill.sh
 script/build.sh
 script/check_file.sh
 script/ci_bystanders.sh
+script/ci_port_lock.sh
 script/compose_smoke.sh
 script/exec.sh
 script/prune.sh
