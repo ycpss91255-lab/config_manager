@@ -1,0 +1,24 @@
+# Dependabot：每週檢查 GitHub Actions 的版本更新（#367）。
+# Python、Cargo 等套件依賴待版本穩定後另開 issue 納入（#367 改善目標第 2 點）。
+#
+# Dependabot 開的 PR 過不了本 repo 的 PR 閘門（綁 issue、帳本、TDD red），只當通知：看到後照一般流程
+# 另開 issue 與 PR 升版本，再關掉 Dependabot 的 PR（#367 定案留言的 Q1，不放寬閘門）。
+# 只改 workflow 版本號的 PR 怎麼拿到 TDD red，在 #558 處理。
+#
+# groups 把所有 action 的更新併成一個 PR、open-pull-requests-limit 最多開一個，讓紅燈 PR 不堆積。
+# GitHub 文件說 groups 依生態系設定，但沒有寫明 github-actions 適用（推論它適用，合併後看第一個 PR 核對）。
+# prefix 結尾留空白時 Dependabot 不加冒號（文件）；帶中文是為了過 lint_commit.sh 的中文主旨，實際的主旨
+# 長相文件沒有例子，未實測。
+# 格式由 script/lint_dependabot.sh 檢查其中幾項（version、github-actions、directory、weekly）。
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 1
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci(actions): 更新 GitHub Actions 版本 "

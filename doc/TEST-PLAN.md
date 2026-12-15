@@ -1563,6 +1563,7 @@ schema、後端在 #40（欄位表套用 schema）之前不會送 `options`—�
 | `script/hooks/post/run.sh`（#385） | `test/bats/unit/hooks_post_run.bats` |
 | `script/lint_agents_link.sh`（#404） | `test/bats/unit/lint_agents_link.bats` |
 | `script/lint_eol.sh`（#439） | `test/bats/unit/lint_eol.bats` |
+| `script/lint_dependabot.sh`（#367） | `test/bats/unit/lint_dependabot.bats` |
 | `script/claude-hooks/no-attribution.sh`、`.claude/settings.json` 的 `attribution` 與 PreToolUse 接線（#405） | `test/bats/unit/no_attribution.bats` |
 | `script/claude-hooks/pr-rules.sh`、`script/claude-hooks/shell-parse.sh`（和署名 hook 共用的指令解析與旗標清單）、`.claude/settings.json` 的 PreToolUse 接線（#408） | `test/bats/unit/pr_rules.bats` |
 | `script/claude-hooks/pr-ready-reminder.sh`、`.claude/settings.json` 的 PostToolUse 與 PostToolUseFailure 接線（#408） | `test/bats/unit/pr_ready_reminder.bats` |
@@ -2236,6 +2237,27 @@ symlink、`AGENTS.md` 是一般檔、經 `CLAUDE.md` 讀得到內容）。規格
 機制維護。工作樹裡還沒 `git add` 的檔也不看；簽出的結果（`core.autocrlf=true` 的 clone 是不是 LF）由 git 照規則處理，這支不另外量。
 區塊是不是在檔案的最上方不檢查；結尾標記之下寫一條範圍很大的 `-text`（例如 `* -text`）會蓋過區塊、等於把規則關掉，這支不會出聲，
 那裡加了什麼要靠 review。
+
+**`script/lint_dependabot.sh` 被觀察的是「`.github/dependabot.yml` 有沒有每週檢查 GitHub Actions 的那一筆」**（#367）。
+檢查 `version: 2`、`updates` 裡有一筆 `package-ecosystem: github-actions`、它的 `directory` 是 `/`、`schedule.interval` 是 `weekly`，
+第一個不符的就停下並指名那一項。規格在暫存目錄建一份真的 git repo，放進各種形狀的設定再執行，看結束碼與訊息指名的是哪一項。由
+`./script/test.sh --lint` 執行（子項 `dependabot`；CI 的 `lint` job）。被觀察的行為：
+
+| 行為 | 通過條件 |
+|---|---|
+| 設定有每週檢查 GitHub Actions 的那一筆 | 以 0 結束 |
+| 這個 repo 自己的簽出 | 以 0 結束 |
+| 沒有 `.github/dependabot.yml` | 以 1 結束，指名那個檔 |
+| 檔案讀不成 YAML | 以 1 結束，指名 YAML |
+| `version` 不是 2 | 以 1 結束，指名 `version` |
+| `updates` 裡沒有 github-actions 那一筆 | 以 1 結束，指名 github-actions |
+| github-actions 那一筆的 `directory` 不是 `/` | 以 1 結束，指名 `directory` |
+| github-actions 那一筆的 `schedule.interval` 不是 `weekly` | 以 1 結束，指名 `interval` |
+| 帶了參數 | 以 2 結束並印用法 |
+
+**它擋不住的**：GitHub 接不接受這份設定——完整的格式只有 GitHub 自己判，而且只在預設分支上判；其餘欄位（`groups`、
+`commit-message`、`open-pull-requests-limit` 等）寫錯不會出聲。Dependabot 有沒有真的照排程跑，要在合併後看 GitHub 上的 Dependabot
+分頁或執行紀錄（#367 的追蹤 issue）。副檔名寫成 `.yaml` 的那一份不看。
 
 **署名防護被觀察的是「要寫進 commit、PR、issue 的文字，有沒有命中 `script/attribution-patterns.txt` 的樣式，以及檢查的那一層看不看得到那段文字」**（#405）。
 樣式清單只有一份：一行一個延伸正規式，不分大小寫、逐行比對；共同作者行、`Claude-Session:` 行、`Generated with [Claude Code]`
@@ -2949,6 +2971,7 @@ bypassPermissions 模式下仍會問，hook 回 ask 在這個模式下會不會�
 | `script/lint_single_task.sh` | T19（標題任務編號限制，#351） | 已落地（CI 的 `single-task` job 與本機 commit-msg／pre-push hook 執行，不由 `test.sh --lint` 執行） |
 | `script/lint_agents_link.sh` | T19（規範正本 `AGENTS.md` 與指向它的 `CLAUDE.md` symlink，git 樹與工作樹分開檢查，#404） | 已落地 |
 | `script/lint_eol.sh` | T19（換行規則：`.gitattributes` 的共用區塊與索引裡的 CRLF 分開檢查，#439） | 已落地 |
+| `script/lint_dependabot.sh` | T19（Dependabot 設定有每週檢查 GitHub Actions 的那一筆，#367） | 已落地 |
 | `script/claude-hooks/no-attribution.sh` | T19（Claude Code 的 PreToolUse hook：寫進 commit、PR、issue 之前擋下署名與 session 連結，#405） | 已落地（由 `.claude/settings.json` 的 PreToolUse 在主機上執行，不由 `test.sh --lint` 執行） |
 | `script/claude-hooks/shell-parse.sh` | T19（Claude Code hook 共用的指令解析與 gh 旗標清單，由署名 hook、PR 規則 hook 與轉成可合併的提醒載入，#408） | 已落地（由載入它的 hook 執行，不由 `test.sh --lint` 執行） |
 | `script/claude-hooks/pr-rules.sh` | T19（Claude Code 的 PreToolUse hook：agent 不合併、PR 描述要綁一張本 repo 的 issue、一律先開草稿，#408） | 已落地（由 `.claude/settings.json` 的 PreToolUse 在主機上執行，不由 `test.sh --lint` 執行） |
