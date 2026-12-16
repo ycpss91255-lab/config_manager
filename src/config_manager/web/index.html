@@ -172,6 +172,8 @@
   .history-entry[aria-selected="true"] { background: var(--bg); outline: 1px solid var(--muted); }
   .history-kind { font-weight: 600; font-size: 13px; }
   .history-summary { font-size: 13px; overflow-wrap: anywhere; }
+  .history-params { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .history-filter-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
   .history-meta { font-size: 12px; color: var(--muted); display: flex; gap: 8px; }
   .history-diff .notice { margin: 0; }
   .diff-summary { font-size: 13px; color: var(--muted); margin: 0 0 8px; }
@@ -2990,6 +2992,19 @@ async function loadHistory(view, detail, filter, generation) {
     const changes = await readBody(response);
     if (generation !== historyGeneration) return;
     list.replaceChildren(...changes.map((change) => historyEntry(change, detail, view)));
+    if (filter !== "all" && changes.length) {
+      // 預設篩選照 §7.6.1 不變；要退回納管時那一版得先切到「全部」，列表上說出來（#560，U42 預演）。
+      const showAll = element("button", { type: "button", "data-testid": "history-show-all", text: "切到「全部」" });
+      showAll.addEventListener("click", () => {
+        view.querySelector("[data-testid='history-filter'] button[data-filter='all']").click();
+      });
+      list.appendChild(element("li", { class: "notice history-filter-note", "data-testid": "history-filter-note" }, [
+        element("span", {
+          text: "這裡不列「納入管理」「調整設定」「解除管理」的紀錄。要看或退回納管時的版本，到「全部」。",
+        }),
+        showAll,
+      ]));
+    }
     if (!changes.length) {
       list.appendChild(element("li", {
         class: "notice", "data-testid": "history-empty",
@@ -3021,6 +3036,7 @@ function historyEntry(change, detail, view) {
   }, [
     element("span", { class: "history-kind", text: KIND_TEXT[change.kind] || "變更" }),
     element("span", { class: "history-summary", text: describeChange(change) }),
+    ...changedParamsLine(change),
     element("span", { class: "history-meta" }, [
       element("span", { "data-testid": "history-author", text: author, title: change.author }),
       element("time", { "data-testid": "history-time", datetime: change.at, text: formatTime(change.at) }),
@@ -3043,6 +3059,18 @@ function historyEntry(change, detail, view) {
   }
   node.addEventListener("click", () => selectChange(view, detail, change, node));
   return node;
+}
+
+// 這一筆改了哪些參數（#560，§7.6 圖 13）：後端照右邊差異的比法與順序算好（`changed_params`），
+// 名稱照差異列的寫法（pathLabel）。最多寫 3 個，再多寫總數。不知道（null）或沒改（空清單）不寫。
+const PARAMS_SHOWN = 3;
+
+function changedParamsLine(change) {
+  const paths = change.changed_params;
+  if (!Array.isArray(paths) || !paths.length) return [];
+  const names = paths.slice(0, PARAMS_SHOWN).map(pathLabel).join("、");
+  const more = paths.length > PARAMS_SHOWN ? ` 等 ${paths.length} 個參數` : "";
+  return [element("span", { class: "history-params", "data-testid": "history-params", text: `改了 ${names}${more}` })];
 }
 
 async function selectChange(view, detail, change, node) {
@@ -4738,8 +4766,12 @@ function leaveForGone() {
 // 丟掉識別碼與身分。工作區清空——上一個身分打開的區塊（含沒存的改動、開發者才有的入口）不留給下一個
 // 進來的人，還在路上的區塊內容回來時也不放回去（F3）。
 // `blank`：表單也清空；角色一律回到預設（每次重選，預設落向安全）。
+// 檔案瀏覽記得的上次目錄（#560）也清掉：上一個人瀏覽到哪裡不留給下一個人。
+let lastBrowsePath = null;
+
 function leaveMainPage(blank) {
   if (cancelOpenConfirm) cancelOpenConfirm();
+  lastBrowsePath = null;
   workspaceEpoch += 1;
   stopIdleWatch();
   if (renewTimer) { clearInterval(renewTimer); renewTimer = null; }
@@ -4915,35 +4947,76 @@ function showBrowse() {
   // 瀏覽期間不清——「前往」被拒絕之後要留著讓人改錯字。
   browsePathInput.value = "";
   browseView.hidden = false;
-  loadBrowseRoots();
+  // 回到上次成功瀏覽的目錄（#560，§7.10 的位置保持）：同一個目錄裡的檔一份一份納管時，不必每次
+  // 從白名單根重新點進去。確認畫面按「取消」也走這裡。沒有記得的目錄就從根開始，照舊。
+  if (lastBrowsePath) reopenBrowse(lastBrowsePath);
+  else loadBrowseRoots();
+}
+
+function clearBrowse() {
+  breadcrumbEl.replaceChildren();
+  browseListEl.replaceChildren();
+  browseRootsEl.replaceChildren();
+  browseSelectionEl.hidden = true;
+  browseRejectedEl.hidden = true;
+  browseHintEl.textContent = "";
 }
 
 async function loadBrowseRoots() {
-  breadcrumbEl.replaceChildren();
-  browseListEl.replaceChildren();
-  browseSelectionEl.hidden = true;
-  browseRejectedEl.hidden = true;
+  clearBrowse();
   try {
-    const response = await apiFetch(`${API_BASE}/api/allowed-roots`);
-    if (!response.ok) throw new Refused(await loadErrorText(response));
-    whitelistRoots = (await readBody(response)).prefixes;
-    browseRootsEl.replaceChildren(...whitelistRoots.map((prefix) =>
-      element("li", { "data-testid": `browse-root-${prefix}`, "data-path": prefix }, [
-        element("span", { class: "browse-name", text: prefix }),
-      ])
-    ));
-    browseHintEl.textContent = whitelistRoots.length
-      ? "挑一個允許瀏覽的根開始，或在上方貼一個絕對路徑。"
-      : "白名單目前是空的，所以沒有可以瀏覽的目錄。下一步：" + (
-        currentIdentity && currentIdentity.role === "developer"
-          ? "回主畫面按「白名單」，加入要管理的目錄。"
-          : "請開發者把要管理的目錄加進白名單。");
+    await fetchRoots();
+    renderRoots();
   } catch (error) {
     browseHintEl.textContent = failureText("讀取白名單", error);
   }
 }
 
-async function browseTo(path) {
+// 只讀白名單根、不畫（麵包屑靠它判斷路徑屬於哪個根）；renderRoots 再畫成起點清單。
+async function fetchRoots() {
+  const response = await apiFetch(`${API_BASE}/api/allowed-roots`);
+  if (!response.ok) throw new Refused(await loadErrorText(response));
+  whitelistRoots = (await readBody(response)).prefixes;
+}
+
+function renderRoots() {
+  browseRootsEl.replaceChildren(...whitelistRoots.map((prefix) =>
+    element("li", { "data-testid": `browse-root-${prefix}`, "data-path": prefix }, [
+      element("span", { class: "browse-name", text: prefix }),
+    ])
+  ));
+  browseHintEl.textContent = whitelistRoots.length
+    ? "挑一個允許瀏覽的根開始，或在上方貼一個絕對路徑。"
+    : "白名單目前是空的，所以沒有可以瀏覽的目錄。下一步：" + (
+      currentIdentity && currentIdentity.role === "developer"
+        ? "回主畫面按「白名單」，加入要管理的目錄。"
+        : "請開發者把要管理的目錄加進白名單。");
+}
+
+// 重開上次的目錄（#560）：先重讀白名單根（根可能剛被移除，麵包屑要用新的），不先畫根清單——
+// 先畫會閃一下、也讓人以為停在根。打不開（被刪、移出白名單、連不上）就退回根清單，在提示寫出是
+// 哪個目錄、為什麼，不顯示被拒面板：那個路徑不是這個人剛剛輸入的。
+async function reopenBrowse(path) {
+  const generation = ++browseGeneration;
+  clearBrowse();
+  try {
+    await fetchRoots();
+  } catch (error) {
+    if (generation !== browseGeneration) return;
+    browseHintEl.textContent = failureText("讀取白名單", error);
+    return;
+  }
+  if (generation !== browseGeneration) return;  // 等白名單時又點了別的（例如用路徑欄前往）
+  browseTo(path, (why) => {
+    lastBrowsePath = null;
+    renderRoots();
+    browseHintEl.textContent = `上次瀏覽的目錄「${path}」現在打不開：${why}`
+      + "（從下面的根重新挑一個，或在上方貼一個絕對路徑。）";
+  });
+}
+
+// `fallBack`：重開上次的目錄時給（#560）；打不開就交給它，不顯示被拒面板。
+async function browseTo(path, fallBack = null) {
   const generation = ++browseGeneration;
   browseRejectedEl.hidden = true;
   // 換目錄就清掉「已選」——選取屬於某個目錄，離開它之後那個殘留會與目前位置不一致（#13）。
@@ -4955,9 +5028,15 @@ async function browseTo(path) {
     const payload = await readBody(response);
     if (generation !== browseGeneration) return;  // 有更新的導覽開始了，這個回應過時、丟棄
     if (!response.ok) {
-      renderBrowseRejection(payload.detail, path);
+      if (fallBack) {
+        const detail = payload.detail;
+        fallBack((detail && detail.message) || String(detail));
+      } else {
+        renderBrowseRejection(payload.detail, path);
+      }
       return;
     }
+    lastBrowsePath = payload.path;
     // 成功抵達新目錄：再清一次選取狀態並確保被拒面板收起——若在載入途中於舊清單選了檔、或先前
     // 有一則被拒回應，這裡讓成功清單與那些殘留互斥，不會出現「已選：舊目錄的檔」或拒絕面板與清單
     // 並存（#252）。起點根清單也讓位給內容。
@@ -4974,7 +5053,8 @@ async function browseTo(path) {
     if (payload.selected) selectBrowseFile(payload.selected);
   } catch (error) {
     if (generation !== browseGeneration) return;
-    browseHintEl.textContent = failureText("瀏覽目錄", error);
+    if (fallBack) fallBack(failureText("瀏覽目錄", error));
+    else browseHintEl.textContent = failureText("瀏覽目錄", error);
   }
 }
 

@@ -244,6 +244,45 @@ def show(repo: str, sha: str, path: str) -> str:
     return _git(repo, "show", f"{sha}:{path}")
 
 
+# `git cat-file --batch` 找到物件時開頭行的欄位數：`<oid> <類型> <大小>`。
+_HEADER_FIELDS = 3
+
+
+def show_many(repo: str, revs: list[str], path: str) -> list[str | None]:
+    """每個 `rev` 那一版裡 `path` 的內容，順序同 `revs`；那一版沒有這個檔案就是 None。
+
+    歷史列表每筆要比這一版與前一版（#560）：一筆一次 `git show` 的話，N 筆要開 2N 個行程，
+    所以一次交給 `git cat-file --batch` 讀完。文字的解碼與 `show` 相同（UTF-8，解不開的位元組
+    以 surrogateescape 保留）。
+    """
+    if not revs:
+        return []
+    request = "".join(f"{rev}:{path}\n" for rev in revs).encode("utf-8")
+    output = subprocess.run(
+        ["git", "-C", repo, "cat-file", "--batch"],
+        input=request,
+        check=True,
+        capture_output=True,
+    ).stdout
+    contents: list[str | None] = []
+    at = 0
+    for _ in revs:
+        end = output.index(b"\n", at)
+        header = output[at:end].split(b" ")
+        at = end + 1
+        # 找到的是 `<oid> <類型> <大小>`，後面跟著內容與一個換行；找不到的只有一行
+        # `<名稱> missing`（或 ambiguous），沒有內容。路徑含空白時那一行也可能切成三段，所以
+        # 以大小是不是數字分辨。那一版的 `path` 是目錄（tree）時內容照樣跳過，回 None。
+        if len(header) != _HEADER_FIELDS or not header[2].isdigit():
+            contents.append(None)
+            continue
+        size = int(header[2])
+        text = output[at:at + size].decode("utf-8", errors="surrogateescape")
+        contents.append(text if header[1] == b"blob" else None)
+        at += size + 1
+    return contents
+
+
 def show_or_none(repo: str, sha: str, path: str) -> str | None:
     """`sha` 那一版裡 `path` 的內容；那一版還沒有這個檔案時回 None。
 

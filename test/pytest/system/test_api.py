@@ -3920,6 +3920,98 @@ def test_history_for_an_unknown_uid_is_not_found(api):
     assert exc.value.code == _NOT_FOUND
 
 
+# ── T9：歷史列表每筆帶改到的參數（#560）──────────────────────────────────────────
+# 列表上就看得出每一筆改了哪個參數（§7.6 圖 13、§7.6.2）：比法和點進去後右邊的差異相同。
+
+
+def _changed_params(api, uid, prefix=None):
+    return [change["changed_params"] for change in _history(api, uid, prefix)]
+
+
+def _adopted(api, sources_root, name, before: bytes, after: bytes) -> dict:
+    """納管 `before`、目標改成 `after`、將目標現況納入來源；回納管的條目。"""
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, name, before)
+    pathlib.Path(entry["target"]).write_bytes(after)
+    _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt"})
+    return entry
+
+
+def test_history_lists_the_parameter_each_change_touched(api, sources_root):
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "touched.yaml", b"a: 1\nb: 1\n")
+    for path in ("a", "b"):
+        _post(api, "/api/drafts", {"uid": entry["uid"], "edits": {path: 2}})
+        _post(api, "/api/promote", {})
+
+    assert _changed_params(api, entry["uid"]) == [["b"], ["a"]]
+
+
+def test_history_lists_an_added_parameter(api, sources_root):
+    entry = _adopted(api, sources_root, "added.yaml", b"a: 1\n", b"a: 1\nc: 1\n")
+
+    assert _changed_params(api, entry["uid"]) == [["c"]]
+
+
+def test_history_lists_a_removed_parameter(api, sources_root):
+    entry = _adopted(api, sources_root, "removed.yaml", b"a: 1\nc: 1\n", b"a: 1\n")
+
+    assert _changed_params(api, entry["uid"]) == [["c"]]
+
+
+def test_history_lists_a_parameter_whose_type_alone_changed(api, sources_root):
+    # 1 → 1.0：值相等、型別從 int 變成 float，和右邊的差異一樣算改了。
+    entry = _adopted(api, sources_root, "retyped.yaml", b"a: 1\nb: 2\n", b"a: 1.0\nb: 2\n")
+
+    assert _changed_params(api, entry["uid"]) == [["a"]]
+
+
+def test_the_onboarding_record_has_no_changed_parameters_to_list(api, sources_root):
+    # 納入管理是起點，沒有前一版可比：null（不知道），不是空清單（沒改）。
+    # 先確認鍵在，免得取不到也算過。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "onboarded.yaml", b"a: 1\n")
+
+    assert ("changed_params", None) in _history(api, entry["uid"], "import")[0].items()
+
+
+def test_overwriting_the_target_lists_no_changed_parameters(api, sources_root):
+    # 以來源覆蓋目標記一筆空的「修改參數」：設定庫的內容沒變，所以是空清單。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "overwritten.yaml", b"a: 1\n")
+    pathlib.Path(entry["target"]).write_bytes(b"a: 2\n")
+    _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "overwrite"})
+
+    assert _changed_params(api, entry["uid"]) == [[]]
+
+
+def test_an_unreadable_previous_version_leaves_the_changed_parameters_unknown(
+    api, sources_root, repo
+):
+    # 前一版讀不到（有人繞過工具把來源改壞）：那一筆是 null，列表照樣回，不因為一筆壞了整個失敗。
+    _clear_drafts(api)
+    entry = _onboard(api, sources_root, "broken_before.yaml", b"count: 1\n")
+    source = _get(api, f"/api/configs/{entry['uid']}")["source"]
+    (pathlib.Path(repo) / source).write_text("count: [1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", repo, "add", "--", source], check=True)
+    subprocess.run(
+        ["git", "-C", repo, "-c", "user.name=dev", "-c", "user.email=d@e.x", "commit", "-q",
+         "-m", "手動改壞來源（不是本工具的紀錄）"],
+        check=True,
+    )
+    pathlib.Path(entry["target"]).write_bytes(b"count: 7\n")
+    _post(api, f"/api/configs/{entry['uid']}/resolve", {"action": "adopt"})
+
+    assert ("changed_params", None) in _history(api, entry["uid"])[0].items()
+
+
+def test_a_top_level_scalar_change_lists_the_whole_content(api, sources_root):
+    # 頂層是單一值：整份算一個參數，路徑是空字串（右邊差異的那一列「頂層（整份內容）」）。
+    entry = _adopted(api, sources_root, "scalar.yaml", b"42\n", b"43\n")
+
+    assert _changed_params(api, entry["uid"]) == [[""]]
+
+
 # ── T9：退版（POST /api/configs/{uid}/revert，#24）────────────────────────────
 
 
