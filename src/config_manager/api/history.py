@@ -23,7 +23,7 @@ from config_manager.core.models import ConfigList, FileEntry
 from config_manager.core.parse import parse, values
 from config_manager.core.value_match import key_spelling
 from config_manager.io.allowed_roots import root_prefixes
-from config_manager.io.git import KINDS, Change, history, show
+from config_manager.io.git import KINDS, Change, history, show, show_many
 from config_manager.io.parsers import read_source as read_source_copy
 from config_manager.io.parsers import same_as_source
 from config_manager.io.preflight import read_config_list
@@ -70,9 +70,10 @@ def _config_history(repo: str, uid: str, prefix: str | None) -> list[dict[str, o
     """單筆 config 的變更歷史，最新在前（#23）。類型由 `prefix`（逗號分隔）決定，不給就內容變更。
 
     未知的類型→422 並列出允許值（送錯的請求，不是靜默當成沒過濾）；uid 不在清單→404。每筆帶
-    sha／kind／summary／author／at／body——介面把 kind 對應成行為描述（§7.6.1），不顯示代號。
+    sha／kind／summary／author／at／body——介面把 kind 對應成行為描述（§7.6.1），不顯示代號——
+    另帶 overrides、drafted_by 與這一筆改到的參數 changed_params（#560）。
     """
-    require_entry(read_config_list(repo), uid)
+    entry = require_entry(read_config_list(repo), uid)
     kinds = _CONTENT_KINDS if not prefix else tuple(part.strip() for part in prefix.split(","))
     unknown = [kind for kind in kinds if kind not in KINDS]
     if unknown:
@@ -81,6 +82,8 @@ def _config_history(repo: str, uid: str, prefix: str | None) -> list[dict[str, o
             detail=f"prefix 含不是變更類型的值：{'、'.join(unknown)}。"
             f"下一步：只用 {'／'.join(KINDS)} 之中的，以逗號分隔",
         )
+    listed = [change for change in history(repo, uid) if change.kind in kinds]
+    touched = _changed_params_of(repo, entry, listed)
     return [
         {
             "sha": change.sha,
@@ -93,10 +96,45 @@ def _config_history(repo: str, uid: str, prefix: str | None) -> list[dict[str, o
             "overrides": overrides_in(change.body),
             # 這一筆的草稿由誰存（ADR-00000032）；author 是進版者。沒有就是空清單。
             "drafted_by": drafted_by_in(change.body),
+            # 這一筆改到的參數（#560）；不知道（納入管理、raw、讀不到）是 null，沒改是空清單。
+            "changed_params": changed,
         }
-        for change in history(repo, uid)
-        if change.kind in kinds
+        for change, changed in zip(listed, touched, strict=True)
     ]
+
+
+def _changed_params_of(
+    repo: str, entry: FileEntry, changes: list[Change]
+) -> list[list[str] | None]:
+    """每一筆改到的參數（#560）。前後兩版一次讀完（`show_many`），相同的內容只解析一次。"""
+    if entry.format == "raw":
+        return [None] * len(changes)
+    compared = [change for change in changes if change.kind != "import"]
+    revs = [rev for change in compared for rev in (change.sha, f"{change.sha}^")]
+    try:
+        texts = dict(zip(revs, show_many(repo, revs, entry.source), strict=True))
+    except (CalledProcessError, ValueError):
+        return [None] * len(changes)
+    parsed: dict[str, object] = {}
+
+    def read(rev: str) -> object:
+        text = texts[rev]
+        if text is None:
+            raise LookupError(rev)
+        if text not in parsed:
+            parsed[text] = _parsed(text, entry)
+        return parsed[text]
+
+    out: list[list[str] | None] = []
+    for change in changes:
+        try:
+            out.append(
+                None if change.kind == "import"
+                else changed_params(read(f"{change.sha}^"), read(change.sha))
+            )
+        except (LookupError, *_UNREADABLE):
+            out.append(None)
+    return out
 
 
 # 某一版的內容讀不到（git 失敗、不是 UTF-8）或解析不了。
@@ -172,11 +210,20 @@ def leaf_types(data: object) -> dict[str, str]:
     不合併——`[1, 2.5]` 的第 0 格是 int、第 1 格是 float（F10）。單筆內容也用它給來源與目標現況
     比對（#469），規則只有這一份。
     """
-    out: dict[str, str] = {}
+    return {path: _value_type(value) for path, value in _nodes(data)}
+
+
+def _value_type(value: object) -> str:
+    return infer_types({"v": value})["v"]
+
+
+def _nodes(data: object) -> list[tuple[str, object]]:
+    """前序走訪：頂層以外的每個節點（物件、清單與值）和它在頁面上的路徑。"""
+    out: list[tuple[str, object]] = []
 
     def walk(value: object, path: str) -> None:
         if path:
-            out[path] = infer_types({"v": value})["v"]
+            out.append((path, value))
         if isinstance(value, dict):
             for key, item in value.items():
                 # 鍵照 GET 給的寫法，和 `infer_types` 的路徑相同（#508）
@@ -188,6 +235,39 @@ def leaf_types(data: object) -> dict[str, str]:
 
     walk(data, "")
     return out
+
+
+def _shape(data: object) -> str:
+    """頂層的形狀；沒有值（None）當成空物件，和頁面的 topShape 相同。"""
+    if data is None or isinstance(data, dict):
+        return "dict"
+    return "list" if isinstance(data, list) else "scalar"
+
+
+def changed_params(before: object, after: object) -> list[str]:
+    """`before` → `after` 改到的參數路徑，比法與順序和頁面右邊的差異（paramDiff）相同（#560）。
+
+    值與各自的型別（`leaf_types` 的說法）有一樣不同就算改了：`1 → 1.0` 也算。物件與清單本身
+    不算，只算底下的值。順序是 `after` 的前序走訪，接著是只在 `before` 有的（被刪的）。頂層是
+    單一值、或兩邊頂層形狀不同時，整份算一個參數，路徑是空字串（頁面上的「頂層（整份內容）」）。
+    """
+    if _shape(before) != _shape(after) or _shape(after) == "scalar":
+        same = _shape(before) == _shape(after) and (_value_type(before), before) == (
+            _value_type(after), after
+        )
+        return [] if same else [""]
+    old = _leaves(before)
+    new = _leaves(after)
+    paths = [*new, *(path for path in old if path not in new)]
+    return [path for path in paths if old.get(path) != new.get(path)]
+
+
+def _leaves(data: object) -> dict[str, tuple[str, object]]:
+    return {
+        path: (_value_type(value), value)
+        for path, value in _nodes(data)
+        if not isinstance(value, (dict, list))
+    }
 
 
 def _reason(error: Exception) -> str:
