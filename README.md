@@ -50,7 +50,7 @@ just cfg import --source <檔案> --format <格式> --name <姓名> --email <ema
 | 平台 | 網路模式 | CI 自動化 | 照 README 的自動化操作 | 真人照文件操作 |
 |---|---|---|---|---|
 | Linux（Ubuntu） | `host`（預設） | 有：建映像；`host` 與 `bridge` 各實際起一次服務、確認只有本機連得到；開發模式從零起一次；備份與復原演練。都用隔離的專案名與暫存目錄，**不是照 README 的步驟** | 有：GitHub 的 Ubuntu runner 上照第 1～5 步跑現場部署與開發模式，每一步都成功；頁面用指令取得，沒有開瀏覽器；第 6 步只讀了設定頁用的資料（2026-11-25，`103fa2a`） | 未驗證 |
-| macOS（Docker Desktop） | `bridge` | 沒有 | 有：一台 Mac mini（macOS 27.2.1、Apple Silicon、Docker Desktop 4.102.0、內建 bash 3.2.57、Homebrew 的 just 1.59.0）上照下面 macOS 段第 1～5 步跑一次，每一步都成功：`just docker bridge up` 約 4 分鐘建置並啟動，含映像自帶的規格；瀏覽器經 SSH 通道開 `http://localhost:8081`，以一般使用者納管一份 YAML、改值進版、主機上改檔造成偏離後以來源覆蓋、退版，主機上的檔每一步內容正確，擁有者與權限沒變（2026-12-16，`5b13780`）。由 AI 經 ssh 與內建瀏覽器操作，不是真人；Homebrew 與 `brew install git just` 由維護者在那台 Mac 上操作。舊版步驟（不用 `just`）另跑過兩次，第一次在建置時映像自帶的一條規格等不到服務回應而失敗（2026-11-25，`103fa2a`） | 未驗證 |
+| macOS（Docker Desktop） | `bridge` | 沒有 | 有：一台 Mac mini（macOS 27.2.1、Apple Silicon、Docker Desktop 4.102.0、內建 bash 3.2.57、Homebrew 的 just 1.59.0）上照下面 macOS 段第 1～6 步跑一次，每一步都成功：`just docker bridge up` 約 4 分鐘建置並啟動，含映像自帶的規格；瀏覽器經 SSH 通道開 `http://localhost:8081`，以一般使用者納管一份 YAML、改值進版、主機上改檔造成偏離後以來源覆蓋、退版，主機上的檔每一步內容正確，擁有者與權限沒變；`just docker bridge stop` 後不帶 `CM_TARGET_ROOT` 再 `just docker bridge up`，照 `.env` 用同一個資料夾、`.env` 位元組不變、已進版的內容與歷史都在（2026-12-16，`5b13780`）。由 AI 經 ssh 與內建瀏覽器操作，不是真人；Homebrew 與 `brew install git just` 由維護者在那台 Mac 上操作。舊版步驟（不用 `just`）另跑過兩次，第一次在建置時映像自帶的一條規格等不到服務回應而失敗（2026-11-25，`103fa2a`） | 未驗證 |
 | Windows（Docker Desktop） | `bridge` | 沒有 | 沒有 | 未驗證 |
 
 - Docker Desktop（macOS、Windows）上，預設的 `host` 網路不是主機的網路，要改用 bridge 網路的疊加檔。做法與限制見 [`doc/DEPLOYMENT.md` 的「bridge 網路」](doc/DEPLOYMENT.md#bridge-網路)。
@@ -145,7 +145,7 @@ just docker up
 
 ### macOS
 
-驗證狀況：第 1～5 步由程式照著跑過一次（見上面「支援平台」）；還沒有真人照著走過。
+驗證狀況：第 1～6 步由程式照著跑過一次（見上面「支援平台」）；還沒有真人照著走過。
 
 每一個指令都在「終端機」（應用程式 → 工具程式 → 終端機）裡貼上執行。
 
@@ -170,7 +170,7 @@ just docker up
        eval "$(/opt/homebrew/bin/brew shellenv)"
        ```
 
-     - Intel（Homebrew 裝在 `/usr/local`）：同樣兩行，把 `/opt/homebrew/bin/brew` 換成 `/usr/local/bin/brew`。
+     - Intel（Homebrew 裝在 `/usr/local`）：同樣兩行，把 `/opt/homebrew/bin/brew` 換成 `/usr/local/bin/brew`（未在 Intel Mac 上實測）。
      - 以安裝畫面印的為準。做完再打一次 `brew --version`，有印出版本號就好。
 3. **git 與 just**：
 
