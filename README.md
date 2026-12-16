@@ -161,7 +161,17 @@ just docker up
    ```
 
    - 照畫面輸入密碼、按 Enter。
-   - 裝完時畫面最後有「Next steps」，照它印出的指令執行，讓 `brew` 加進 `PATH`。Apple Silicon 上通常是 `echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile` 和 `eval "$(/opt/homebrew/bin/brew shellenv)"`，以畫面印的為準。
+   - 裝完時畫面最後會列出「Next steps」，照它印出的指令執行，讓 `brew` 加進 `PATH`。
+   - 沒照做的話，下一步打 `brew` 會出現 `zsh: command not found: brew`。這時補做：
+     - Apple Silicon（Homebrew 裝在 `/opt/homebrew`）：
+
+       ```bash
+       echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile
+       eval "$(/opt/homebrew/bin/brew shellenv)"
+       ```
+
+     - Intel（Homebrew 裝在 `/usr/local`）：同樣兩行，把 `/opt/homebrew/bin/brew` 換成 `/usr/local/bin/brew`。
+     - 以安裝畫面印的為準。做完再打一次 `brew --version`，有印出版本號就好。
 3. **git 與 just**：
 
    ```bash
