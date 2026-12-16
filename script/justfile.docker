@@ -8,6 +8,10 @@ build *ARGS:
 run *ARGS:
     @{{justfile_directory()}}/script/run.sh {{ARGS}}
 
+# 一個指令完成設定、建置與啟動：決定要管理的資料夾、寫 .env、建置、啟動（#562）
+up *ARGS:
+    @{{justfile_directory()}}/script/up.sh {{ARGS}}
+
 # 進入執行中的服務開 shell（預設：backend）
 exec *ARGS:
     @{{justfile_directory()}}/script/exec.sh {{ARGS}}

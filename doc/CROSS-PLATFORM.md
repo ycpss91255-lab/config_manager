@@ -16,7 +16,7 @@
 |---|---|---|
 | 服務本體 | 兩個容器（backend、frontend），以 `compose.yaml` 定義；映像內的使用者 uid 1000 | 只要有能跑 Linux 容器的 Docker，本體不分主機平台 |
 | 網路 | 預設 `network_mode: host`；另有 `compose.bridge.yaml` 疊加檔 | Docker Desktop 上 `host` 網路不是主機的網路（`script/compose_smoke.sh` 的說明），現行做法是改走 bridge |
-| 入口 | `just` 的 recipe 轉給 `script/` 底下的 bash 腳本（都以 `#!/usr/bin/env bash` 開頭）；腳本需要 bash 4 以上 | macOS 內建 bash 3.2 跑不動；Windows 要另有 bash 環境 |
+| 入口 | `just` 的 recipe 轉給 `script/` 底下的 bash 腳本（都以 `#!/usr/bin/env bash` 開頭）；使用者會用到的腳本（`script/justfile.docker` 轉給的腳本與它們的 hook）只用 bash 3.2 也有的寫法，由 `script/lint_bash32.sh` 擋（#562）；開發用的腳本需要 bash 4 以上 | macOS 內建的 bash 3.2 跑得動 `just docker …`（#562，依 bash 版本紀錄推論，沒有在 3.2 上實跑過，見 `script/lint_bash32.sh` 檔頭）；Windows 要另有 bash 環境 |
 | 疊加檔的串接 | `script/justfile.docker` 以 `COMPOSE_FILE=compose.yaml:compose.dev.yaml`（冒號）串接 | Docker 文件：`COMPOSE_FILE` 的分隔符在 Windows 預設是分號，macOS 與 Linux 是冒號，可用 `COMPOSE_PATH_SEPARATOR` 改。推論：照現在的寫法在 Windows 上串不起來 |
 | 目標目錄的掛載 | `${CM_TARGET_ROOT}:${CM_TARGET_ROOT}`，容器內外同一條絕對路徑 | Docker Desktop（Mac）文件：預設只分享 `/Users`、`/Volumes`、`/private`、`/tmp`、`/var/folders`，所以預設的 `/opt/robot/config` 不在分享範圍內。推論：Windows 的路徑（例如 `C:\…`）不能原樣當成容器內的路徑 |
 | CI | 全部 job 都跑在 `ubuntu-latest` | macOS、Windows 都沒有任何自動化檢查 |

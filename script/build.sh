@@ -45,7 +45,8 @@ main() {
   # 不在這裡再抄一次預設值——抄的那一份會在 compose 檔改預設時安靜地過期。
   stage="${stage:-$(docker compose config --images | head -n 1 | cut -d: -f2)}"
   run_hook pre build "${stage}"
-  docker compose build "${extra[@]}"
+  # 沒給 --no-cache 時 extra 是空陣列；macOS 內建的 bash 3.2 在 set -u 下展開空陣列會停，所以用 + 保護（#562）。
+  docker compose build ${extra[@]+"${extra[@]}"}
   run_hook post build "${stage}"
 }
 

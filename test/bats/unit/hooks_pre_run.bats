@@ -99,6 +99,13 @@ teardown() {
   [[ "${output}" == *"${WORK}/missing"* ]]
 }
 
+@test "目標根目錄不存在時，停止訊息除了建起來也說要讓服務使用者（uid 1000）寫得進去（#562）" {
+  CM_TARGET_ROOT="${WORK}/missing" run "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"sudo mkdir -p ${WORK}/missing"* ]]
+  [[ "${output}" == *"1000"* ]]
+}
+
 # ── 目標根目錄與 compose 實際掛載的是同一個（#388）──────────────────────────
 
 @test "只在 .env 設 CM_TARGET_ROOT 時繼續，檢查的目錄與 compose 掛載的相同，來源寫 .env（#388）" {

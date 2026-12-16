@@ -376,7 +376,7 @@ Claude Code 經 Bash 直接在主機跑 `pytest`、`ruff`、`mypy`、`pylint`、
 `CM_TEST_LOCAL=1` 仍可在主機跑。它會先盤點主機並列出**全部**缺少的檢查工具，然後停下。再加 `CM_LINT_ALLOW_MISSING=1` 才會跑其餘的，並重述哪些沒跑——**有跳過的執行不算通過**，不要把它報成綠燈。`CM_APT_MIRROR` 可覆寫映像的 Debian 鏡像。
 
 - `ruff check src test`／`mypy --strict src/config_manager`／`pylint src`（10.00/10）／`pytest test/pytest --cov=src/config_manager`（`core`／`io`／`api`／`web` 各自下限 85，分開擋）
-- shell 腳本需要 **bash 4+**（macOS 用 `brew install bash`，內建的 3.2 跑不動）
+- 開發用的 shell 腳本（`test.sh`、`lint_*` 等）需要 **bash 4+**（macOS 用 `brew install bash`，內建的 3.2 跑不動）。使用者會用到的腳本（`just docker …` 轉給的腳本與它們的 hook）只用 bash 3.2 也有的寫法，見 `README.md`、`script/lint_bash32.sh`（#562）
 - 本機 git hook：`just setup hooks` 打開、`just setup hooks-off` 關掉；登記的檢查在這台主機上直接跑、不經 docker（上面那條的例外），
   主機要有 bash 4 以上、python3、git，缺了 commit 與 push 會被擋下。本機通過不算證據，CI 是最後一道。見 `doc/GIT-HOOKS.md`（#391、#406）
 

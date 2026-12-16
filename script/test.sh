@@ -32,7 +32,7 @@ usage() {
                       （同時跑該層級的 pytest 與 bats 規格）
   --lint [<tool>]     全部 linter，或指定其中一項：
                       ruff | mypy | pylint | shellcheck | hadolint | actionlint | commit | adr | paths
-                      | portability | messages | exceptions | audit | derived | interfaces | agents-link
+                      | portability | bash32 | messages | exceptions | audit | derived | interfaces | agents-link
                       | eol | dependabot
   --file <path>       單一規格檔
   --filter <regex>    符合這個樣式的規格
@@ -318,6 +318,7 @@ run_lint() {
     adr|all) ./script/lint_adr.sh ;;&
     paths|all) ./script/lint_paths.sh ;;&
     portability|all) ./script/lint_portability.sh ;;&
+    bash32|all) ./script/lint_bash32.sh ;;&
     messages|all)
       # 不帶參數：標的是 lint_messages.sh 自己的預設，也就是 src/config_manager
       # **加上 script/**（#133）。先前只有前者，於是 32 支腳本的執行期輸出完全不在
@@ -342,7 +343,7 @@ run_lint() {
     eol|all) ./script/lint_eol.sh ;;&
     # Dependabot 設定有每週檢查 GitHub Actions 的那一筆（#367）。需要 python3 與 ruamel.yaml。
     dependabot|all) ./script/lint_dependabot.sh ;;&
-    ruff|mypy|pylint|shellcheck|hadolint|actionlint|commit|adr|paths|portability|messages|exceptions|audit|derived|interfaces|agents-link|eol|dependabot|all)
+    ruff|mypy|pylint|shellcheck|hadolint|actionlint|commit|adr|paths|portability|bash32|messages|exceptions|audit|derived|interfaces|agents-link|eol|dependabot|all)
       return 0
       ;;
     *) printf 'test.sh: 不認得的 linter %s。下一步：見 --help 列出的那幾項\n' "${tool}" >&2; return 2 ;;
