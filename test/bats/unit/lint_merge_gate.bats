@@ -191,6 +191,21 @@ gate() {
   [[ "${output}" == *"理由"* ]]
 }
 
+# 範本是 repo 裡的檔，不是替身：照範本開、只改 .md 的 PR，TDD red 段落（含 HTML 註解）會被這支逐字讀（#368）。
+# 讀範本單獨一行：範本不在時讓這一行失敗，而不是把空字串當描述。
+@test "PR 範本原樣當描述（只在前面加上綁定那一行）、PR 只改 .md 時失敗：範本的 TDD red 段落沒有替人填好連結或「不適用」" {
+  local template
+  template="$(cat "${REPO_ROOT}/.github/pull_request_template.md")"
+  fixture_pr 1 "feat(x): 一則變更（#7）" "Closes #7
+
+${template}" 7
+  fixture_files README.md
+
+  gate
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"沒有本 repo 的執行連結，也沒有「不適用：<理由>」"* ]]
+}
+
 @test "綁定 issue 的 milestone 前面還有沒關閉的 milestone 時失敗，列出那些 milestone" {
   fixture_milestones "v0.9.0:open" "v0.10.0:open"
   fixture_in_milestone 7 2 v0.10.0
